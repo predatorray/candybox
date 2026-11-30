@@ -187,11 +187,12 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     private void handle(ChannelHandlerContext ctx, FullHttpRequest request) {
         String requestId = UUID.randomUUID().toString();
         String method = request.method().name().toUpperCase(Locale.ROOT);
-        QueryStringDecoder decoder = new QueryStringDecoder(request.uri());
+        QueryStringDecoder decoder = requestTarget(request.uri());
         PathParts parts = PathParts.parse(decoder.rawPath());
         String resource = decoder.rawPath();
 
         try {
+            checkRequestTarget(request.uri());
             Set<String> queryNames = queryNames(decoder);
             S3Authenticator.S3Auth auth = authenticator.authenticate(request);
             S3Action action = S3Router.route(method, parts.bucket(), parts.key(), queryNames);
@@ -208,7 +209,36 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
     }
 
-    /** Lowercased query parameter names; a malformed percent-escape is a 400, not a 500. */
+    /**
+     * The routing view of a request-target. It must parse exactly what SigV4 canonicalizes
+     * ({@link SigV4#rawQueryParams}), or a verified request could run an operation other than the
+     * one signed: {@code ;} is an ordinary query character (as in S3), not a separator, and no
+     * parameter is dropped (the HTTP codec's request-line limit already bounds their number).
+     */
+    static QueryStringDecoder requestTarget(String uri) {
+        return new QueryStringDecoder(uri, StandardCharsets.UTF_8, true, Integer.MAX_VALUE, true);
+    }
+
+    /**
+     * Rejects request-targets that the router and the SigV4 canonicalization would read
+     * differently: a {@code #} (not valid in a request-target; the router would stop at it while
+     * the signature covers what follows) and raw control or non-ASCII characters, which a URI
+     * must percent-encode (RFC 3986).
+     */
+    static void checkRequestTarget(String uri) {
+        for (int i = 0; i < uri.length(); i++) {
+            char c = uri.charAt(i);
+            if (c == '#' || c <= 0x20 || c >= 0x7F) {
+                throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
+                        "The request URI must be percent-encoded ASCII without a fragment ('#')");
+            }
+        }
+    }
+
+    /**
+     * Lowercased query parameter names; a malformed percent-escape is a 400, not a 500. The
+     * decoder caches its parameters, so later {@code decoder.parameters()} calls cannot throw.
+     */
     private static Set<String> queryNames(QueryStringDecoder decoder) {
         Map<String, List<String>> parameters;
         try {

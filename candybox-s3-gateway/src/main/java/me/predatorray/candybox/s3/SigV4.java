@@ -189,7 +189,9 @@ final class SigV4 {
 
     /**
      * Percent-decodes {@code s[start, end)} to octets. Characters outside an escape contribute their
-     * UTF-8 bytes; {@code plusIsSpace} decodes {@code +} to a space (query strings only).
+     * UTF-8 bytes (the gateway rejects raw non-ASCII request-targets before authenticating, see
+     * {@code S3Handler.checkRequestTarget}); {@code plusIsSpace} decodes {@code +} to a space
+     * (query strings only).
      *
      * @throws IllegalArgumentException on a malformed escape ({@code %G1}, a truncated {@code %A})
      */

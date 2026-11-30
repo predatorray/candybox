@@ -24,11 +24,14 @@ import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.QueryStringDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.TreeMap;
 import me.predatorray.candybox.common.ManualClock;
 import me.predatorray.candybox.common.auth.Principal;
 import me.predatorray.candybox.common.auth.S3Key;
@@ -155,6 +158,76 @@ class S3AuthenticatorCanonicalizationTest {
         Response response = exchange(request("GET", uri));
         assertThat(response.status()).isEqualTo(400);
         assertThat(response.body()).contains("<Code>InvalidArgument</Code>");
+    }
+
+    @Test
+    void rawSemicolonInQueryIsAnOrdinaryCharacterWhenRouting() {
+        // Signed for prefix "x;acl"; a raw ';' must not split off an "acl" subresource.
+        String signature = headerSignature("GET", "/photos", "list-type=2&prefix=x%3Bacl");
+        for (String uri : new String[] {"/photos?list-type=2&prefix=x;acl",
+            "/photos?list-type=2&prefix=x%3Bacl"}) {
+            Response response = exchange(headerSigned("GET", uri, signature));
+            assertThat(response.status()).as(uri).isEqualTo(200);
+            assertThat(response.body()).as(uri).contains("<ListBucketResult")
+                    .contains("<Prefix>x;acl</Prefix>");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos/key#suffix", "/photos?prefix=a#x&max-keys=1"})
+    void fragmentInRequestTargetIsBadRequest(String uri) {
+        // The signature covers what follows '#', but routing would stop at it.
+        String canonicalPath = uri.startsWith("/photos/") ? "/photos/key%23suffix" : "/photos";
+        String canonicalQuery = uri.startsWith("/photos/") ? "" : "max-keys=1&prefix=a%23x";
+        String signature = headerSignature("PUT", canonicalPath, canonicalQuery);
+        Response signed = exchange(headerSigned("PUT", uri, signature));
+        assertThat(signed.status()).isEqualTo(400);
+        assertThat(signed.body()).contains("<Code>InvalidArgument</Code>").contains("'#'");
+        assertThat(exchange(request("PUT", uri)).status()).isEqualTo(400);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos/caf\u00e9", "/photos?prefix=caf\u00e9", "/photos/a\u007fb"})
+    void rawNonAsciiOrControlCharacterInRequestTargetIsBadRequest(String uri) {
+        Response response = exchange(request("GET", uri));
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.body()).contains("<Code>InvalidArgument</Code>");
+    }
+
+    /**
+     * The router must read the same request the signature covers: for every accepted wire form,
+     * routing the wire form and routing its canonical form give the same bucket, key and query.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "/photos?list-type=2&prefix=a/b/&delimiter=/",
+        "/photos?list-type=2&prefix=x;acl",
+        "/photos?list-type=2&prefix=a+b&start-after=%2B",
+        "/photos?prefix=a=b&acl&uploads=",
+        "/photos?a%26b=c%3Dd&a=1&a=0",
+        "/photos/x%20!%40%23%24%25%5E%26()_%2B-%3D%3B'%2C*.txt?uploadId=u;1",
+        "/photos/a//b/./c/../d+e?partNumber=1&uploadId=x%2Fy",
+        "/photos/a%2Fb%2fc",
+        "/photos/",
+        "/",
+    })
+    void routingAgreesWithTheCanonicalForm(String uri) {
+        S3Handler.checkRequestTarget(uri);
+        int q = uri.indexOf('?');
+        String rawPath = q < 0 ? uri : uri.substring(0, q);
+        String canonical = SigV4.canonicalUri(rawPath) + "?"
+                + SigV4.canonicalQueryString(SigV4.rawQueryParams(uri));
+        QueryStringDecoder wire = S3Handler.requestTarget(uri);
+        QueryStringDecoder canon = S3Handler.requestTarget(canonical);
+        assertThat(S3Handler.PathParts.parse(wire.rawPath()))
+                .isEqualTo(S3Handler.PathParts.parse(canon.rawPath()));
+        assertThat(sortedValues(wire.parameters())).isEqualTo(sortedValues(canon.parameters()));
+    }
+
+    private static Map<String, List<String>> sortedValues(Map<String, List<String>> params) {
+        Map<String, List<String>> sorted = new TreeMap<>();
+        params.forEach((name, values) -> sorted.put(name, values.stream().sorted().toList()));
+        return sorted;
     }
 
     /** The signature over a header-signed canonical request written exactly as a client would. */
