@@ -115,6 +115,16 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
   one (OpenDAL: "service completed the write without confirming the checksum").
 - G5 addendum: Content-Language lost on multipart (CreateMultipartUpload headers) and presigned PUT.
 
+- **G18 (limit)**: single PUT and each UploadPart are capped at ~16 MiB (`S3GatewayConfig.maxRequestBodyBytes`
+  = min(`s3.max-object-bytes`, node frame inline cap); DESIGN.md "Max protocol frame 16 MiB"); larger
+  bodies get 400 EntityTooLarge. AWS allows 5 GiB per PUT/part. Breaks common client defaults:
+  Hadoop S3A `fs.s3a.multipart.size`=64M, Iceberg S3FileIO multipart 32 MiB, OpenDAL
+  `test_writer_copy_from_interleaved` (18 MiB PUT). Needs streamed/chunked data frames between
+  gateway and node (and no full-request aggregation in the gateway: `S3GatewayServer` uses
+  HttpObjectAggregator -> whole body in heap).
+- OpenDAL with a discovery gateway (any region + G14 canonicalization fix): 112 pass / 49 fail;
+  every remaining failure maps to G3, G4, G5, G6, G10, G15, G16, G17, G18.
+
 ## object_store notes
 
 - Run: `TEST_INTEGRATION=1 AWS_ENDPOINT=http://127.0.0.1:9711 AWS_BUCKET=test-bucket
