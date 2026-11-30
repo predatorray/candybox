@@ -333,6 +333,37 @@ e.g. candybox acl grant photos AllUsers:READ          # public-read Box
 accounts there. A Box created before authorization (no document) falls back to
 authenticated-full-access.
 
+Box ACL documents are cached for 5 s, both by each S3 gateway and by each node for its own
+authorization checks. A node answers an explicit `GetBoxAcl` (the gateway's lookup) with a fresh
+ZooKeeper read. A gateway drops its cached entry when it creates or deletes a bucket or changes
+its ACL through S3. An ACL lookup that was already in flight during such a change is answered but
+not cached. So after its own bucket lifecycle and ACL changes, a single gateway authorizes later
+requests against the current ACL, whichever node handled the change. One exception remains: if
+the node's read reaches a ZooKeeper server that has not yet applied the write, the gateway can
+cache that lagging ACL for up to 5 s. Requests that were already being authorized when
+the change was made may still complete under the previous ACL.
+
+These bucket-level S3 routes check that the bucket exists against the cluster rather than the
+cache, so a deleted bucket reports `NoSuchBucket` right away:
+
+- HEAD, `?location`, `?versioning`, `?acl` (GET and PUT) and multi-object delete (`POST ?delete`)
+  check it explicitly.
+- Listings, `?versions` and `?uploads` get it from the store call.
+
+Two windows remain, each bounded by the 5 s TTL:
+
+- **Other gateway replicas.** Gateways are stateless and do not share their caches. After a
+  bucket is deleted, re-created or re-ACLed through one replica, or through the CLI, another
+  replica can authorize against the previous ACL for up to 5 s.
+- **Native clients.** Requests from the CLI or the Java client are authorized by the node that
+  receives them, against that node's cache. After a change made through another node, that node
+  can apply the previous ACL for up to 5 s. This includes the previous owner's access to a
+  re-created bucket of the same name.
+
+Changing grants and deleting then re-creating a bucket are both subject to these windows; neither
+avoids them. Deleting and re-creating has one extra effect: the previous owner's access can
+briefly extend to the new bucket of the same name.
+
 ### Candybox → ZooKeeper
 
 ```properties

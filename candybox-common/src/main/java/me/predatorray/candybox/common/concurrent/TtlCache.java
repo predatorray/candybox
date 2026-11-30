@@ -18,6 +18,7 @@ package me.predatorray.candybox.common.concurrent;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import me.predatorray.candybox.common.Clock;
 
@@ -36,7 +37,13 @@ import me.predatorray.candybox.common.Clock;
  * the result with {@link ConcurrentMap#put}. It deliberately does <em>not</em> wrap the loader in
  * {@link ConcurrentMap#computeIfAbsent}, which would run the (potentially blocking, potentially
  * remote) loader while holding a bin lock — the very anti-pattern this class exists to avoid. The
- * trade-off is that concurrent misses for the same key may each load once; the last write wins. Null
+ * trade-off is that concurrent misses for the same key may each load once; the last write wins.
+ *
+ * <p><b>Invalidation wins over in-flight loads.</b> A load that started before an
+ * {@link #invalidate} or {@link #clear} may have read the state that the invalidation was meant to
+ * retire, so its result is returned to its caller but not cached. The cache keeps one invalidation
+ * counter for all keys (bounded memory, no per-key bookkeeping); an unrelated invalidation therefore
+ * only costs a concurrent load its cache fill, never correctness. Null
  * values are rejected; cache "absence" of a present-but-empty result should be modelled with an
  * {@link Optional} value type.
  *
@@ -48,6 +55,8 @@ public final class TtlCache<K, V> {
     private final Clock clock;
     private final long ttlMillis;
     private final ConcurrentMap<K, Entry<V>> entries = new ConcurrentHashMap<>();
+    /** Bumped by every invalidation before it removes entries; loads publish only if unchanged. */
+    private final AtomicLong invalidations = new AtomicLong();
 
     /**
      * @param clock     the time source governing expiry (injected for deterministic tests)
@@ -74,11 +83,31 @@ public final class TtlCache<K, V> {
         if (existing != null && now < existing.expiresAtMillis) {
             return existing.value;
         }
+        return load(key, loader);
+    }
+
+    /**
+     * Loads {@code key} via {@code loader} even if a fresh entry is cached, and caches the result
+     * (unless an invalidation raced the load). For callers that must answer from the source of truth
+     * while still warming the cache for others.
+     *
+     * @param loader computes the value; must not return {@code null}
+     */
+    public V reload(K key, Function<? super K, ? extends V> loader) {
+        return load(key, loader);
+    }
+
+    private V load(K key, Function<? super K, ? extends V> loader) {
+        long generation = invalidations.get();
+        long startedAt = clock.currentTimeMillis(); // TTL counts from before the read, as a bound
         V loaded = loader.apply(key);
         if (loaded == null) {
             throw new NullPointerException("loader returned null for key " + key);
         }
-        entries.put(key, new Entry<>(loaded, now + ttlMillis));
+        Entry<V> entry = new Entry<>(loaded, startedAt + ttlMillis);
+        // Check-and-publish under the key's bin lock. invalidate() bumps the counter before it
+        // removes, so either we see the bump and skip, or its remove runs after our publish.
+        entries.compute(key, (k, current) -> invalidations.get() == generation ? entry : current);
         return loaded;
     }
 
@@ -103,11 +132,13 @@ public final class TtlCache<K, V> {
 
     /** Drops any cached entry for {@code key} (e.g. after a write the cache must not serve stale). */
     public void invalidate(K key) {
+        invalidations.incrementAndGet();
         entries.remove(key);
     }
 
     /** Drops every cached entry. */
     public void clear() {
+        invalidations.incrementAndGet();
         entries.clear();
     }
 

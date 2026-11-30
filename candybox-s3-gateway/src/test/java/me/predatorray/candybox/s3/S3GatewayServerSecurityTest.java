@@ -71,7 +71,7 @@ class S3GatewayServerSecurityTest {
                     .timeout(Duration.ofSeconds(5)).PUT(HttpRequest.BodyPublishers.noBody()).build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(unsigned.statusCode()).isEqualTo(403);
-            assertThat(store.getBoxAcl("photos")).isEmpty();
+            assertThat(store.headBox("photos")).isFalse();
             HttpResponse<String> signed = http.send(signedPut(uri, "secret"), HttpResponse.BodyHandlers.ofString());
             assertThat(signed.statusCode()).isEqualTo(200);
             assertThat(store.getBoxAcl("photos").orElseThrow().owner()).isEqualTo(Principal.user("alice"));
