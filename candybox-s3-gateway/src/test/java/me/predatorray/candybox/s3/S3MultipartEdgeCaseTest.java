@@ -93,6 +93,33 @@ class S3MultipartEdgeCaseTest {
     }
 
     @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+        "pct%41key|/photos/pct%2541key",
+        "a+b|photos/a+b",
+        "a b|/photos/a%20b",
+        "\uD83D\uDE40/\uD83D\uDE00.parquet|/photos/%F0%9F%99%80/%F0%9F%98%80.parquet",
+    })
+    void partCopyDecodesCopySourceExactlyOnce(String key, String copySource) {
+        String upload = startUpload("object");
+        store.putCandy("photos", key, "abc".getBytes(StandardCharsets.UTF_8),
+                "application/octet-stream", Map.of());
+        Response copied = exchange(HttpMethod.PUT, partUri(upload), "",
+                Map.of("x-amz-copy-source", copySource));
+        assertThat(copied.status()).as(copied.body()).isEqualTo(200);
+        assertThat(store.listParts("photos", "object", upload, 0, 1000).parts()).hasSize(1);
+    }
+
+    @Test
+    void rejectsPartCopySourceVersionId() {
+        String upload = startUpload("object");
+        putCopySource();
+        assertError(exchange(HttpMethod.PUT, partUri(upload), "",
+                Map.of("x-amz-copy-source", "/photos/source?versionId=1")),
+                501, "NotImplemented", "versionId");
+        assertNoParts(upload);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"bytes=abc", "bytes=10000000-20000000"})
     void rejectsMalformedOrUnsatisfiableCopyRanges(String range) {
         String upload = startUpload("object");
