@@ -16,12 +16,16 @@
 package me.predatorray.candybox.s3;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Verifies the SigV4 primitives against the worked example published in the AWS Signature
@@ -95,5 +99,98 @@ class SigV4Test {
         assertThat(SigV4.chunkSignature(signingKey, "20150830T123600Z", credential.scope(), seed,
                 "hello".getBytes(StandardCharsets.UTF_8))).isEqualTo(first);
         assertThat(second).isNotEqualTo(first);
+    }
+
+    // --- Canonical URI / query: UriEncode of the decoded values, whatever the wire encoding. ---
+    // Expected strings follow the SigV4 spec (unreserved A-Z a-z 0-9 - . _ ~ literal, all else
+    // uppercase %XX; '/' kept only as the path separator) and the AWS SigV4 test-suite cases.
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        // get-vanilla / get-utf8 / get-space
+        "/|/",
+        "/%E1%88%B4|/%E1%88%B4",
+        "/\u1234|/%E1%88%B4",
+        "/example space/|/example%20space/",
+        "/example%20space/|/example%20space/",
+        // get-slash* family under S3's no-normalization rule: '//', '.' and '..' are kept.
+        "//|//",
+        "/example/..|/example/..",
+        "/./example/.//|/./example/.//",
+        // A reserved set a client canonicalizes to %XX but may send raw (OpenDAL/reqsign, curl).
+        "/test/x%20!%40%23%24%25%5E%26()_%2B-%3D%3B'%2C.txt"
+                + "|/test/x%20%21%40%23%24%25%5E%26%28%29_%2B-%3D%3B%27%2C.txt",
+        "/b/k*@$,;=:|/b/k%2A%40%24%2C%3B%3D%3A",
+        // '+' is a literal plus in a path; lowercase hex and over-encoded unreserved normalize.
+        "/b/a+b|/b/a%2Bb",
+        "/b/%7e%2d%2E%5f%41|/b/~-._A",
+        "/b/a%2fb|/b/a%2Fb",
+    })
+    void canonicalUriEncodesTheDecodedPath(String rawPath, String expected) {
+        assertThat(SigV4.canonicalUri(rawPath)).isEqualTo(expected);
+    }
+
+    @Test
+    void canonicalQueryOfUnreservedCharactersIsUnchanged() {
+        // get-vanilla-query-unreserved
+        String unreserved = "-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        assertThat(canonicalQuery("/?" + unreserved + "=" + unreserved))
+                .isEqualTo(unreserved + "=" + unreserved);
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        // get-vanilla-query-order-key-case / -order-value / get-vanilla-utf8-query
+        "/?Param2=value2&Param1=value1|Param1=value1&Param2=value2",
+        "/?Param1=value2&Param1=Value1|Param1=Value1&Param1=value2",
+        "/?%E1%88%B4=bar|%E1%88%B4=bar",
+        // OpenDAL's listing: a raw '/' in values is %2F canonically.
+        "/test?list-type=2&prefix=a/b/&delimiter=/|delimiter=%2F&list-type=2&prefix=a%2Fb%2F",
+        "/test?list-type=2&prefix=a%2Fb%2F&delimiter=%2F|delimiter=%2F&list-type=2&prefix=a%2Fb%2F",
+        "/test?prefix=a%2fb|prefix=a%2Fb",
+        // '+' in a query is a form-encoded space, canonically %20; a literal plus is %2B.
+        "/b?prefix=a+b|prefix=a%20b",
+        "/b?prefix=a%2Bb|prefix=a%2Bb",
+        "/b?prefix=!'()*@$,;:=|prefix=%21%27%28%29%2A%40%24%2C%3B%3A%3D",
+        // Flag params get an empty value; sorting is on the encoded name.
+        "/b?uploads&acl|acl=&uploads=",
+        "/b?b=1&%41=2|A=2&b=1",
+    })
+    void canonicalQueryEncodesTheDecodedNamesAndValues(String uri, String expected) {
+        assertThat(canonicalQuery(uri)).isEqualTo(expected);
+    }
+
+    @Test
+    void wireFormsOfTheSameRequestHaveTheSameCanonicalHash() {
+        Map<String, String> headers = Map.of("host", "example.com");
+        List<String> signed = List.of("host");
+        String minimal = SigV4.canonicalRequestHash("GET", "/test/a!'()b",
+                SigV4.rawQueryParams("/test/a!'()b?prefix=a/b/&delimiter=/"), headers, signed,
+                SigV4.UNSIGNED_PAYLOAD);
+        String encoded = SigV4.canonicalRequestHash("GET", "/test/a%21%27%28%29b",
+                SigV4.rawQueryParams("/test/a%21%27%28%29b?prefix=a%2Fb%2F&delimiter=%2F"),
+                headers, signed, SigV4.UNSIGNED_PAYLOAD);
+        String clientCanonical = "GET\n/test/a%21%27%28%29b\ndelimiter=%2F&prefix=a%2Fb%2F\n"
+                + "host:example.com\n\nhost\n" + SigV4.UNSIGNED_PAYLOAD;
+        String clientHash = SigV4.hex(SigV4.sha256(clientCanonical.getBytes(StandardCharsets.UTF_8)));
+        assertThat(minimal).isEqualTo(encoded).isEqualTo(clientHash);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/b/%G1", "/b/a%A", "/b/a%", "/b/%%41"})
+    void malformedPathEscapesAreRejected(String rawPath) {
+        assertThatIllegalArgumentException().isThrownBy(() -> SigV4.canonicalUri(rawPath))
+                .withMessageContaining("Malformed percent-escape");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/b?prefix=%G1", "/b?prefix=a%A", "/b?pre%fix=a", "/b?x=%"})
+    void malformedQueryEscapesAreRejected(String uri) {
+        assertThatIllegalArgumentException().isThrownBy(() -> canonicalQuery(uri))
+                .withMessageContaining("Malformed percent-escape");
+    }
+
+    private static String canonicalQuery(String uri) {
+        return SigV4.canonicalQueryString(SigV4.rawQueryParams(uri));
     }
 }

@@ -189,11 +189,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         String method = request.method().name().toUpperCase(Locale.ROOT);
         QueryStringDecoder decoder = new QueryStringDecoder(request.uri());
         PathParts parts = PathParts.parse(decoder.rawPath());
-        Set<String> queryNames = new LinkedHashSet<>();
-        decoder.parameters().keySet().forEach(k -> queryNames.add(k.toLowerCase(Locale.ROOT)));
         String resource = decoder.rawPath();
 
         try {
+            Set<String> queryNames = queryNames(decoder);
             S3Authenticator.S3Auth auth = authenticator.authenticate(request);
             S3Action action = S3Router.route(method, parts.bucket(), parts.key(), queryNames);
             access.authorize(action, parts, auth.principal());
@@ -207,6 +206,20 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             }
             sendError(ctx, request, mapped.error(), mapped.getMessage(), resource, requestId);
         }
+    }
+
+    /** Lowercased query parameter names; a malformed percent-escape is a 400, not a 500. */
+    private static Set<String> queryNames(QueryStringDecoder decoder) {
+        Map<String, List<String>> parameters;
+        try {
+            parameters = decoder.parameters();
+        } catch (IllegalArgumentException e) {
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
+                    "Malformed percent-escape in request query string");
+        }
+        Set<String> names = new LinkedHashSet<>();
+        parameters.keySet().forEach(k -> names.add(k.toLowerCase(Locale.ROOT)));
+        return names;
     }
 
     private void dispatch(ChannelHandlerContext ctx, FullHttpRequest request, S3Action action,

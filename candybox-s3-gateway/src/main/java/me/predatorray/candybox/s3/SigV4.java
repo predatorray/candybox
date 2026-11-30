@@ -15,16 +15,17 @@
  */
 package me.predatorray.candybox.s3;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -89,15 +90,31 @@ final class SigV4 {
 
     /**
      * The canonical request hash over the exact components SigV4 specifies. {@code rawPath} is the
-     * undecoded request path ({@code /bucket/key...}); S3 canonicalizes it without re-encoding the
-     * already-encoded octets. {@code queryParams} are the raw (still-encoded) name/value pairs
-     * <em>excluding</em> {@code X-Amz-Signature}; {@code headers} the lowercase name → value map of
-     * the signed headers only.
+     * undecoded request path ({@code /bucket/key...}) and {@code queryParams} the raw name/value
+     * pairs, both exactly as they appeared on the wire, <em>excluding</em> {@code X-Amz-Signature};
+     * {@code headers} is the lowercase name → value map of the signed headers only.
+     *
+     * <p>SigV4 signs {@code UriEncode()} of the <em>decoded</em> path and query, not the wire form,
+     * and clients may legally send less-encoded forms (a raw {@code /} in a query value, a raw
+     * {@code !'()} in a key). Both are therefore normalized here: decode once, then re-encode with
+     * the AWS unreserved set. See {@link #canonicalUri} and {@link #canonicalQueryString}.
+     *
+     * @throws IllegalArgumentException if the path or query contains a malformed percent-escape
      */
     static String canonicalRequestHash(String method, String rawPath,
                                        Map<String, List<String>> queryParams,
                                        Map<String, String> headers, List<String> signedHeaders,
                                        String payloadHash) {
+        String canonical = canonicalRequest(method, rawPath, queryParams, headers, signedHeaders,
+                payloadHash);
+        return hex(sha256(canonical.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** The canonical request string whose SHA-256 {@link #canonicalRequestHash} returns. */
+    static String canonicalRequest(String method, String rawPath,
+                                   Map<String, List<String>> queryParams,
+                                   Map<String, String> headers, List<String> signedHeaders,
+                                   String payloadHash) {
         StringBuilder canonical = new StringBuilder();
         canonical.append(method).append('\n');
         canonical.append(canonicalUri(rawPath)).append('\n');
@@ -111,35 +128,112 @@ final class SigV4 {
         canonical.append('\n');
         canonical.append(String.join(";", signedHeaders)).append('\n');
         canonical.append(payloadHash);
-        return hex(sha256(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+        return canonical.toString();
     }
 
-    /** Path-style canonical URI: each path segment URI-encoded once (S3 does not double-encode). */
-    private static String canonicalUri(String rawPath) {
+    /**
+     * S3 canonical URI: each {@code /}-separated segment of the wire path is percent-decoded once
+     * and then {@code UriEncode}d (unreserved characters literal, everything else {@code %XX}).
+     * {@code /} stays the segment separator; {@code +} is a literal plus in a path. S3 does not
+     * normalize paths, so empty segments ({@code //}) and {@code .}/{@code ..} are kept as-is.
+     */
+    static String canonicalUri(String rawPath) {
         if (rawPath == null || rawPath.isEmpty()) {
             return "/";
         }
-        return rawPath;
-    }
-
-    private static String canonicalQueryString(Map<String, List<String>> queryParams) {
-        TreeMap<String, List<String>> sorted = new TreeMap<>();
-        for (Map.Entry<String, List<String>> e : queryParams.entrySet()) {
-            List<String> values = new ArrayList<>(e.getValue());
-            java.util.Collections.sort(values);
-            sorted.put(e.getKey(), values);
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, List<String>> e : sorted.entrySet()) {
-            for (String value : e.getValue()) {
-                if (sb.length() > 0) {
-                    sb.append('&');
-                }
-                sb.append(e.getKey()).append('=').append(value);
+        StringBuilder sb = new StringBuilder(rawPath.length() + 16);
+        int start = 0;
+        while (true) {
+            int slash = rawPath.indexOf('/', start);
+            int end = slash < 0 ? rawPath.length() : slash;
+            uriEncode(percentDecode(rawPath, start, end, false), sb);
+            if (slash < 0) {
+                break;
             }
+            sb.append('/');
+            start = slash + 1;
         }
         return sb.toString();
     }
+
+    /**
+     * Canonical query string: every raw {@code name=value} is decoded ({@code +} is a space, as in
+     * form encoding) and {@code UriEncode}d strictly ({@code /} becomes {@code %2F}), then the pairs
+     * are sorted by encoded name and then encoded value.
+     */
+    static String canonicalQueryString(Map<String, List<String>> queryParams) {
+        List<String[]> pairs = new ArrayList<>();
+        for (Map.Entry<String, List<String>> e : queryParams.entrySet()) {
+            String name = canonicalQueryComponent(e.getKey());
+            for (String value : e.getValue()) {
+                pairs.add(new String[] {name, canonicalQueryComponent(value)});
+            }
+        }
+        // Encoded components are pure ASCII, so String order is byte order.
+        pairs.sort(Comparator.<String[], String>comparing(p -> p[0]).thenComparing(p -> p[1]));
+        StringBuilder sb = new StringBuilder();
+        for (String[] pair : pairs) {
+            if (sb.length() > 0) {
+                sb.append('&');
+            }
+            sb.append(pair[0]).append('=').append(pair[1]);
+        }
+        return sb.toString();
+    }
+
+    private static String canonicalQueryComponent(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length() + 8);
+        uriEncode(percentDecode(raw, 0, raw.length(), true), sb);
+        return sb.toString();
+    }
+
+    /**
+     * Percent-decodes {@code s[start, end)} to octets. Characters outside an escape contribute their
+     * UTF-8 bytes; {@code plusIsSpace} decodes {@code +} to a space (query strings only).
+     *
+     * @throws IllegalArgumentException on a malformed escape ({@code %G1}, a truncated {@code %A})
+     */
+    static byte[] percentDecode(String s, int start, int end, boolean plusIsSpace) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(end - start);
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '%') {
+                int hi = i + 1 < end ? Character.digit(s.charAt(i + 1), 16) : -1;
+                int lo = i + 2 < end ? Character.digit(s.charAt(i + 2), 16) : -1;
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException(
+                            "Malformed percent-escape in request URI at offset " + i);
+                }
+                out.write((hi << 4) | lo);
+                i += 2;
+            } else if (c == '+' && plusIsSpace) {
+                out.write(' ');
+            } else if (c < 0x80) {
+                out.write(c);
+            } else {
+                int cp = s.codePointAt(i);
+                byte[] utf8 = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
+                out.write(utf8, 0, utf8.length);
+                i += Character.charCount(cp) - 1;
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** AWS {@code UriEncode}: {@code A-Z a-z 0-9 - . _ ~} literal, every other octet {@code %XX}. */
+    private static void uriEncode(byte[] octets, StringBuilder sb) {
+        for (byte b : octets) {
+            int v = b & 0xFF;
+            if ((v >= 'A' && v <= 'Z') || (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9')
+                    || v == '-' || v == '.' || v == '_' || v == '~') {
+                sb.append((char) v);
+            } else {
+                sb.append('%').append(UPPER_HEX[v >> 4]).append(UPPER_HEX[v & 0xF]);
+            }
+        }
+    }
+
+    private static final char[] UPPER_HEX = "0123456789ABCDEF".toCharArray();
 
     static String stringToSign(String amzDate, String scope, String canonicalRequestHash) {
         return ALGORITHM + "\n" + amzDate + "\n" + scope + "\n" + canonicalRequestHash;
@@ -207,8 +301,8 @@ final class SigV4 {
                 b.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Splits a raw query string into still-encoded name → values (no decoding — SigV4 needs the
-     * on-the-wire octets), normalizing flag params to empty values. */
+    /** Splits a raw query string into still-encoded name → values (no decoding here; the
+     * canonicalization decodes and re-encodes them), normalizing flag params to empty values. */
     static Map<String, List<String>> rawQueryParams(String uri) {
         Map<String, List<String>> params = new LinkedHashMap<>();
         int q = uri.indexOf('?');
