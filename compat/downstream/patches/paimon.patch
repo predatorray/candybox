@@ -1,0 +1,145 @@
+From b03d2ad194c067e44e79aebe3835da29b945f7c1 Mon Sep 17 00:00:00 2001
+From: predatorray <predatorray@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:02:29 +0000
+Subject: [PATCH] Run S3 filesystem tests against Candybox instead of MinIO
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3439WKkVmJdLUB6cd8qVY
+---
+ .../apache/paimon/s3/MinioTestContainer.java  | 26 ++++++++++++-------
+ .../apache/paimon/s3/MinioTestContainer.java  | 26 ++++++++++++-------
+ 2 files changed, 32 insertions(+), 20 deletions(-)
+
+diff --git a/paimon-filesystems/paimon-s3-impl/src/test/java/org/apache/paimon/s3/MinioTestContainer.java b/paimon-filesystems/paimon-s3-impl/src/test/java/org/apache/paimon/s3/MinioTestContainer.java
+index 2393614..cd2fb60 100644
+--- a/paimon-filesystems/paimon-s3-impl/src/test/java/org/apache/paimon/s3/MinioTestContainer.java
++++ b/paimon-filesystems/paimon-s3-impl/src/test/java/org/apache/paimon/s3/MinioTestContainer.java
+@@ -18,7 +18,6 @@
+ 
+ package org.apache.paimon.s3;
+ 
+-import org.apache.paimon.testutils.junit.DockerImageVersions;
+ import org.apache.paimon.utils.Preconditions;
+ 
+ import com.amazonaws.auth.AWSStaticCredentialsProvider;
+@@ -54,13 +53,20 @@ public class MinioTestContainer extends GenericContainer<MinioTestContainer>
+ 
+     private static final String PAIMON_CONFIG_S3_ENDPOINT = "s3.endpoint";
+ 
+-    private static final int DEFAULT_PORT = 9000;
++    // Backed by Candybox (predatorray/candybox) instead of MinIO: a single-container image with
++    // ZooKeeper + bookies + node + SigV4 S3 gateway (compat/downstream/allinone/build.sh).
++    private static final String CANDYBOX_IMAGE =
++            System.getProperty(
++                    "candybox.image",
++                    System.getenv().getOrDefault("CANDYBOX_IMAGE", "candybox-allinone:ci"));
+ 
+-    private static final String MINIO_ACCESS_KEY = "MINIO_ROOT_USER";
+-    private static final String MINIO_SECRET_KEY = "MINIO_ROOT_PASSWORD";
++    private static final int DEFAULT_PORT = 9711;
++    private static final int HEALTH_PORT = 9712;
+ 
+-    private static final String DEFAULT_STORAGE_DIRECTORY = "/data";
+-    private static final String HEALTH_ENDPOINT = "/minio/health/ready";
++    private static final String MINIO_ACCESS_KEY = "CANDYBOX_S3_ACCESS_KEY";
++    private static final String MINIO_SECRET_KEY = "CANDYBOX_S3_SECRET_KEY";
++
++    private static final String HEALTH_ENDPOINT = "/readyz";
+ 
+     private final String accessKey;
+     private final String secretKey;
+@@ -71,7 +77,7 @@ public class MinioTestContainer extends GenericContainer<MinioTestContainer>
+     }
+ 
+     public MinioTestContainer(String defaultBucketName) {
+-        super(DockerImageVersions.MINIO);
++        super(CANDYBOX_IMAGE);
+ 
+         this.accessKey = randomString("accessKey", 10);
+         // secrets must have at least 8 characters
+@@ -80,14 +86,14 @@ public class MinioTestContainer extends GenericContainer<MinioTestContainer>
+ 
+         withNetworkAliases(randomString("minio", 6));
+         addExposedPort(DEFAULT_PORT);
++        addExposedPort(HEALTH_PORT);
+         withEnv(MINIO_ACCESS_KEY, this.accessKey);
+         withEnv(MINIO_SECRET_KEY, this.secretKey);
+-        withCommand("server", DEFAULT_STORAGE_DIRECTORY);
+         setWaitStrategy(
+                 new HttpWaitStrategy()
+-                        .forPort(DEFAULT_PORT)
++                        .forPort(HEALTH_PORT)
+                         .forPath(HEALTH_ENDPOINT)
+-                        .withStartupTimeout(Duration.ofMinutes(2)));
++                        .withStartupTimeout(Duration.ofMinutes(3)));
+     }
+ 
+     @Override
+diff --git a/paimon-filesystems/paimon-s3/src/test/java/org/apache/paimon/s3/MinioTestContainer.java b/paimon-filesystems/paimon-s3/src/test/java/org/apache/paimon/s3/MinioTestContainer.java
+index 5163ef7..93417d3 100644
+--- a/paimon-filesystems/paimon-s3/src/test/java/org/apache/paimon/s3/MinioTestContainer.java
++++ b/paimon-filesystems/paimon-s3/src/test/java/org/apache/paimon/s3/MinioTestContainer.java
+@@ -18,7 +18,6 @@
+ 
+ package org.apache.paimon.s3;
+ 
+-import org.apache.paimon.testutils.junit.DockerImageVersions;
+ import org.apache.paimon.utils.Preconditions;
+ 
+ import com.amazonaws.auth.AWSStaticCredentialsProvider;
+@@ -45,13 +44,20 @@ public class MinioTestContainer extends GenericContainer<MinioTestContainer>
+ 
+     private static final String PAIMON_CONFIG_S3_ENDPOINT = "s3.endpoint";
+ 
+-    private static final int DEFAULT_PORT = 9000;
++    // Backed by Candybox (predatorray/candybox) instead of MinIO: a single-container image with
++    // ZooKeeper + bookies + node + SigV4 S3 gateway (compat/downstream/allinone/build.sh).
++    private static final String CANDYBOX_IMAGE =
++            System.getProperty(
++                    "candybox.image",
++                    System.getenv().getOrDefault("CANDYBOX_IMAGE", "candybox-allinone:ci"));
+ 
+-    private static final String MINIO_ACCESS_KEY = "MINIO_ROOT_USER";
+-    private static final String MINIO_SECRET_KEY = "MINIO_ROOT_PASSWORD";
++    private static final int DEFAULT_PORT = 9711;
++    private static final int HEALTH_PORT = 9712;
+ 
+-    private static final String DEFAULT_STORAGE_DIRECTORY = "/data";
+-    private static final String HEALTH_ENDPOINT = "/minio/health/ready";
++    private static final String MINIO_ACCESS_KEY = "CANDYBOX_S3_ACCESS_KEY";
++    private static final String MINIO_SECRET_KEY = "CANDYBOX_S3_SECRET_KEY";
++
++    private static final String HEALTH_ENDPOINT = "/readyz";
+ 
+     private final String accessKey;
+     private final String secretKey;
+@@ -62,7 +68,7 @@ public class MinioTestContainer extends GenericContainer<MinioTestContainer>
+     }
+ 
+     public MinioTestContainer(String defaultBucketName) {
+-        super(DockerImageVersions.MINIO);
++        super(CANDYBOX_IMAGE);
+ 
+         this.accessKey = randomString("accessKey", 10);
+         // secrets must have at least 8 characters
+@@ -71,14 +77,14 @@ public class MinioTestContainer extends GenericContainer<MinioTestContainer>
+ 
+         withNetworkAliases(randomString("minio", 6));
+         addExposedPort(DEFAULT_PORT);
++        addExposedPort(HEALTH_PORT);
+         withEnv(MINIO_ACCESS_KEY, this.accessKey);
+         withEnv(MINIO_SECRET_KEY, this.secretKey);
+-        withCommand("server", DEFAULT_STORAGE_DIRECTORY);
+         setWaitStrategy(
+                 new HttpWaitStrategy()
+-                        .forPort(DEFAULT_PORT)
++                        .forPort(HEALTH_PORT)
+                         .forPath(HEALTH_ENDPOINT)
+-                        .withStartupTimeout(Duration.ofMinutes(2)));
++                        .withStartupTimeout(Duration.ofMinutes(3)));
+     }
+ 
+     @Override
+-- 
+2.43.0
+

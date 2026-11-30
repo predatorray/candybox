@@ -11,4 +11,5 @@ ENV CANDYBOX_HOME=/opt/candybox CANDYBOX_CONF_DIR=/opt/candybox/conf CANDYBOX_LO
     PATH=/opt/candybox/bin:${PATH} \
     CANDYBOX_S3_ACCESS_KEY=candybox CANDYBOX_S3_SECRET_KEY=candyboxsecret
 EXPOSE 9711 9712
+HEALTHCHECK --interval=5s --timeout=5s --start-period=60s --retries=24 CMD wget -q -O /dev/null http://127.0.0.1:9712/readyz || exit 1
 ENTRYPOINT ["/usr/local/bin/allinone-entrypoint.sh"]

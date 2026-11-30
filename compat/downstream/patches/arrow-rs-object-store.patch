@@ -1,0 +1,132 @@
+From 8808f13f47f430f5cf56e5e716d9641df928161a Mon Sep 17 00:00:00 2001
+From: predatorray <predatorray@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:48:14 +0000
+Subject: [PATCH] CI: run S3 emulator tests against Candybox instead of
+ LocalStack/RustFS
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3439WKkVmJdLUB6cd8qVY
+---
+ .github/workflows/ci.yml | 78 +++++++++++++++++++---------------------
+ 1 file changed, 37 insertions(+), 41 deletions(-)
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index efdb076..29f69d4 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -169,9 +169,10 @@ jobs:
+       AZURITE_QUEUE_STORAGE_URL: "http://localhost:10001"
+       AWS_BUCKET: test-bucket
+       AWS_DEFAULT_REGION: "us-east-1"
+-      AWS_ACCESS_KEY_ID: test
+-      AWS_SECRET_ACCESS_KEY: test
+-      AWS_ENDPOINT: http://localhost:4566
++      # S3 emulation: Candybox S3 gateway (predatorray/candybox) instead of LocalStack/RustFS
++      AWS_ACCESS_KEY_ID: candybox
++      AWS_SECRET_ACCESS_KEY: candyboxsecret
++      AWS_ENDPOINT: http://localhost:9711
+       AWS_ALLOW_HTTP: true
+       AWS_COPY_IF_NOT_EXISTS: multipart
+       AWS_CONDITIONAL_PUT: etag
+@@ -198,34 +199,37 @@ jobs:
+       - name: Setup WebDav
+         run: docker run -d -p 8080:80 rclone/rclone serve webdav /data --addr :80
+ 
+-      - name: Setup LocalStack (AWS emulation)
+-        run: |
+-          LOCALSTACK_CONTAINER=$(docker run -d -p 4566:4566 localstack/localstack:4.11.1)
+-          echo "LOCALSTACK_CONTAINER=$LOCALSTACK_CONTAINER" >> $GITHUB_ENV
+-          EC2_METADATA_CONTAINER=$(docker run -d -p 1338:1338 amazon/amazon-ec2-metadata-mock:v1.9.2 --imdsv2)
+-          echo "EC2_METADATA_CONTAINER=$EC2_METADATA_CONTAINER" >> $GITHUB_ENV
+-          aws --endpoint-url=http://localhost:4566 s3 mb s3://test-bucket
+-          aws --endpoint-url=http://localhost:4566 s3 mb s3://test-bucket-for-spawn
+-          aws --endpoint-url=http://localhost:4566 s3 mb s3://test-bucket-for-checksum
+-          aws --endpoint-url=http://localhost:4566 s3 mb s3://test-bucket-for-copy-if-not-exists
+-          aws --endpoint-url=http://localhost:4566 s3 mb s3://test-bucket-for-signing
+-          aws --endpoint-url=http://localhost:4566 s3api create-bucket --bucket test-object-lock --object-lock-enabled-for-bucket
++      - name: Checkout Candybox
++        uses: actions/checkout@v7
++        with:
++          repository: predatorray/candybox
++          ref: ${{ vars.CANDYBOX_REF || 'main' }}
++          path: candybox
+ 
+-          KMS_KEY=$(aws --endpoint-url=http://localhost:4566 kms create-key --description "test key")
+-          AWS_SSE_KMS_KEY_ID=$(jq -r .KeyMetadata.KeyId <<< "$KMS_KEY")
+-          echo "AWS_SSE_KMS_KEY_ID=$AWS_SSE_KMS_KEY_ID" >> $GITHUB_ENV
++      - name: Setup Java for Candybox
++        uses: actions/setup-java@v5
++        with:
++          distribution: temurin
++          java-version: '17'
+ 
+-      # RustFS validates SigV4 (LocalStack does not), so it backs the presigned-URL
+-      # signature-enforcement tests below.
+-      - name: Setup RustFS (SigV4-validating S3)
++      # Candybox validates SigV4, so it backs both the general S3 tests and the
++      # presigned-URL signature-enforcement tests (previously LocalStack + RustFS).
++      - name: Setup Candybox (S3 emulation)
+         run: |
+-          RUSTFS_CONTAINER=$(docker run -d -p 9000:9000 \
+-            -e RUSTFS_ACCESS_KEY=rustfs -e RUSTFS_SECRET_KEY=rustfs123 \
+-            -e RUSTFS_CONSOLE_ENABLE=false rustfs/rustfs:1.0.0)
+-          echo "RUSTFS_CONTAINER=$RUSTFS_CONTAINER" >> $GITHUB_ENV
+-          for _ in $(seq 1 30); do curl -fsS http://localhost:9000/health/ready && break; sleep 1; done
+-          AWS_ACCESS_KEY_ID=rustfs AWS_SECRET_ACCESS_KEY=rustfs123 \
+-            aws --endpoint-url=http://localhost:9000 s3 mb s3://test-bucket-for-signing
++          candybox/compat/downstream/allinone/build.sh candybox-allinone:ci
++          CANDYBOX_CONTAINER=$(docker run -d -p 9711:9711 -p 9712:9712 candybox-allinone:ci)
++          echo "CANDYBOX_CONTAINER=$CANDYBOX_CONTAINER" >> $GITHUB_ENV
++          EC2_METADATA_CONTAINER=$(docker run -d -p 1338:1338 amazon/amazon-ec2-metadata-mock:v1.9.2 --imdsv2)
++          echo "EC2_METADATA_CONTAINER=$EC2_METADATA_CONTAINER" >> $GITHUB_ENV
++          for _ in $(seq 1 120); do curl -fsS http://localhost:9712/readyz && break; sleep 1; done
++          aws --endpoint-url=http://localhost:9711 s3 mb s3://test-bucket
++          aws --endpoint-url=http://localhost:9711 s3 mb s3://test-bucket-for-spawn
++          aws --endpoint-url=http://localhost:9711 s3 mb s3://test-bucket-for-checksum
++          aws --endpoint-url=http://localhost:9711 s3 mb s3://test-bucket-for-copy-if-not-exists
++          aws --endpoint-url=http://localhost:9711 s3 mb s3://test-bucket-for-signing
++          aws --endpoint-url=http://localhost:9711 s3api create-bucket --bucket test-object-lock --object-lock-enabled-for-bucket
++          # Candybox has no KMS; the key id is an opaque placeholder passed through SSE-KMS headers.
++          echo "AWS_SSE_KMS_KEY_ID=candybox-placeholder-kms-key" >> $GITHUB_ENV
+ 
+       - name: Configure Azurite (Azure emulation)
+         # the magical connection string is from
+@@ -254,16 +258,12 @@ jobs:
+ 
+       # These tests assert the backend REJECTS a tampered signature, an expired URL, or an
+       # altered signed header, so they need a backend that validates SigV4 and are gated behind
+-      # TEST_S3_SIGNATURE_ENFORCEMENT (skipped against LocalStack elsewhere). Run them against
+-      # RustFS. `env -u` drops the job-wide SSE-KMS settings, whose LocalStack key RustFS does not
+-      # have; the tests only need a plain authenticated round trip.
+-      - name: Run presigned-URL signature-enforcement tests (RustFS)
++      # TEST_S3_SIGNATURE_ENFORCEMENT. Candybox validates SigV4. `env -u` drops the job-wide
++      # SSE-KMS settings; the tests only need a plain authenticated round trip.
++      - name: Run presigned-URL signature-enforcement tests (Candybox)
+         run: env -u AWS_SERVER_SIDE_ENCRYPTION -u AWS_SSE_KMS_KEY_ID cargo test --lib --features=aws aws::tests::signed_url
+         env:
+           TEST_S3_SIGNATURE_ENFORCEMENT: 1
+-          AWS_ENDPOINT: http://localhost:9000
+-          AWS_ACCESS_KEY_ID: rustfs
+-          AWS_SECRET_ACCESS_KEY: rustfs123
+           AWS_BUCKET: test-bucket-for-signing
+ 
+       # Exercise the `ring` crypto provider at runtime (the other jobs only
+@@ -281,13 +281,9 @@ jobs:
+         if: ${{ !cancelled() }}
+         run: docker logs $GCS_CONTAINER
+ 
+-      - name: LocalStack Output
+-        if: ${{ !cancelled() }}
+-        run: docker logs $LOCALSTACK_CONTAINER
+-
+-      - name: RustFS Output
++      - name: Candybox Output
+         if: ${{ !cancelled() }}
+-        run: docker logs $RUSTFS_CONTAINER
++        run: docker logs $CANDYBOX_CONTAINER
+ 
+       - name: EC2 Metadata Output
+         if: ${{ !cancelled() }}
+-- 
+2.43.0
+

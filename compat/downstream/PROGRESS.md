@@ -21,9 +21,10 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
 | Project | Upstream S3 backend in CI | Fork | Status |
 |---|---|---|---|
 | apache/arrow-rs-object-store | LocalStack 4.11 + RustFS (sig tests) | needs fork | tests run; gaps G1-G9 |
-| apache/iceberg (aws integration) | RustFS via Testcontainers | needs fork | todo |
-| apache/paimon (paimon-s3) | MinIO via Testcontainers | needs fork | todo |
-| apache/flink (flink-s3-fs-*) | MinIO via Testcontainers | predatorray/flink exists | todo |
+| apache/iceberg (aws integration) | RustFS via Testcontainers | needs fork | patched; local run blocked by Maven Central CDN 404s for new artifacts (guava 33.8.0, junit 6.1.3) |
+| apache/paimon (paimon-s3, paimon-s3-impl) | MinIO via Testcontainers | needs fork | patched; G12 blocks all; with any-region discovery gateway 20/21 S3FileIOTest pass (STS G11) |
+| apache/flink (flink-s3-fs-*) | SeaweedFS via Testcontainers (was MinIO) | predatorray/flink (2021 fork) | fixtures patched, build todo |
+| apache/arrow (pyarrow tests) | `minio` binary spawned by conftest | needs fork | fixture patched; 78 pass, s3fs teardown failures = G13 |
 
 ## Gaps found (to be filed)
 
@@ -60,6 +61,27 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
 - **G9 (usability)**: no single-process / single-container mode comparable to `minio server`;
   downstream Testcontainers users need ZK + >=3 bookies + node + gateway. Prototype in
   `allinone/` (BookKeeper `localbookie 3` + node + gateway, ~45 s to ready).
+
+- **G10 (integrity)**: `Content-MD5` and `x-amz-checksum-{crc32,crc32c,sha1,sha256,crc64nvme}`
+  request headers are not verified on non-chunked PUT/UploadPart (only aws-chunked trailers are):
+  a body that mismatches the header is stored with 200. Expected 400 `BadDigest` /
+  `InvalidDigest` / `XAmzContentChecksumMismatch` (AWS: "The x-amz-checksum header doesn't match").
+  object_store `signed_url_with_signed_checksum_header_is_enforced`. Also: checksums are not
+  echoed back (`x-amz-checksum-*` on GET/HEAD with `x-amz-checksum-mode: ENABLED`).
+- **G11**: no STS endpoint (`POST /` `Action=AssumeRole` -> 400) and no session-token (temporary
+  credential) support in SigV4 (`X-Amz-Security-Token`). Paimon `testSessionTokenAuth` uses
+  MinIO STS AssumeRole to get temp creds and then S3A `TemporaryAWSCredentialsProvider`.
+- **G12 (compat)**: SigV4 credential-scope region must equal `s3.region` (default us-east-1),
+  else 400 AuthorizationHeaderMalformed. MinIO (no region configured), SeaweedFS, RustFS,
+  LocalStack accept any region. Paimon's fixture signs with `unused-region` while Hadoop S3A
+  signs with `us-east-2` in the same suite -> no single `s3.region` works. Need an option to
+  accept any region (`s3.region=*` or `s3.region.strict=false`), signature still verified with
+  the client's scope region. Discovery used a scratch patch in `S3Authenticator` (line ~211).
+- **G13 (bug, stale cache)**: after DeleteBucket, `GET /b?location` and `GET /b?versioning`
+  return 200 for ~60 s (HEAD/list return 404 correctly). Never-existing buckets give
+  NoSuchBucket. s3fs (`mkdir` checks `?location`) then skips re-creating the bucket, breaking
+  pyarrow's s3fs fixture (create bucket / delete bucket per test). Looks like a Box descriptor
+  cache in the gateway/client not invalidated on delete (and not consulted by HEAD).
 
 ## object_store notes
 
