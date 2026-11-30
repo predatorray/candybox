@@ -29,6 +29,20 @@ The gateway supports path-style addressing only.
 | `x-amz-meta-*` user metadata, CRC32C-based ETags | Full object attributes / checksum APIs, MD5-based ETags |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
+SigV4 verification canonicalizes the request path and query from their decoded
+values (AWS `UriEncode`), so a client that sends a less-encoded wire form, such as
+a raw `/` in a listing `prefix` or raw `!'()` in a key, verifies the same as one
+that percent-encodes everything. Routing reads the same parameters that are
+signed, so `;` is an ordinary query character rather than a separator. The
+gateway returns 400 `InvalidArgument` for a request URI that contains a `#`, a raw
+non-ASCII or control character (percent-encode it), a query parameter with an
+empty name, or a malformed percent-escape in the query string or in a signed
+request's path. As on AWS, a client that signs the path without `UriEncode`-ing it
+(for example `curl --aws-sigv4` with a key containing `=`, `(` or `+`) gets
+`SignatureDoesNotMatch`. ceph/s3-tests uses botocore,
+which already sends fully encoded URIs, so the allowlist does not exercise these
+wire forms; the gateway unit tests do.
+
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
