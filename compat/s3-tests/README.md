@@ -66,7 +66,8 @@ just-deleted bucket: HEAD, listings, `?location`, `?versioning`, `?versions`,
 5 s and drops its own entry when it creates, deletes or re-ACLs a bucket. A
 lookup already in flight during that change is not cached, and nodes answer the
 gateway's ACL lookups uncached. So later requests through the same gateway see
-the change, subject only to ZooKeeper replication lag. With several gateway
+the change. The exception is a lagging ZooKeeper read, which can be cached for up
+to 5 s. With several gateway
 replicas, a bucket deleted, re-created or re-ACLed through one replica can be
 authorized against the old ACL on another for up to 5 s.
 

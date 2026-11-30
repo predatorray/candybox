@@ -338,8 +338,9 @@ authorization checks. A node answers an explicit `GetBoxAcl` (the gateway's look
 ZooKeeper read. A gateway drops its cached entry when it creates or deletes a bucket or changes
 its ACL through S3. An ACL lookup that was already in flight during such a change is answered but
 not cached. So after its own bucket lifecycle and ACL changes, a single gateway authorizes later
-requests against the current ACL, whichever node handled the change. The only remaining lag is
-ZooKeeper's own replication lag between servers. Requests that were already being authorized when
+requests against the current ACL, whichever node handled the change. One exception remains: if
+the node's read reaches a ZooKeeper server that has not yet applied the write, the gateway can
+cache that lagging ACL for up to 5 s. Requests that were already being authorized when
 the change was made may still complete under the previous ACL.
 
 These bucket-level S3 routes check that the bucket exists against the cluster rather than the
@@ -359,8 +360,9 @@ Two windows remain, each bounded by the 5 s TTL:
   can apply the previous ACL for up to 5 s. This includes the previous owner's access to a
   re-created bucket of the same name.
 
-Revoke access by changing grants rather than by deleting and re-creating a bucket when those
-5 s matter.
+Changing grants and deleting then re-creating a bucket are both subject to these windows; neither
+avoids them. Deleting and re-creating has one extra effect: the previous owner's access can
+briefly extend to the new bucket of the same name.
 
 ### Candybox → ZooKeeper
 
