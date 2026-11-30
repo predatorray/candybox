@@ -10,6 +10,7 @@
 
 That matches AWS, but the S3-compatible servers that downstream CI uses accept any region by default: MinIO with no region configured, SeaweedFS, RustFS, and LocalStack. Test fixtures rely on it, often with **several different regions in one suite**, so no single `s3.region` value works:
 
+- **Apache Iceberg** `TestS3RestSigner` (7/7): the REST-signer tests sign with `us-west-2` while the rest of the suite uses `us-east-1`.
 - **Apache Paimon** `paimon-s3-impl` `S3FileIOTest` (MinIO fixture): the fixture's AWS SDK v1 client signs with `unused-region`, while Hadoop S3A (SDK v2) in the same test signs with `us-east-2`. With `s3.region=unused-region`, 21/21 fail on `us-east-2`. With the default, the fixture can't even create its bucket.
 - **Apache Flink** `flink-s3-fs-base` `SeaweedFsTestContainerTest` and the hadoop/presto HA ITCases: the fixture client signs with `unused-region` (6/6 errors).
 - With a scratch gateway that skips the check, Paimon `S3FileIOTest` passes 20/21. The one failure is STS, a separate issue.
