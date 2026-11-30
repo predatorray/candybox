@@ -50,6 +50,19 @@ final class BoxAclStore {
                 .map(v -> BoxAcl.fromBytes(v.value())));
     }
 
+    /**
+     * Reads the Box's ACL document straight from the coordination service, bypassing (and then
+     * refreshing) the cache. Serves {@code GetBoxAcl}: callers such as the S3 gateway cache the
+     * answer themselves and invalidate it on their own writes, which only works if this node
+     * cannot hand back a document that another node has since replaced or deleted.
+     */
+    Optional<BoxAcl> getFresh(String box) {
+        Optional<BoxAcl> acl = coordination.get(CandyboxKeys.boxAclKey(box))
+                .map(v -> BoxAcl.fromBytes(v.value()));
+        cache.put(box, acl);
+        return acl;
+    }
+
     /** Creates or replaces the Box's ACL document (CAS with a short retry on races). */
     void set(String box, BoxAcl acl) {
         try {

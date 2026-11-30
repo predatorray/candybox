@@ -61,6 +61,8 @@ final class FakeCandyStore implements CandyStore {
 
     @Override
     public java.util.Optional<BoxAcl> getBoxAcl(String box) {
+        // Like CandyboxClient.getBoxAcl: a missing Box is BoxNotFound, not a legacy (ACL-less) Box.
+        box(box);
         return java.util.Optional.ofNullable(boxAcls.get(box));
     }
 

@@ -333,13 +333,27 @@ e.g. candybox acl grant photos AllUsers:READ          # public-read Box
 accounts there. A Box created before authorization (no document) falls back to
 authenticated-full-access.
 
-Each S3 gateway and each node caches Box ACL documents for 5 s. A gateway invalidates its own
-entry when it creates or deletes a bucket or changes its ACL through S3, and it checks bucket
-existence directly for HEAD, `?location` and `?versioning`, so a deleted bucket reports
-`NoSuchBucket` right away. Gateways are stateless and do not share their caches: after a bucket
-is deleted, re-created or re-ACLed through one replica (or through the CLI), another replica can
-authorize against the previous ACL for up to 5 s. Route bucket lifecycle and ACL changes for one
-client through a single gateway when that window matters.
+Box ACL documents are cached for 5 s, both by each S3 gateway and by each node for its own
+authorization checks. A node answers an explicit `GetBoxAcl` (the gateway's lookup) with a fresh
+ZooKeeper read. A gateway drops its cached entry when it creates or deletes a bucket or changes
+its ACL through S3. So a single gateway authorizes against the current ACL right after its own
+bucket lifecycle and ACL changes, whichever node handled them. Every bucket-level S3 route checks
+bucket existence against the cluster, not the cache, so a deleted bucket reports `NoSuchBucket`
+right away. HEAD, `?location`, `?versioning` and `?acl` check it explicitly, and listings,
+`?versions` and `?uploads` get it from the store call.
+
+Two windows remain, each bounded by the 5 s TTL:
+
+- **Other gateway replicas.** Gateways are stateless and do not share their caches. After a
+  bucket is deleted, re-created or re-ACLed through one replica, or through the CLI, another
+  replica can authorize against the previous ACL for up to 5 s.
+- **Native clients.** Requests from the CLI or the Java client are authorized by the node that
+  receives them, against that node's cache. After a change made through another node, that node
+  can apply the previous ACL for up to 5 s. This includes the previous owner's access to a
+  re-created bucket of the same name.
+
+Revoke access by changing grants rather than by deleting and re-creating a bucket when those
+5 s matter.
 
 ### Candybox → ZooKeeper
 
