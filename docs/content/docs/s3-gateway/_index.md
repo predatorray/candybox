@@ -39,6 +39,17 @@ Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `
 `ListParts`. Background TTL sweeps abandon stale uploads after `multipart.upload.ttl.millis` (7 days by
 default).
 
+## Upload integrity
+
+A `Content-MD5` header is verified against every request body (`400 InvalidDigest` when malformed,
+`400 BadDigest` on mismatch). `PutObject` and `UploadPart` also verify one
+`x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` value (header or `aws-chunked` trailer)
+against the received bytes before storing anything, and reject a mismatch with `400 BadDigest`.
+The verified checksum is echoed in the response; an algorithm declared without a matching checksum
+value is rejected with `400 InvalidRequest`. Checksums are not stored, so `GET` / `HEAD` with
+`x-amz-checksum-mode: ENABLED` and `CompleteMultipartUpload` / `ListParts` return no checksum
+headers or fields.
+
 ## Compatibility
 
 The gateway's S3 compatibility is verified against the industry-standard
