@@ -258,12 +258,20 @@ public final class MessageCodec {
             }
             writeNullable(w, m.nextStartAfter());
             writeStrings(w, m.commonPrefixes());
+            // Trailing per-row content tags: older decoders stop before them and ignore the rest.
+            w.writeVarInt(m.entries().size());
+            for (Message.ListedCandy e : m.entries()) {
+                w.writeInt(e.crc32c());
+                w.writeVarInt(Math.max(0, e.partCount()));
+            }
         } else if (message instanceof Message.HeadCandyResponse m) {
             w.writeVarLong(m.contentLength());
             writeNullable(w, m.contentType());
             writeMetadata(w, m.userMetadata());
             w.writeInt(m.crc32c());
             w.writeVarLong(Math.max(0, m.createdAtMillis()));
+            // Trailing part count: older decoders ignore it, and its absence decodes as 1.
+            w.writeVarInt(Math.max(1, m.partCount()));
         } else if (message instanceof Message.MovedResponse m) {
             w.writeInt(m.ownerNodeId());
         } else if (message instanceof Message.UnavailableResponse m) {
@@ -396,7 +404,8 @@ public final class MessageCodec {
                     readNullable(r), readMetadata(r), r.readInt(), r.readBytes());
             case RESPONSE_LIST -> decodeList(r);
             case RESPONSE_HEAD -> new Message.HeadCandyResponse(r.readVarLong(), readNullable(r),
-                    readMetadata(r), r.readInt(), r.readVarLong());
+                    readMetadata(r), r.readInt(), r.readVarLong(),
+                    r.hasRemaining() ? r.readVarInt() : 1); // older nodes send no part count
             case RESPONSE_MOVED -> new Message.MovedResponse(r.readInt());
             case RESPONSE_UNAVAILABLE -> new Message.UnavailableResponse(r.readVarLong());
             case RESPONSE_BOX_INFO -> new Message.BoxInfoResponse(r.readVarInt());
@@ -502,9 +511,21 @@ public final class MessageCodec {
             entries.add(new Message.ListedCandy(r.readString(), r.readVarLong(), r.readVarLong()));
         }
         String next = readNullable(r);
-        // A 0.1 node sends no common prefixes.
-        return new Message.ListCandiesResponse(entries, next,
-                r.hasRemaining() ? readStrings(r) : List.of());
+        // A 0.1 node sends no common prefixes; older nodes send no per-row content tags.
+        List<String> commonPrefixes = r.hasRemaining() ? readStrings(r) : List.of();
+        if (r.hasRemaining()) {
+            int tagged = r.readVarInt();
+            if (tagged != count) {
+                throw new ProtocolException("List content tags (" + tagged
+                        + ") do not match the row count (" + count + ")");
+            }
+            for (int i = 0; i < count; i++) {
+                Message.ListedCandy e = entries.get(i);
+                entries.set(i, new Message.ListedCandy(e.key(), e.contentLength(),
+                        e.createdAtMillis(), r.readInt(), r.readVarInt()));
+            }
+        }
+        return new Message.ListCandiesResponse(entries, next, commonPrefixes);
     }
 
     private static void writeHlc(BinaryWriter w, Hlc hlc) {

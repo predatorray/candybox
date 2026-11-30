@@ -109,8 +109,9 @@ Adds to [`candybox-s3-gateway`](candybox-s3-gateway):
 | `GET /b/?uploads` | ListMultipartUploads → XML |
 | `GET /b/k?uploadId=…` | ListParts → XML |
 
-ETag for a multipart object is `crc32c-N` (suffix is the part count) — the gateway computes it from
-the part CRCs (analog of S3's `MD5(MD5||MD5||…)-N`).
+ETag for a multipart object is `crc32c-N` (suffix is the part count): the node derives a content tag
+from the part CRCs (CRC32C of the part CRCs, analog of S3's `MD5(MD5||MD5||…)-N`) and reports it with
+the part count, so Complete, HEAD, GET, List and CopyObject agree (see `S3_GATEWAY_PLAN.md` §8).
 
 ## 7. Garbage collection
 

@@ -471,6 +471,65 @@ class S3HandlerTest {
         assertThat(g.body).isEqualTo("hello candybox");
     }
 
+    @Test
+    void multipartEtagIsTheSameFromCompleteHeadGetListAndCopy() {
+        put("/photos");
+        String uploadId = between(exchange(HttpMethod.POST, "/photos/mp.bin?uploads", new byte[0],
+                null).body, "<UploadId>", "</UploadId>");
+        String p1 = exchange(HttpMethod.PUT, "/photos/mp.bin?partNumber=1&uploadId=" + uploadId,
+                "hello ".getBytes(StandardCharsets.UTF_8), null).etag();
+        String p2 = exchange(HttpMethod.PUT, "/photos/mp.bin?partNumber=2&uploadId=" + uploadId,
+                "candy".getBytes(StandardCharsets.UTF_8), null).etag();
+        Response complete = exchange(HttpMethod.POST, "/photos/mp.bin?uploadId=" + uploadId,
+                ("<CompleteMultipartUpload>"
+                        + "<Part><PartNumber>1</PartNumber><ETag>" + p1 + "</ETag></Part>"
+                        + "<Part><PartNumber>2</PartNumber><ETag>" + p2 + "</ETag></Part>"
+                        + "</CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8), null);
+        assertThat(complete.status).isEqualTo(200);
+        String etag = between(complete.body, "<ETag>", "</ETag>");
+        // S3's multipart shape: a tag over every part's CRC, suffixed with the part count.
+        java.nio.ByteBuffer crcs = java.nio.ByteBuffer.allocate(8)
+                .putInt(Etag.parseCrc32cHex(p1)).putInt(Etag.parseCrc32cHex(p2));
+        assertThat(etag).isEqualTo("\"" + Etag.unquoted(Crc32c.of(crcs.array())) + "-2\"");
+
+        assertThat(head("/photos/mp.bin").etag()).isEqualTo(etag);
+        assertThat(get("/photos/mp.bin").etag()).isEqualTo(etag);
+        Response ranged = exchange(HttpMethod.GET, "/photos/mp.bin", new byte[0],
+                h -> h.set(HttpHeaderNames.RANGE, "bytes=0-4"));
+        assertThat(ranged.status).isEqualTo(206);
+        assertThat(ranged.etag()).isEqualTo(etag);
+        assertThat(get("/photos?list-type=2").body).contains("<ETag>" + etag + "</ETag>");
+        assertThat(get("/photos").body).contains("<ETag>" + etag + "</ETag>");
+        assertThat(get("/photos?versions").body).contains("<ETag>" + etag + "</ETag>");
+
+        // A zero-copy CopyObject shares the parts, so the copy keeps the multipart ETag.
+        Response copy = put("/photos/mp-copy.bin", new byte[0],
+                h -> h.set("x-amz-copy-source", "/photos/mp.bin"));
+        assertThat(copy.status).isEqualTo(200);
+        assertThat(copy.body).contains("<ETag>" + etag + "</ETag>");
+        assertThat(head("/photos/mp-copy.bin").etag()).isEqualTo(etag);
+    }
+
+    @Test
+    void singlePartMultipartUploadAndPlainPutReportThePlainEtagEverywhere() {
+        put("/photos");
+        Response plain = put("/photos/plain.txt", "meow".getBytes(StandardCharsets.UTF_8), null);
+        String uploadId = between(exchange(HttpMethod.POST, "/photos/one.bin?uploads", new byte[0],
+                null).body, "<UploadId>", "</UploadId>");
+        String p1 = exchange(HttpMethod.PUT, "/photos/one.bin?partNumber=1&uploadId=" + uploadId,
+                "meow".getBytes(StandardCharsets.UTF_8), null).etag();
+        Response complete = exchange(HttpMethod.POST, "/photos/one.bin?uploadId=" + uploadId,
+                ("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + p1
+                        + "</ETag></Part></CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8),
+                null);
+        // A one-part upload is stored like a single PUT, so it has no "-1" suffix anywhere.
+        assertThat(between(complete.body, "<ETag>", "</ETag>")).isEqualTo(p1);
+        assertThat(head("/photos/one.bin").etag()).isEqualTo(p1);
+        assertThat(head("/photos/plain.txt").etag()).isEqualTo(plain.etag()).isEqualTo(p1);
+        String list = get("/photos?list-type=2").body;
+        assertThat(list).contains("<Key>one.bin</Key>").contains("<ETag>" + p1 + "</ETag>");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"zzzzzzzz", "abc", "\"zzzzzzzz\"", "\"abc\""})
     void unrecognizedCompletionEtagReturnsInvalidPartAndPreservesUpload(String etag) {

@@ -552,7 +552,7 @@ final class NodeRequestHandler implements RequestHandler {
             CandyMetadata meta = engine.headCandy(CandyKey.of(m.key()),
                     sourceReadCheck(principal, m.box(), m.key()));
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.DeleteCandyRequest m) {
             node.engine(BoxName.of(m.box()), m.key()).deleteCandy(CandyKey.of(m.key()));
             return new Message.OkResponse();
@@ -562,13 +562,13 @@ final class NodeRequestHandler implements RequestHandler {
                             m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()),
                             sourceReadCheck(principal, m.box(), m.srcKey()));
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.RenameCandyRequest m) {
             CandyMetadata meta = samePartitionEngine(m.box(), m.srcKey(), m.dstKey())
                     .renameCandy(CandyKey.of(m.srcKey()), CandyKey.of(m.dstKey()),
                             m.idempotencyToken(), sourceReadCheck(principal, m.box(), m.srcKey()));
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.GetCandyLocatorRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             CandyLocator locator = engine.resolveLocator(CandyKey.of(m.key()));
@@ -632,7 +632,7 @@ final class NodeRequestHandler implements RequestHandler {
                 node.completeLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), relay);
             }
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.CompleteRenameRequest m) {
             // The source partition's owner finalizes the rename (also reachable via the maintenance
             // sweep / after handover): LWW-conditioned delete of the source, then clear intent + marker.
@@ -655,7 +655,7 @@ final class NodeRequestHandler implements RequestHandler {
             List<Message.ListedCandy> entries = new ArrayList<>();
             for (ListResult.ListEntry e : result.entries()) {
                 entries.add(new Message.ListedCandy(e.key().value(), e.contentLength(),
-                        e.createdAtMillis()));
+                        e.createdAtMillis(), e.crc32c(), e.partCount()));
             }
             return new Message.ListCandiesResponse(entries, result.nextStartAfter(),
                     result.commonPrefixes());
@@ -688,7 +688,7 @@ final class NodeRequestHandler implements RequestHandler {
             CandyMetadata meta = engine.completeMultipartUpload(m.uploadId(), parts,
                     m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()));
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
             node.engine(BoxName.of(m.box()), m.key()).abortMultipartUpload(m.uploadId());
             return new Message.OkResponse();

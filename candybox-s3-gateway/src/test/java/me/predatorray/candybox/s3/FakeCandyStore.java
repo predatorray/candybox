@@ -44,7 +44,13 @@ import me.predatorray.candybox.common.exception.CandyNotFoundException;
  */
 final class FakeCandyStore implements CandyStore {
 
-    private record Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created) {
+    /** {@code crc32c} is the content tag and {@code partCount} the stored part count, as a node
+     * reports them (a multipart object's tag is the CRC32C of its part CRCs). */
+    private record Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created,
+                       int partCount) {
+        Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created) {
+            this(data, contentType, meta, crc32c, created, 1);
+        }
     }
 
     private final Map<String, TreeMap<String, Obj>> boxes = new LinkedHashMap<>();
@@ -195,7 +201,8 @@ final class FakeCandyStore implements CandyStore {
     @Override
     public CandyInfo headCandy(String box, String key) {
         Obj o = obj(box, key);
-        return new CandyInfo(o.data().length, o.contentType(), o.meta(), o.crc32c(), o.created());
+        return new CandyInfo(o.data().length, o.contentType(), o.meta(), o.crc32c(), o.created(),
+                o.partCount());
     }
 
     @Override
@@ -209,8 +216,9 @@ final class FakeCandyStore implements CandyStore {
     @Override
     public CandyInfo copyCandy(String box, String srcKey, String dstKey) {
         Obj src = obj(box, srcKey);
+        // Zero-copy: the copy shares the source's parts, so it keeps the content tag and count.
         box(box).put(dstKey, new Obj(src.data(), src.contentType(), src.meta(), src.crc32c(),
-                System.currentTimeMillis()));
+                System.currentTimeMillis(), src.partCount()));
         return headCandy(box, dstKey);
     }
 
@@ -245,7 +253,9 @@ final class FakeCandyStore implements CandyStore {
                 commonPrefixes.add(rolled);
                 last = rolled;
             } else {
-                entries.add(new Listing.Entry(key, e.getValue().data().length, e.getValue().created()));
+                Obj o = e.getValue();
+                entries.add(new Listing.Entry(key, o.data().length, o.created(), o.crc32c(),
+                        o.partCount()));
                 last = key;
             }
         }
@@ -310,6 +320,7 @@ final class FakeCandyStore implements CandyStore {
                                              List<PartUploadInfo> parts) {
         PendingUpload upload = upload(box, uploadId);
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        java.nio.ByteBuffer partCrcs = java.nio.ByteBuffer.allocate(parts.size() * Integer.BYTES);
         int lastNum = 0;
         for (PartUploadInfo p : parts) {
             if (p.partNumber() <= lastNum) {
@@ -324,11 +335,13 @@ final class FakeCandyStore implements CandyStore {
                 throw new IllegalArgumentException("Part CRC mismatch for " + p.partNumber());
             }
             out.write(bytes, 0, bytes.length);
+            partCrcs.putInt(p.crc32c());
         }
         uploads.get(box).remove(uploadId);
         byte[] full = out.toByteArray();
-        box(box).put(key, new Obj(full, upload.contentType, upload.meta, Crc32c.of(full),
-                System.currentTimeMillis()));
+        int tag = parts.size() == 1 ? parts.get(0).crc32c() : Crc32c.of(partCrcs.array());
+        box(box).put(key, new Obj(full, upload.contentType, upload.meta, tag,
+                System.currentTimeMillis(), parts.size()));
         return headCandy(box, key);
     }
 

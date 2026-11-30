@@ -511,14 +511,34 @@ public sealed interface Message {
         }
     }
 
-    /** One row in a {@link ListCandiesResponse}. */
-    record ListedCandy(String key, long contentLength, long createdAtMillis) {
+    /**
+     * One row in a {@link ListCandiesResponse}. {@code crc32c}/{@code partCount} are the row's
+     * content tag and part count, as in {@link HeadCandyResponse}; {@code partCount == 0} means the
+     * sending node predates them (no tag known).
+     */
+    record ListedCandy(String key, long contentLength, long createdAtMillis, int crc32c,
+                       int partCount) {
+        /** A row without a content tag ({@code partCount == 0}). */
+        public ListedCandy(String key, long contentLength, long createdAtMillis) {
+            this(key, contentLength, createdAtMillis, 0, 0);
+        }
     }
 
-    /** Candy metadata only (the {@code headCandy} response). */
+    /**
+     * Candy metadata only (the {@code headCandy} response). {@code crc32c} is the content tag (the
+     * whole-object CRC32C of a single-part Candy, the CRC32C of the part CRCs of a multipart one)
+     * and {@code partCount} the stored part count; a node that predates the count sends none and
+     * it decodes as {@code 1}.
+     */
     record HeadCandyResponse(long contentLength, String contentType,
-                             Map<String, String> userMetadata, int crc32c, long createdAtMillis)
+                             Map<String, String> userMetadata, int crc32c, long createdAtMillis,
+                             int partCount)
             implements Message {
+        public HeadCandyResponse(long contentLength, String contentType,
+                                 Map<String, String> userMetadata, int crc32c, long createdAtMillis) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, 1);
+        }
+
         public Opcode opcode() {
             return Opcode.RESPONSE_HEAD;
         }
