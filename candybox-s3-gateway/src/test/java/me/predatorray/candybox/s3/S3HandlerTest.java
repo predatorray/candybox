@@ -310,6 +310,22 @@ class S3HandlerTest {
     }
 
     @Test
+    void cannedSubresourcesOfMissingOrDeletedBucketAreNoSuchBucket() {
+        for (String sub : new String[] {"?location", "?versioning"}) {
+            Response missing = get("/missing" + sub);
+            assertThat(missing.status).isEqualTo(404);
+            assertThat(missing.body).contains("NoSuchBucket");
+        }
+        put("/gone");
+        assertThat(delete("/gone").status).isEqualTo(204);
+        for (String sub : new String[] {"?location", "?versioning"}) {
+            Response deleted = get("/gone" + sub);
+            assertThat(deleted.status).isEqualTo(404);
+            assertThat(deleted.body).contains("NoSuchBucket");
+        }
+    }
+
+    @Test
     void unsupportedMethodReturns501() {
         Response r = exchange(HttpMethod.PATCH, "/photos/x", new byte[0], null);
         assertThat(r.status).isEqualTo(501);

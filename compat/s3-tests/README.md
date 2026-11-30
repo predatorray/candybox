@@ -59,6 +59,13 @@ passing test (for example, tagging or Object Lock) does not establish feature su
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.
 
+`GET ?location` and `GET ?versioning` return canned documents, but only for an
+existing bucket; a missing or just-deleted bucket returns `404 NoSuchBucket`.
+Each gateway caches bucket ACLs for 5 s and drops its own entry when it creates,
+deletes or re-ACLs a bucket. With several gateway replicas, a bucket deleted,
+re-created or re-ACLed through one replica can be authorized against the old ACL
+on another for up to 5 s.
+
 ## Running
 
 Use a disposable cluster: the suite creates and deletes buckets and objects.

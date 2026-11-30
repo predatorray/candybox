@@ -333,6 +333,14 @@ e.g. candybox acl grant photos AllUsers:READ          # public-read Box
 accounts there. A Box created before authorization (no document) falls back to
 authenticated-full-access.
 
+Each S3 gateway and each node caches Box ACL documents for 5 s. A gateway invalidates its own
+entry when it creates or deletes a bucket or changes its ACL through S3, and it checks bucket
+existence directly for HEAD, `?location` and `?versioning`, so a deleted bucket reports
+`NoSuchBucket` right away. Gateways are stateless and do not share their caches: after a bucket
+is deleted, re-created or re-ACLed through one replica (or through the CLI), another replica can
+authorize against the previous ACL for up to 5 s. Route bucket lifecycle and ACL changes for one
+client through a single gateway when that window matters.
+
 ### Candybox → ZooKeeper
 
 ```properties

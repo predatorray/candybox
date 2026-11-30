@@ -135,6 +135,7 @@ final class FakeCandyStore implements CandyStore {
             throw new BoxNotEmptyException(box);
         }
         boxes.remove(box);
+        boxAcls.remove(box); // the node drops the ACL document with the Box
     }
 
     @Override

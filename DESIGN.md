@@ -666,6 +666,7 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 | Ledger-GC grace | 5 min | Margin for in-flight readers / continuation tokens before a physical delete; also gates Box-global GC (§9(f)). |
 | Rename-intent abandon | 60 s (`rename.intent.abandon.millis`) | An unclaimed preparation may be CAS-aborted after this age (source stays live). Claimed transfers wait for a durable commit or fenced abort decision, regardless of age. |
 | Client router cache TTL | 5 s | How long the client caches a Box→owner mapping before re-resolving. |
+| Box ACL cache TTL (gateway, node) | 5 s | Keeps per-request authorization off ZooKeeper. A gateway invalidates its own entry on S3 CreateBucket, DeleteBucket and PutBucketAcl; other gateway replicas may authorize against the previous ACL for up to the TTL. Bucket existence is checked directly, not through this cache. |
 | Continuation token | `lastKey` | `lastKey` alone resumes a range/reverse scan, exclusive in the scan direction. |
 | LWW tiebreaker | `nodeId` (locked) | Deterministic, coordination-free. |
 | TCP opcodes | incl. dedicated `RESPONSE_BUSY` and `RESPONSE_MOVED`, plus the cross-partition zero-copy ops `GET_CANDY_LOCATOR` / `PREPARE_RENAME` / `ZERO_COPY_PUT` / `COMPLETE_RENAME` and response `RESPONSE_CANDY_LOCATOR` | Backpressure, re-routing, and the cross-partition locator relay are first-class signals. |
