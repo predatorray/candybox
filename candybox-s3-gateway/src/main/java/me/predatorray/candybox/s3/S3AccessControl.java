@@ -30,6 +30,7 @@ import me.predatorray.candybox.common.auth.Principal;
 import me.predatorray.candybox.common.auth.Resource;
 import me.predatorray.candybox.common.auth.StandardAuthorizer;
 import me.predatorray.candybox.common.concurrent.TtlCache;
+import me.predatorray.candybox.common.exception.BoxNotFoundException;
 import me.predatorray.candybox.s3.S3Router.S3Action;
 
 /**
@@ -119,7 +120,11 @@ final class S3AccessControl {
         if (!enabled) {
             return true;
         }
-        return boxAcl(box).map(acl -> acl.owner().equals(principal)).orElse(false);
+        try {
+            return boxAcl(box).map(acl -> acl.owner().equals(principal)).orElse(false);
+        } catch (BoxNotFoundException deletedSinceListed) {
+            return false; // ListBuckets raced a DeleteBucket: the bucket is gone, so not listed
+        }
     }
 
     private void require(Principal principal, Operation operation, Resource resource,

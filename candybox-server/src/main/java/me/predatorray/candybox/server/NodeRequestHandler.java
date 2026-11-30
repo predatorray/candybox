@@ -492,7 +492,9 @@ final class NodeRequestHandler implements RequestHandler {
             if (!node.boxExists(BoxName.of(m.box()))) {
                 return new Message.NotFoundResponse();
             }
-            return node.aclStore().get(m.box())
+            // Uncached: the caller caches and invalidates on its own writes, so a stale copy here
+            // (another node may have deleted, re-created or re-ACLed the Box) would defeat that.
+            return node.aclStore().getFresh(m.box())
                     .<Message>map(acl -> new Message.BoxAclResponse(acl.owner().toString(),
                             acl.grants().stream().map(Grant::toText).toList()))
                     .orElseGet(Message.NotFoundResponse::new);

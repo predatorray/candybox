@@ -504,4 +504,50 @@ class S3AuthorizationTest {
                 Map.of("x-amz-copy-source", "/srcbox/private"));
         assertThat(partOk.status()).isEqualTo(200);
     }
+
+    // ---- issue #241: the ACL cache must not outlive DeleteBucket ------------------------------
+
+    @Test
+    void deletedBucketSubresourcesAreNoSuchBucketImmediately() {
+        EmbeddedChannel ch = channel(true);
+        assertThat(signedPut(ch, "/stale", null, ALICE_KEY).status()).isEqualTo(200);
+        // Warm the gateway's Box-ACL cache through the authorization path.
+        assertThat(signedGet(ch, "/stale?location", ALICE_KEY).status()).isEqualTo(200);
+        assertThat(signedGet(ch, "/stale?versioning", ALICE_KEY).status()).isEqualTo(200);
+        assertThat(signedGet(ch, "/stale?location", BOB_KEY).status()).isEqualTo(403);
+
+        assertThat(exchange(ch, HttpMethod.DELETE, "/stale", null, ALICE_KEY, Map.of()).status())
+                .isEqualTo(204);
+
+        for (String sub : List.of("?location", "?versioning", "?acl", "")) {
+            Response r = signedGet(ch, "/stale" + sub, ALICE_KEY);
+            assertThat(r.status()).as(sub).isEqualTo(404);
+            assertThat(r.body()).as(sub).contains("NoSuchBucket");
+        }
+        assertThat(exchange(ch, HttpMethod.HEAD, "/stale", null, ALICE_KEY, Map.of()).status())
+                .isEqualTo(404);
+        // A stale cached ACL would still deny Bob (403) instead of reporting the deletion.
+        Response bob = signedGet(ch, "/stale?location", BOB_KEY);
+        assertThat(bob.status()).isEqualTo(404);
+        assertThat(bob.body()).contains("NoSuchBucket");
+    }
+
+    @Test
+    void recreatedBucketCarriesTheNewOwnersAcl() {
+        EmbeddedChannel ch = channel(true);
+        assertThat(signedPut(ch, "/reborn", null, ALICE_KEY).status()).isEqualTo(200);
+        assertThat(signedGet(ch, "/reborn?location", ALICE_KEY).status()).isEqualTo(200);
+        assertThat(signedGet(ch, "/reborn?location", BOB_KEY).status()).isEqualTo(403);
+        assertThat(exchange(ch, HttpMethod.DELETE, "/reborn", null, ALICE_KEY, Map.of()).status())
+                .isEqualTo(204);
+
+        assertThat(signedPut(ch, "/reborn", null, BOB_KEY).status()).isEqualTo(200);
+        assertThat(store.getBoxAcl("reborn").orElseThrow().owner())
+                .isEqualTo(Principal.user("bob"));
+        assertThat(signedGet(ch, "/reborn?location", BOB_KEY).status()).isEqualTo(200);
+        Response acl = signedGet(ch, "/reborn?acl", BOB_KEY);
+        assertThat(acl.status()).isEqualTo(200);
+        assertThat(acl.body()).contains("User:bob");
+        assertThat(signedGet(ch, "/reborn?location", ALICE_KEY).status()).isEqualTo(403);
+    }
 }
