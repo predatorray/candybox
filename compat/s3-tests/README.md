@@ -30,7 +30,10 @@ The gateway supports path-style addressing only.
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
-zero-copy guarantee of CopyObject. The gateway also verifies CRC32/CRC32C
+zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
+so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
+stored key; a source `?versionId=` returns `501 NotImplemented` because objects
+are not versioned. The gateway also verifies CRC32/CRC32C
 trailers for supported AWS chunked payloads; this is not full S3 checksum API
 support. Some unsupported subresources have compatibility stubs, so an isolated
 passing test (for example, tagging or Object Lock) does not establish feature support.

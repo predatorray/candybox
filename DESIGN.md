@@ -686,6 +686,8 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   part still obey the configured frame limit.
 - **Same-Box copies.** CopyObject and UploadPartCopy are intra-Box operations. Copy and rename
   share Syrup segments (§6). UploadPartCopy buffers the source slice and writes a fresh part.
+  The S3 gateway decodes `x-amz-copy-source` once (bucket/key split on the raw value) and
+  rejects a source `versionId` as not implemented.
 - **Box deletion.** The deleting node takes over partitions whose leases are free. Partitions
   held by other live nodes fail a non-force delete. A force delete removes the descriptor and
   lets each owner's balancer sweep drop its partitions. With enumeration enabled, retired tagged

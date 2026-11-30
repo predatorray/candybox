@@ -119,6 +119,35 @@ class S3HandlerTest {
         assertThat(get("/photos/copy.txt").body).isEqualTo("meow");
     }
 
+    /** Keys stored as given; the copy source carries each URL-encoded once, as SDKs send it. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+        "pct%41key|/photos/pct%2541key",
+        "a+b|photos/a%2Bb",
+        "a+b|/photos/a+b",
+        "a b|/photos/a%20b",
+        "\uD83D\uDE40/\uD83D\uDE00.parquet|/photos/%F0%9F%99%80/%F0%9F%98%80.parquet",
+        "%F0%9F%99%80/%F0%9F%98%80.parquet|photos/%25F0%259F%2599%2580/%25F0%259F%2598%2580.parquet",
+    })
+    void copyObjectDecodesCopySourceExactlyOnce(String key, String copySource) {
+        put("/photos");
+        store.putCandy("photos", key, "meow".getBytes(StandardCharsets.UTF_8),
+                "text/plain", java.util.Map.of());
+        Response c = put("/photos/copy.txt", new byte[0], h -> h.set("x-amz-copy-source", copySource));
+        assertThat(c.status).as(c.body).isEqualTo(200);
+        assertThat(get("/photos/copy.txt").body).isEqualTo("meow");
+    }
+
+    @Test
+    void copyObjectWithSourceVersionIdNotImplemented() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8), null);
+        Response c = put("/photos/copy.txt", new byte[0],
+                h -> h.set("x-amz-copy-source", "/photos/cat.txt?versionId=1"));
+        assertThat(c.status).isEqualTo(501);
+        assertThat(c.body).contains("<Code>NotImplemented</Code>");
+    }
+
     @Test
     void crossBucketCopyNotImplemented() {
         put("/photos");
