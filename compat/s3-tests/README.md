@@ -26,7 +26,8 @@ The gateway supports path-style addressing only.
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
-| `x-amz-meta-*` user metadata, CRC32C-based ETags | Full object attributes / checksum APIs, MD5-based ETags |
+| `x-amz-meta-*` user metadata, CRC32C-based ETags | GetObjectAttributes, MD5-based ETags |
+| Upload integrity: `Content-MD5` verified on every request body; `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` verified and echoed on PutObject / UploadPart | Stored checksums on GET / HEAD (`x-amz-checksum-mode`), multipart `Checksum*` fields (see below) |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
 SigV4 verification canonicalizes the request path and query from their decoded
@@ -51,9 +52,7 @@ live object and any other source `?versionId=` returns `501 NotImplemented`. ETa
 reports the same `"<crc>-N"` ETag from CompleteMultipartUpload, HEAD, GET,
 ListObjects and CopyObject; a one-part multipart upload has a plain ETag (no
 `-1`), and a CopyObject of a multipart source keeps the source's `-N` ETag
-because the copy shares its parts. The gateway also verifies CRC32/CRC32C
-trailers for supported AWS chunked payloads; this is not full S3 checksum API
-support.
+because the copy shares its parts.
 
 A request carrying an S3 subresource query parameter that the gateway does not
 implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
@@ -71,6 +70,30 @@ Multipart downloaders that start with part 1, such as the AWS SDK for Java v2
 multipart client, treat it as a one-part object. For an object stored as N > 1
 parts, that response still carries the object's `"<crc>-N"` ETag.
 Stubs are not feature support: an isolated passing test does not establish it.
+
+Upload integrity checks run over the decoded body before anything is stored. A
+`Content-MD5` header is verified on every request body (400 `InvalidDigest` when
+malformed, 400 `BadDigest` on mismatch). PutObject and UploadPart also verify one
+`x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` value, sent as a header or
+as an `aws-chunked` trailer, and echo that verified value in the response
+(400 `BadDigest` on mismatch). As on AWS, 400 `InvalidRequest` is returned for a
+malformed value, more than one checksum, an `x-amz-sdk-checksum-algorithm` that
+names a different algorithm than the checksum sent, and an algorithm declared by
+`x-amz-sdk-checksum-algorithm` or `x-amz-trailer` without the matching checksum
+value. A part's `<ChecksumCRC32C>` in a CompleteMultipartUpload body must match
+the CRC32C of the part's ETag (400 `InvalidPart` otherwise).
+
+Checksum support is partial; the rest is tracked in
+[#261](https://github.com/predatorray/candybox/issues/261). Checksums are not stored with objects, so these are
+not implemented: GET and HEAD ignore `x-amz-checksum-mode`; CompleteMultipartUpload
+and ListParts return no `Checksum*` fields, and a full-object checksum header on
+CompleteMultipartUpload is ignored; per-part checksums other than
+`<ChecksumCRC32C>` in a CompleteMultipartUpload body are not verified;
+`x-amz-checksum-*` headers on requests other than PutObject and UploadPart (for
+example DeleteObjects) are not verified. The downstream checksum tests (Apache
+Arrow object_store `signed_url_with_signed_checksum_header_is_enforced` and the
+OpenDAL checksum tests, including the multipart ones) have not been run against
+the gateway.
 
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.

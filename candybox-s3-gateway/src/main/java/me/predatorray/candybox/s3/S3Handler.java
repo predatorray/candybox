@@ -482,7 +482,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             copyObject(ctx, request, parts, copySource, requestId, auth);
             return;
         }
-        byte[] body = bodyBytes(request, auth);
+        S3Authenticator.VerifiedPayload upload = verifiedPayload(request, auth);
+        byte[] body = upload.payload();
         if (body.length > config.maxRequestBodyBytes()) {
             throw new S3Exception(S3ErrorCode.ENTITY_TOO_LARGE, "Object exceeds the maximum of "
                     + config.maxRequestBodyBytes() + " bytes for a single PUT; use multipart upload");
@@ -491,12 +492,15 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         if (contentType == null || contentType.isBlank()) {
             contentType = "application/octet-stream";
         }
+        S3Checksums.Echo checksum = S3Checksums.verifyUploadHeaders(request.headers(), body,
+                upload.trailers());
         Map<String, String> userMeta = userMetadata(request);
         store.putCandy(parts.bucket(), parts.key(), body, contentType, userMeta,
                 ownerOf(auth), cannedGrantTexts(request));
 
         FullHttpResponse r = empty(HttpResponseStatus.OK);
         r.headers().set(HttpHeaderNames.ETAG, Etag.of(Crc32c.of(body)));
+        echoChecksum(r, checksum);
         send(ctx, request, r, requestId);
     }
 
@@ -822,16 +826,27 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             uploadPartCopy(ctx, request, parts, uploadId, partNumber, copySource, requestId, auth);
             return;
         }
-        byte[] body = bodyBytes(request, auth);
+        S3Authenticator.VerifiedPayload upload = verifiedPayload(request, auth);
+        byte[] body = upload.payload();
         if (body.length > config.maxRequestBodyBytes()) {
             throw new S3Exception(S3ErrorCode.ENTITY_TOO_LARGE,
                     "Part exceeds the maximum of " + config.maxRequestBodyBytes() + " bytes");
         }
+        S3Checksums.Echo checksum = S3Checksums.verifyUploadHeaders(request.headers(), body,
+                upload.trailers());
         PartUploadInfo info = store.uploadPart(parts.bucket(), parts.key(), uploadId, partNumber,
                 body);
         FullHttpResponse r = empty(HttpResponseStatus.OK);
         r.headers().set(HttpHeaderNames.ETAG, Etag.of(info.crc32c()));
+        echoChecksum(r, checksum);
         send(ctx, request, r, requestId);
+    }
+
+    /** Echoes the upload's verified {@code x-amz-checksum-<alg>} like S3 PutObject/UploadPart. */
+    private static void echoChecksum(FullHttpResponse r, S3Checksums.Echo checksum) {
+        if (checksum != null) {
+            r.headers().set(checksum.algorithm().headerName(), checksum.value());
+        }
     }
 
     /**
@@ -896,6 +911,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 }
                 throw new S3Exception(S3ErrorCode.INVALID_PART, e.getMessage(), e);
             }
+            verifyCompletePartCrc32c(p, crc);
             partList.add(new PartUploadInfo(p.partNumber(), crc, 0)); // length is server-known
         }
         CandyInfo info = store.completeMultipartUpload(parts.bucket(), parts.key(), uploadId,
@@ -906,6 +922,32 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.completeMultipartUploadResult(parts.bucket(), parts.key(), location, etag),
                 requestId);
+    }
+
+    /**
+     * A {@code <ChecksumCRC32C>} on a completed part must match the CRC32C parsed from the
+     * client-supplied part ETag. That ETag is in turn matched against the recorded part CRC32C by
+     * the store's {@code completeMultipartUpload}, so together the two checks tie the checksum to
+     * the uploaded part. If part ETags ever stop encoding the CRC32C (see #253), this must compare
+     * against the stored part CRC32C instead. Other per-part checksum algorithms are not recorded,
+     * so they cannot be checked here.
+     */
+    private static void verifyCompletePartCrc32c(S3RequestXml.CompletePart p, int partCrc32c) {
+        if (p.checksumCrc32c() == null) {
+            return;
+        }
+        byte[] supplied = S3Checksums.decodeChecksum(S3Checksums.Algorithm.CRC32C,
+                p.checksumCrc32c());
+        if (supplied == null) {
+            throw new S3Exception(S3ErrorCode.INVALID_REQUEST,
+                    "Value for ChecksumCRC32C of part " + p.partNumber() + " is invalid.");
+        }
+        int value = ((supplied[0] & 0xff) << 24) | ((supplied[1] & 0xff) << 16)
+                | ((supplied[2] & 0xff) << 8) | (supplied[3] & 0xff);
+        if (value != partCrc32c) {
+            throw new S3Exception(S3ErrorCode.INVALID_PART, "The ChecksumCRC32C of part "
+                    + p.partNumber() + " does not match the uploaded part.");
+        }
     }
 
     private void abortMultipartUpload(ChannelHandlerContext ctx, FullHttpRequest request,
@@ -1115,12 +1157,22 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     // ---- request parsing helpers -----------------------------------------------------------
 
     /** The verified raw object bytes: unframes aws-chunked bodies and enforces the request's
-     * payload-integrity mode (literal sha256, chunk-signature chain, checksum trailers). */
+     * payload-integrity mode (literal sha256, chunk-signature chain, checksum trailers) and any
+     * {@code Content-MD5}. Checksum headers describe the object rather than every body (on
+     * CompleteMultipartUpload they name the whole object), so uploads check them separately. */
     private byte[] bodyBytes(FullHttpRequest request, S3Authenticator.S3Auth auth) {
+        return verifiedPayload(request, auth).payload();
+    }
+
+    /** {@link #bodyBytes}, plus the already-verified {@code aws-chunked} trailers. */
+    private S3Authenticator.VerifiedPayload verifiedPayload(FullHttpRequest request,
+                                                            S3Authenticator.S3Auth auth) {
         byte[] raw = new byte[request.content().readableBytes()];
         request.content().getBytes(request.content().readerIndex(), raw);
         String encoding = request.headers().get(HttpHeaderNames.CONTENT_ENCODING);
-        return authenticator.verifiedBody(auth, raw, encoding);
+        S3Authenticator.VerifiedPayload body = authenticator.verifiedPayload(auth, raw, encoding);
+        S3Checksums.verifyContentMd5(request.headers(), body.payload());
+        return body;
     }
 
     private static Map<String, String> userMetadata(FullHttpRequest request) {
