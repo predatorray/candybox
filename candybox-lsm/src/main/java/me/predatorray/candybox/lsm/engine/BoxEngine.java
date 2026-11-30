@@ -1636,7 +1636,7 @@ public final class BoxEngine implements AutoCloseable {
                 if (rolled == null) {
                     CandyLocator loc = m.locator();
                     entries.add(new ListResult.ListEntry(key, loc.contentLength(),
-                            loc.createdAtMillis()));
+                            loc.createdAtMillis(), loc.etagCrc32c(), Math.max(1, loc.partCount())));
                     last = key.value();
                     continue;
                 }

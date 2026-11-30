@@ -269,7 +269,25 @@ e.g. crc32c=0x8f3a2b1c  ->  ETag: "000000008f3a2b1c"
 ```
 
 Properties: deterministic and stable across PUT/GET/HEAD/List for the same bytes; needs no extra
-storage. **Caveat:** it is *not* the MD5 S3 normally returns, so a client that independently computes
+storage.
+
+**Multipart objects.** A Candy stored as `N > 1` parts gets S3's multipart shape `"<tag>-N"`, where
+`<tag>` is the node's content tag: the CRC32C of the big-endian concatenation of every part's
+CRC32C, in part order (the CRC32C analog of S3's `MD5(MD5||…)-N`). The node reports the tag and the
+part count on HEAD (and so on GET, Complete, Copy and Rename responses) and on every list row, so
+CompleteMultipartUpload, HEAD, GET, ListObjects v1/v2, the ListObjectVersions stub and CopyObject
+all return the same value via `Etag.of(crc, partCount)`. Two deliberate differences from AWS:
+
+- A one-part multipart upload is stored exactly like a single PUT, so its ETag is the plain part
+  CRC (no `-1` suffix) everywhere, including in the Complete response.
+- CopyObject is zero-copy and shares the source's parts, so a copy of a multipart object keeps the
+  source's `"<tag>-N"` ETag (AWS returns a fresh single-part-style ETag for copies up to 5 GiB).
+
+Mixed versions: the part count and the list tags are trailing protocol fields that older decoders
+ignore. An older node reports no part count (decoded as 1; its tag is the first part's CRC) and no
+list tags (list rows then omit `ETag`), so a multipart object's ETag can change once when its
+partition moves to an upgraded node. Upgrade nodes before or with gateways; no rollback restriction
+beyond losing the `-N` form while an older node serves the partition. **Caveat:** it is *not* the MD5 S3 normally returns, so a client that independently computes
 MD5 and strictly compares may warn or reject. This is an accepted v1 limitation; real MD5 ETags are a
 deferred feature (§16) because they need a new metadata layer to persist the digest.
 

@@ -43,7 +43,8 @@ final class S3Xml {
     private S3Xml() {
     }
 
-    /** An object row in a listing. {@code etag} may be {@code null} (the listing API returns no CRC32C). */
+    /** An object row in a listing. {@code etag} may be {@code null} (a row from a node that predates
+     * list content tags). */
     record Content(String key, long size, long lastModifiedMillis, String etag) {
     }
 

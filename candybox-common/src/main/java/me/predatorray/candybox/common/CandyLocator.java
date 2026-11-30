@@ -18,6 +18,7 @@ package me.predatorray.candybox.common;
 import java.util.List;
 import java.util.Map;
 import me.predatorray.candybox.common.auth.ObjectAcl;
+import me.predatorray.candybox.common.checksum.Crc32c;
 
 /**
  * The compact LSM value: a pointer to where a Candy's bytes live (in Syrups), plus the metadata the
@@ -104,12 +105,43 @@ public record CandyLocator(
      * <ul>
      *   <li>tombstone → {@code 0}</li>
      *   <li>single-part → that part's end-to-end CRC32C (identical to the v1 whole-object CRC)</li>
-     *   <li>multipart → first part's CRC; multipart-aware callers should walk {@link #parts()} and
-     *   compose a multipart-style ETag from per-part CRCs</li>
+     *   <li>multipart → first part's CRC; multipart-aware callers should walk {@link #parts()}, or
+     *   use {@link #etagCrc32c()} for a tag that covers every part</li>
      * </ul>
      */
     public int crc32c() {
         return parts.isEmpty() ? 0 : parts.get(0).crc32c();
+    }
+
+    /** The number of parts (client parts for a multipart Candy); {@code 0} for tombstones. */
+    public int partCount() {
+        return parts.size();
+    }
+
+    /**
+     * The content tag a Candy's ETag is derived from, stable for as long as the locator's parts are:
+     * <ul>
+     *   <li>tombstone → {@code 0}</li>
+     *   <li>single-part → that part's end-to-end CRC32C (the whole-object CRC, same as
+     *   {@link #crc32c()})</li>
+     *   <li>multipart → CRC32C over the big-endian concatenation of every part's CRC32C, in part
+     *   order, so a change to any part changes the tag (S3's {@code MD5(MD5s)-N}, in CRC32C)</li>
+     * </ul>
+     * A zero-copy copy or rename shares the parts, so it keeps the same tag.
+     */
+    public int etagCrc32c() {
+        if (parts.size() <= 1) {
+            return crc32c();
+        }
+        byte[] crcs = new byte[parts.size() * Integer.BYTES];
+        for (int i = 0; i < parts.size(); i++) {
+            int c = parts.get(i).crc32c();
+            crcs[i * 4] = (byte) (c >>> 24);
+            crcs[i * 4 + 1] = (byte) (c >>> 16);
+            crcs[i * 4 + 2] = (byte) (c >>> 8);
+            crcs[i * 4 + 3] = (byte) c;
+        }
+        return Crc32c.of(crcs);
     }
 
     /**
