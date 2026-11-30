@@ -309,6 +309,152 @@ class S3HandlerTest {
         assertThat(get("/photos?acl").body).contains("AccessControlPolicy");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos/victim?tagging", "/photos/victim?retention",
+        "/photos/victim?legal-hold", "/photos/victim?versionId=abc", "/photos/victim?Tagging"})
+    void unsupportedObjectSubresourcePutLeavesObjectUnchanged(String uri) {
+        put("/photos");
+        put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
+        Response r = put(uri, "<Tagging><TagSet/></Tagging>".getBytes(StandardCharsets.UTF_8), null);
+        assertNotImplemented(r);
+        assertThat(get("/photos/victim").body).isEqualTo("original");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos/victim?tagging", "/photos/victim?versionId=abc",
+        "/photos/victim?retention"})
+    void unsupportedObjectSubresourceDeleteLeavesObjectInPlace(String uri) {
+        put("/photos");
+        put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
+        assertNotImplemented(delete(uri));
+        assertThat(get("/photos/victim").body).isEqualTo("original");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos/victim?tagging", "/photos/victim?versionId=abc",
+        "/photos/victim?partNumber=2", "/photos/victim?partNumber=x",
+        "/photos/victim?partNumber=1&partNumber=2", "/photos/victim?attributes",
+        "/photos/victim?renameObject"})
+    void unsupportedObjectSubresourceGetDoesNotReturnObjectBytes(String uri) {
+        put("/photos");
+        put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
+        Response r = get(uri);
+        assertNotImplemented(r);
+        assertThat(r.body).doesNotContain("original");
+        assertThat(head(uri).status).isEqualTo(501);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos?policy", "/photos?tagging", "/photos?cors",
+        "/photos?lifecycle", "/photos?website", "/photos?encryption"})
+    void unsupportedBucketSubresourceDeleteKeepsBucket(String uri) {
+        put("/photos");
+        assertNotImplemented(delete(uri));
+        assertThat(head("/photos").status).isEqualTo(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos?policy", "/photos?versioning", "/photos?lifecycle",
+        "/photos?cors", "/photos?object-lock", "/photos?publicAccessBlock"})
+    void unsupportedBucketSubresourcePutIsNotCreateBucket(String uri) {
+        put("/photos");
+        assertNotImplemented(put(uri, "<X/>".getBytes(StandardCharsets.UTF_8), null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos?policy", "/photos?tagging", "/photos?cors",
+        "/photos?ownershipControls"})
+    void unsupportedBucketSubresourceGetIsNotAListing(String uri) {
+        put("/photos");
+        Response r = get(uri);
+        assertNotImplemented(r);
+        assertThat(r.body).doesNotContain("ListBucketResult");
+    }
+
+    @Test
+    void nullVersionIdAddressesTheLiveObject() {
+        put("/photos");
+        put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
+        assertThat(get("/photos/victim?versionId=null").body).isEqualTo("original");
+        assertThat(head("/photos/victim?versionId=null").status).isEqualTo(200);
+        assertThat(delete("/photos/victim?versionId=null").status).isEqualTo(204);
+        assertThat(get("/photos/victim").status).isEqualTo(404);
+        // PUT does not take a version id; it stays unsupported rather than writing the object.
+        assertNotImplemented(put("/photos/victim?versionId=null",
+                "x".getBytes(StandardCharsets.UTF_8), null));
+        assertThat(get("/photos/victim").status).isEqualTo(404);
+    }
+
+    @Test
+    void firstPartOfAnObjectIsTheWholeObject() {
+        put("/photos");
+        put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
+        Response g = get("/photos/victim?partNumber=1");
+        assertThat(g.status).isEqualTo(200);
+        assertThat(g.body).isEqualTo("original");
+        assertThat(g.header("x-amz-mp-parts-count")).isNull();
+        Response h = head("/photos/victim?partNumber=1");
+        assertThat(h.status).isEqualTo(200);
+        assertThat(h.header(HttpHeaderNames.CONTENT_LENGTH)).isEqualTo("8");
+        // Only reads accept it: PUT/DELETE ?partNumber=1 are not part reads.
+        assertNotImplemented(put("/photos/victim?partNumber=1",
+                "x".getBytes(StandardCharsets.UTF_8), null));
+        assertNotImplemented(delete("/photos/victim?partNumber=1"));
+        assertThat(get("/photos/victim").body).isEqualTo("original");
+    }
+
+    @Test
+    void partNumberWithUploadIdIsNotStripped() {
+        put("/photos");
+        put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
+        assertNotImplemented(get("/photos/victim?uploadId=u&partNumber=1"));
+    }
+
+    @Test
+    void copySourceNullVersionCopiesTheLiveObject() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8), null);
+        Response c = put("/photos/copy.txt", new byte[0],
+                h -> h.set("x-amz-copy-source", "/photos/cat.txt?versionId=null"));
+        assertThat(c.status).isEqualTo(200);
+        assertThat(get("/photos/copy.txt").body).isEqualTo("meow");
+    }
+
+    @Test
+    void renameObjectDoesNotOverwriteTheDestination() {
+        put("/photos");
+        put("/photos/dst", "original".getBytes(StandardCharsets.UTF_8), null);
+        assertNotImplemented(put("/photos/dst?renameObject", new byte[0],
+                h -> h.set("x-amz-rename-source", "/photos/src")));
+        assertThat(get("/photos/dst").body).isEqualTo("original");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/photos?metadataTable", "/photos?metadataConfiguration",
+        "/photos?abac"})
+    void newerBucketSubresourceDeleteKeepsBucket(String uri) {
+        put("/photos");
+        assertNotImplemented(delete(uri));
+        assertThat(head("/photos").status).isEqualTo(200);
+    }
+
+    @Test
+    void ordinaryQueryParametersStillReachDataOperations() {
+        put("/photos");
+        put("/photos/a.txt", "1".getBytes(StandardCharsets.UTF_8), null);
+        assertThat(get("/photos?list-type=2&prefix=a&max-keys=10&encoding-type=url&fetch-owner=true")
+                .body).contains("<Key>a.txt</Key>");
+        assertThat(get("/photos/a.txt?response-content-type=text/plain&x-id=GetObject").body)
+                .isEqualTo("1");
+        assertThat(put("/photos/b.txt?x-id=PutObject", "2".getBytes(StandardCharsets.UTF_8), null)
+                .status).isEqualTo(200);
+    }
+
+    private static void assertNotImplemented(Response r) {
+        assertThat(r.status).isEqualTo(501);
+        assertThat(r.body).contains("<Error>").contains("<Code>NotImplemented</Code>");
+    }
+
     @Test
     void unsupportedMethodReturns501() {
         Response r = exchange(HttpMethod.PATCH, "/photos/x", new byte[0], null);
