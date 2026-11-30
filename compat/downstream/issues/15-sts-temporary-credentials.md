@@ -19,5 +19,5 @@ Failing downstream test: **Apache Paimon** `paimon-s3-impl` `S3FileIOTest.testSe
 
 - Authenticator tests: a valid session credential verifies, while a mismatched token, an expired token, and an unknown key are rejected. Presigned URLs carry `X-Amz-Security-Token`.
 - STS handler tests (XML shape, duration bounds, service-scope check).
-- Downstream: Paimon `S3FileIOTest#testSessionTokenAuth`. It currently also needs the any-region option from the region issue, because the fixture signs with `unused-region`.
+- Downstream: Paimon `S3FileIOTest#testSessionTokenAuth`. It currently also needs the any-region option from #240, because the fixture signs with `unused-region`.
 - Document it in `OPERATIONS.md`, the auth section of `DESIGN.md`, and `compat/s3-tests/README.md`.

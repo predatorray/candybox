@@ -2,13 +2,13 @@ S3 compatibility gaps found by running well-known projects' S3 test suites again
 
 ## Summary
 
-To get a real-world picture of Candybox's S3 compatibility beyond ceph/s3-tests, I took the S3 integration tests that well-known open-source projects run in CI against a locally deployed S3 server (MinIO, SeaweedFS, RustFS, LocalStack) and pointed them at the Candybox S3 gateway. **Only the backend-specific fixture or CI wiring changed; no test logic was altered.** Every failure was triaged to a root cause in Candybox. Each distinct gap is a sub-issue with reproduction steps, code pointers, a proposed fix, and acceptance criteria, so it can be resolved independently.
+To get a real-world picture of Candybox's S3 compatibility beyond ceph/s3-tests, I took the S3 integration tests that well-known open-source projects run in CI against a locally deployed S3 server (MinIO, SeaweedFS, RustFS, LocalStack) and pointed them at the Candybox S3 gateway. **Only the backend-specific fixture or CI wiring changed; no test logic was altered.** Every failure was triaged to a root cause in Candybox. Each distinct gap is a sub-issue (#237–#253) with reproduction steps, code pointers, a proposed fix, and acceptance criteria, so it can be resolved independently.
 
 Candybox under test: `main` @ `545ab22` (2026-11-30). The gateway has SigV4 auth enabled and runs as a single node plus 3 bookies.
 
 ## Harness (branch `claude/s3-compat-gaps-analysis-1y5nrr`, folder `compat/downstream/`)
 
-- `allinone/`: `build.sh` builds `candybox-allinone:ci`, a **single container** with ZooKeeper and 3 bookies (BookKeeper `localbookie`), one node, and the SigV4 gateway. S3 is on `:9711`, readiness at `GET :9712/readyz`, and credentials come from `CANDYBOX_S3_ACCESS_KEY` / `CANDYBOX_S3_SECRET_KEY` (default `candybox` / `candyboxsecret`). It works as a drop-in for single-container MinIO/SeaweedFS/RustFS fixtures (see sub-issue on productizing it).
+- `allinone/`: `build.sh` builds `candybox-allinone:ci`, a **single container** with ZooKeeper and 3 bookies (BookKeeper `localbookie`), one node, and the SigV4 gateway. S3 is on `:9711`, readiness at `GET :9712/readyz`, and credentials come from `CANDYBOX_S3_ACCESS_KEY` / `CANDYBOX_S3_SECRET_KEY` (default `candybox` / `candyboxsecret`). It works as a drop-in for single-container MinIO/SeaweedFS/RustFS fixtures (productizing it: #252).
 - `stack/docker-compose.yml`: the same topology as `compat/s3-tests/docker-compose.ci.yml`, but multi-container, using a prebuilt `candybox:ci` image.
 - `patches/*.patch`: the downstream changes (one commit per project, branch `candybox-s3-tests`).
 - `PROGRESS.md`: the raw working log with every observation.
@@ -30,27 +30,27 @@ Fork branches: `predatorray/flink` `candybox-s3-tests` was pushed. The other pro
 ## Gaps (sub-issues), roughly by priority
 
 **Bugs (wrong behavior today)**
-1. **Critical / data loss**: unsupported subresources fall through to the base operation. `PUT ?tagging` overwrites objects, `DELETE ?tagging` deletes objects, and `DELETE ?policy` deletes buckets.
-2. `x-amz-copy-source` is URL-decoded twice: copying keys that contain `%` hits the wrong source (object_store).
-3. The SigV4 canonical request uses the wire encoding: an unencoded `/` in a query or `!'()` in a path gives 403 (OpenDAL, curl).
-4. GET `?location` / `?versioning` return 200 for ~5 s after DeleteBucket (stale ACL cache), which breaks s3fs/pyarrow.
-5. The multipart ETag differs between CompleteMultipartUpload and HEAD/GET/List.
-6. `Content-MD5` / `x-amz-checksum-*` aren't verified on plain uploads, so corrupted bodies are stored, and checksums aren't echoed.
-7. SSE headers are silently ignored (SSE-C objects are readable without the key).
-8. CRC32C-based ETags: AWS SDK for Java v1 rejects every PutObject because it checks ETag == MD5 (Flink presto/base fixtures).
+1. #237: **Critical / data loss**: unsupported subresources fall through to the base operation. `PUT ?tagging` overwrites objects, `DELETE ?tagging` deletes objects, and `DELETE ?policy` deletes buckets.
+2. #238: `x-amz-copy-source` is URL-decoded twice: copying keys that contain `%` hits the wrong source (object_store).
+3. #239: The SigV4 canonical request uses the wire encoding: an unencoded `/` in a query or `!'()` in a path gives 403 (OpenDAL, curl).
+4. #241: GET `?location` / `?versioning` return 200 for ~5 s after DeleteBucket (stale ACL cache), which breaks s3fs/pyarrow.
+5. #246: The multipart ETag differs between CompleteMultipartUpload and HEAD/GET/List.
+6. #245: `Content-MD5` / `x-amz-checksum-*` aren't verified on plain uploads, so corrupted bodies are stored, and checksums aren't echoed.
+7. #249: SSE headers are silently ignored (SSE-C objects are readable without the key).
+8. #253: CRC32C-based ETags: AWS SDK for Java v1 rejects every PutObject because it checks ETag == MD5 (Flink presto/base fixtures).
 
 **Missing features that real clients depend on**
-9. Conditional writes (`If-None-Match: *`, `If-Match` on PUT, Complete-MPU, Copy, Delete). Iceberg, object_store, and OpenDAL use them for atomic commits.
-10. Conditional GET/HEAD (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`).
-11. Standard object headers (Cache-Control, Content-Disposition, Content-Encoding, Content-Language, Expires) and the `response-*` overrides.
-12. In-place CopyObject with `x-amz-metadata-directive: REPLACE`.
-13. The ~16 MiB single PUT / UploadPart cap: S3A defaults to 64 MiB parts and Iceberg to 32 MiB.
-14. Object tagging.
-15. Temporary credentials: session tokens and STS AssumeRole (Paimon).
+9. #242: Conditional writes (`If-None-Match: *`, `If-Match` on PUT, Complete-MPU, Copy, Delete). Iceberg, object_store, and OpenDAL use them for atomic commits.
+10. #243: Conditional GET/HEAD (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`).
+11. #244: Standard object headers (Cache-Control, Content-Disposition, Content-Encoding, Content-Language, Expires) and the `response-*` overrides.
+12. #247: In-place CopyObject with `x-amz-metadata-directive: REPLACE`.
+13. #248: The ~16 MiB single PUT / UploadPart cap: S3A defaults to 64 MiB parts and Iceberg to 32 MiB.
+14. #250: Object tagging.
+15. #251: Temporary credentials: session tokens and STS AssumeRole (Paimon).
 
 **Compatibility and usability**
-16. An option to accept any SigV4 region. MinIO, SeaweedFS, and RustFS accept any region, and Paimon and Flink fixtures sign with `unused-region`.
-17. A single-container dev/test image (`minio server` equivalent) for Testcontainers and CI.
+16. #240: An option to accept any SigV4 region. MinIO, SeaweedFS, and RustFS accept any region, and Paimon and Flink fixtures sign with `unused-region`.
+17. #252: A single-container dev/test image (`minio server` equivalent) for Testcontainers and CI.
 
 ## Not counted as Candybox gaps
 

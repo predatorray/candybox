@@ -9,7 +9,7 @@ Candybox returns 400 for the in-place REPLACE case. Failing downstream tests: **
 ## Proposed fix
 
 - In `S3Handler.copyObject`, allow src == dst when the directive is `REPLACE` (or when tagging, storage class, or SSE would change, once those exist). Copy is zero-copy (`copyCandy` shares `SegmentRef`s), so an in-place copy is a new locator for the same key that points at the same segments with new metadata. Check that GC reference counting (`GarbageCollector`, segment refcounts) handles a locator replacing itself with the same segments, so the segments don't get released.
-- Make sure REPLACE on a copy to a *different* key also applies the request's Content-Type and `x-amz-meta-*` (and the system headers from the system-metadata issue), and that COPY (the default) keeps the source's metadata.
+- Make sure REPLACE on a copy to a *different* key also applies the request's Content-Type and `x-amz-meta-*` (and the system headers from #244), and that COPY (the default) keeps the source's metadata.
 - Keep the 400 InvalidRequest for a self-copy with `COPY` and no changes, using the AWS message.
 
 ## Tests / acceptance

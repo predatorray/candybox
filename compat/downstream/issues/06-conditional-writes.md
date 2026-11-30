@@ -23,7 +23,7 @@ Downstream tests that fail only because of this:
 ## Design notes
 
 - Each partition has a single fenced owner (`PartitionOwnership`), so the owner can evaluate the precondition and apply the write atomically: check the current locator and append under the partition's write path. The precondition has to be evaluated **on the owner node**, not in the gateway, or concurrent writers through different gateways race. Carry the condition in the protocol request, for example an optional expected-ETag/CRC or `must-not-exist` flag on PUT, complete-multipart, copy, and delete. Opcode/wire changes must follow the versioned-format rules in `DESIGN.md` and `AGENTS.md`.
-- The engine already has `BoxEngine.deleteCandyConditional(CandyKey, Hlc expectedHlc)` (`candybox-lsm/.../engine/BoxEngine.java`). Generalize it into a conditional put/copy/complete. ETags are CRC32C-derived (`Etag.of(crc32c)`), so `If-Match` compares the CRC32C ETag. For multipart objects, compare the multipart ETag form (see the multipart-ETag issue).
+- The engine already has `BoxEngine.deleteCandyConditional(CandyKey, Hlc expectedHlc)` (`candybox-lsm/.../engine/BoxEngine.java`). Generalize it into a conditional put/copy/complete. ETags are CRC32C-derived (`Etag.of(crc32c)`), so `If-Match` compares the CRC32C ETag. For multipart objects, compare the multipart ETag form (see #246).
 - A cross-partition copy destination is evaluated on the destination's owner.
 - Error mapping: 412 `PreconditionFailed` with the AWS message text, and 409 `ConditionalRequestConflict` when a concurrent conditional write wins between check and commit, if that window can exist.
 

@@ -16,6 +16,17 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
 4. Downstream clones live in `/home/user/ds/<project>` (shallow). Patches are saved in
    `patches/<project>.patch` (fork branch name `candybox-s3-tests`).
 
+## Filed issues (2026-11-30)
+
+Parent #236; sub-issues #237 subresource fall-through (G2), #238 copy-source double decode (G1),
+#239 SigV4 canonicalization (G14), #240 any-region (G12), #241 stale ACL cache (G13),
+#242 conditional writes (G3+G17), #243 conditional reads (G4), #244 system metadata + response-*
+(G5+G6), #245 checksums (G10), #246 multipart ETag (G16), #247 in-place copy (G15),
+#248 16 MiB PUT/part cap (G18), #249 SSE (G7), #250 tagging (G8), #251 STS (G11),
+#252 single-container image (G9), #253 MD5 ETags (G19).
+Remaining: forks for non-Flink projects (user must fork; then push `patches/*.patch`), and the
+open Flink S3A HA hang lead.
+
 ## Projects
 
 | Project | Upstream S3 backend in CI | Fork | Status |

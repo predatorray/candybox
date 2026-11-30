@@ -2,7 +2,7 @@
 
 ## Problem
 
-Object tagging isn't implemented. The `x-amz-tagging` header on PutObject, CreateMultipartUpload, and CopyObject (with `x-amz-tagging-directive`) is ignored. `?tagging` requests currently fall through to plain object operations and destroy data; that is tracked separately and must be fixed first, which makes them return 501.
+Object tagging isn't implemented. The `x-amz-tagging` header on PutObject, CreateMultipartUpload, and CopyObject (with `x-amz-tagging-directive`) is ignored. `?tagging` requests currently fall through to plain object operations and destroy data; that is #237 and must be fixed first, which makes them return 501.
 
 Downstream: the **Apache Arrow object_store** `tagging` integration test (in `aws::tests::s3_test`) PUTs with tags, then reads `GET ?tagging` and parses a `<Tagging><TagSet>` document. object_store enables tagging by default (`disable_tagging=false`). Iceberg (`s3.write.tags.*`, `s3.delete.tags.*`) and S3 lifecycle rules also use tags.
 

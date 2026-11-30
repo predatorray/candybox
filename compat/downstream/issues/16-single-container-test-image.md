@@ -14,7 +14,7 @@ A working prototype is on branch `claude/s3-compat-gaps-analysis-1y5nrr` in `com
 
 1. Productize the image. Pick a base: either drop the BookKeeper image dependency and run ZK plus bookies from the Candybox distribution's own jars (`candybox-integration-tests` already starts in-JVM BookKeeper/ZK; a `candybox standalone` launcher could reuse that in one JVM), or keep `localbookie`. Run as non-root. Make data in-memory or tmpfs by default with an optional volume.
 2. Add a `candybox standalone` (or `candybox-dev`) launcher in `candybox-dist/src/bin/` that starts everything in one process. That gives a single-process mode for non-Docker users too (pytest fixtures that spawn a binary).
-3. Publish it as `zetaplusae/candybox:<ver>-standalone` (multi-arch, like the existing image workflow). Document the env vars: credentials, `CANDYBOX_S3_REGION` (and `*` once the region option exists), optional initial buckets (`CANDYBOX_S3_INITIAL_BUCKETS=a,b` is convenient for tests that expect a pre-created bucket, like SeaweedFS's `-bucket`), and heap.
+3. Publish it as `zetaplusae/candybox:<ver>-standalone` (multi-arch, like the existing image workflow). Document the env vars: credentials, `CANDYBOX_S3_REGION` (and `*` once the region option (#240) exists), optional initial buckets (`CANDYBOX_S3_INITIAL_BUCKETS=a,b` is convenient for tests that expect a pre-created bucket, like SeaweedFS's `-bucket`), and heap.
 4. Cut startup time: the target is <15 s to `/readyz`, since Testcontainers' default startup timeout is 60 s.
 5. Optionally provide a Testcontainers module (`CandyboxContainer`) so Java users can write `new CandyboxContainer()` with `getS3URL()`, `getAccessKey()`, and `getSecretKey()`, like `MinIOContainer`.
 

@@ -4,7 +4,7 @@
 
 CompleteMultipartUpload returns `"<objectCrc32cHex>-<partCount>"` (`S3Handler.multipartEtag`), but HEAD, GET, and ListObjects return `Etag.of(info.crc32c())` for the same object, without the `-N` suffix. The object's ETag changes depending on which API you ask.
 
-OpenDAL `test_writer_return_metadata` fails: the writer returns `"…bf85c75e-2"` and stat returns `"…bf85c75e"`. Any client that compares the ETag from the upload with a later HEAD, or uses it in `If-Match` (see the conditional-request issues), breaks. AWS returns the identical multipart ETag from Complete, HEAD, GET, List, and CopyObject (when the copy keeps parts).
+OpenDAL `test_writer_return_metadata` fails: the writer returns `"…bf85c75e-2"` and stat returns `"…bf85c75e"`. Any client that compares the ETag from the upload with a later HEAD, or uses it in `If-Match` (see #242, #243), breaks. AWS returns the identical multipart ETag from Complete, HEAD, GET, List, and CopyObject (when the copy keeps parts).
 
 ## Proposed fix
 
