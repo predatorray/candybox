@@ -124,9 +124,8 @@ final class S3Authenticator {
             signedHeaderValues.put(name, name.equals("host")
                     ? request.headers().get("Host") : request.headers().get(name));
         }
-        String canonicalHash = SigV4.canonicalRequestHash(request.method().name(),
-                rawPath(request.uri()), rawQuery, signedHeaderValues, header.signedHeaders(),
-                payloadHash);
+        String canonicalHash = canonicalRequestHash(request, rawQuery, signedHeaderValues,
+                header.signedHeaders(), payloadHash);
         String stringToSign = SigV4.stringToSign(amzDate, header.credential().scope(),
                 canonicalHash);
         byte[] signingKey = SigV4.signingKey(key.secretKey(), header.credential());
@@ -172,9 +171,8 @@ final class S3Authenticator {
             signedHeaderValues.put(name, name.equals("host")
                     ? request.headers().get("Host") : request.headers().get(name));
         }
-        String canonicalHash = SigV4.canonicalRequestHash(request.method().name(),
-                rawPath(request.uri()), canonicalParams, signedHeaderValues, signedHeaders,
-                SigV4.UNSIGNED_PAYLOAD);
+        String canonicalHash = canonicalRequestHash(request, canonicalParams, signedHeaderValues,
+                signedHeaders, SigV4.UNSIGNED_PAYLOAD);
         String stringToSign = SigV4.stringToSign(amzDate, credential.scope(), canonicalHash);
         byte[] signingKey = SigV4.signingKey(key.secretKey(), credential);
         String expected = SigV4.signature(signingKey, stringToSign);
@@ -261,6 +259,19 @@ final class S3Authenticator {
         return values == null || values.isEmpty() ? null : values.get(0);
     }
 
+    /** Canonicalizes the wire path/query; a malformed percent-escape is a 400, not a 500. */
+    private static String canonicalRequestHash(FullHttpRequest request,
+                                               Map<String, List<String>> query,
+                                               Map<String, String> signedHeaderValues,
+                                               List<String> signedHeaders, String payloadHash) {
+        try {
+            return SigV4.canonicalRequestHash(request.method().name(), rawPath(request.uri()),
+                    query, signedHeaderValues, signedHeaders, payloadHash);
+        } catch (IllegalArgumentException e) {
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, e.getMessage());
+        }
+    }
+
     private static String rawPath(String uri) {
         int q = uri.indexOf('?');
         return q < 0 ? uri : uri.substring(0, q);
@@ -270,7 +281,12 @@ final class S3Authenticator {
         if (s == null) {
             return null;
         }
-        return java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+        try {
+            return java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
+                    "Malformed percent-escape in presigned-URL query parameter");
+        }
     }
 
     /**
