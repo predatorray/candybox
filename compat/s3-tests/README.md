@@ -29,6 +29,14 @@ The gateway supports path-style addressing only.
 | `x-amz-meta-*` user metadata, CRC32C-based ETags | Full object attributes / checksum APIs, MD5-based ETags |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
+SigV4 verification canonicalizes the request path and query from their decoded
+values (AWS `UriEncode`), so a client that sends a less-encoded wire form, such as
+a raw `/` in a listing `prefix` or raw `!'()` in a key, verifies the same as one
+that percent-encodes everything. A malformed percent-escape in the request URI is
+rejected with 400 `InvalidArgument`. ceph/s3-tests uses botocore, which already
+sends fully encoded URIs, so the allowlist does not exercise these wire forms;
+the gateway unit tests do.
+
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. The gateway also verifies CRC32/CRC32C
 trailers for supported AWS chunked payloads; this is not full S3 checksum API
