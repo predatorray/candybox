@@ -125,6 +125,12 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
 - OpenDAL with a discovery gateway (any region + G14 canonicalization fix): 112 pass / 49 fail;
   every remaining failure maps to G3, G4, G5, G6, G10, G15, G16, G17, G18.
 
+- **G19**: CRC32C-derived ETags break AWS SDK for Java v1 PutObject (client-side MD5 == ETag check):
+  Flink base `SeaweedFsTestContainerTest#testPutObject` -> "Unable to verify integrity of data upload".
+- Iceberg: 66/75 pass; TestObjectStoreUtil (G3), TestS3RestSigner 7/7 (G12, region us-west-2; all pass
+  with any-region), 1 env-only. Flink hadoop HA ITs hang (unconfirmed lead, see parent issue draft).
+- Issue drafts: `issues/00-parent.md` + `issues/01..17-*.md`; footer `issues/_common.md`.
+
 ## object_store notes
 
 - Run: `TEST_INTEGRATION=1 AWS_ENDPOINT=http://127.0.0.1:9711 AWS_BUCKET=test-bucket
