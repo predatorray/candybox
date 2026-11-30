@@ -49,7 +49,9 @@ that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket
 and bad-auth checks).
 
 The remaining gaps the v1 gateway does not yet implement are **versioning, SSE, POST object,
-lifecycle, bucket policy, CORS, and conditional GET**. See
+lifecycle, bucket policy, CORS, tagging, Object Lock, and conditional GET**. Requests for these
+unimplemented subresources (for example `?tagging` or `?policy`) return `501 NotImplemented`
+rather than falling through to the plain object or bucket operation. See
 [`compat/s3-tests/README.md`](https://github.com/predatorray/candybox/blob/main/compat/s3-tests/README.md)
 for the family-by-family breakdown, and
 [`S3_GATEWAY_PLAN.md`](https://github.com/predatorray/candybox/blob/main/S3_GATEWAY_PLAN.md) /

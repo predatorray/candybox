@@ -23,7 +23,7 @@ The gateway supports path-style addressing only.
 | Bucket create / head / delete, ownership-scoped ListBuckets | Object versioning |
 | ListObjects v1/v2 with prefix, delimiter, pagination and start-after (v2) | Bucket policy / public-access block |
 | Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional GET (`If-Match`, `If-None-Match`, `If-*-Since`) |
-| Single-range GET, including open-ended and suffix ranges | Lifecycle, CORS, server-side encryption |
+| Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
 | `x-amz-meta-*` user metadata, CRC32C-based ETags | Full object attributes / checksum APIs, MD5-based ETags |
@@ -46,15 +46,31 @@ wire forms; the gateway unit tests do.
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
-stored key; a source `?versionId=` returns `501 NotImplemented` because objects
-are not versioned. ETags are CRC32C-based: an object stored as N > 1 parts
+stored key. Objects are not versioned, so a source `?versionId=null` names the
+live object and any other source `?versionId=` returns `501 NotImplemented`. ETags are CRC32C-based: an object stored as N > 1 parts
 reports the same `"<crc>-N"` ETag from CompleteMultipartUpload, HEAD, GET,
 ListObjects and CopyObject; a one-part multipart upload has a plain ETag (no
 `-1`), and a CopyObject of a multipart source keeps the source's `-N` ETag
 because the copy shares its parts. The gateway also verifies CRC32/CRC32C
 trailers for supported AWS chunked payloads; this is not full S3 checksum API
-support. Some unsupported subresources have compatibility stubs, so an isolated
-passing test (for example, tagging or Object Lock) does not establish feature support.
+support.
+
+A request carrying an S3 subresource query parameter that the gateway does not
+implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
+`?lifecycle`, `?cors`, a `?versionId` other than `null`, or a `?partNumber`
+other than 1 without `?uploadId` on GET/HEAD) returns `501 NotImplemented`. It never falls
+through to the plain object or bucket operation. The only compatibility stubs
+are explicit GET routes: `?location` returns the configured region,
+`?versioning` returns an empty (never enabled) configuration, and `?versions`
+lists the live objects with `VersionId` `null`. Because objects are unversioned,
+`versionId=null` on an object GET, HEAD or DELETE, or in `x-amz-copy-source`,
+addresses the live object.
+The gateway does not serve individual parts, so GET/HEAD `?partNumber=1`
+(without `uploadId`) returns the whole object without `x-amz-mp-parts-count`.
+Multipart downloaders that start with part 1, such as the AWS SDK for Java v2
+multipart client, treat it as a one-part object. For an object stored as N > 1
+parts, that response still carries the object's `"<crc>-N"` ETag.
+Stubs are not feature support: an isolated passing test does not establish it.
 
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.
@@ -153,17 +169,33 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-06-17T05:30:57Z**, suite ref
-`master (5522d1c)`, and endpoint `http://127.0.0.1:9711`.
-There are **192** test node IDs in `allowlist.txt`; [badge.json](badge.json)
-records **22% (192/838)** (integer percentage rounded down).
+The checked-in header records **2026-11-30T06:00:45Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:9711` (the CI Compose stack with
+SigV4 and ACLs enabled). That full run collected 838 tests: 192 passed, 552
+failed, 94 skipped, with no collection or fixture errors. There are **192**
+test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**22% (192/838)** (integer percentage rounded down).
 
-These are historical artifacts, not a fresh measurement of the current gateway
+Compared with the previous calibration (2026-06-17, same suite revision), seven
+tagging and Object Lock tests (`test_get_obj_tagging`, `test_put_max_tags`,
+`test_put_max_kvsize_tags`, `test_put_modify_tags`,
+`test_object_lock_get_legal_hold`, `test_object_lock_put_legal_hold`,
+`test_object_lock_changing_mode_from_governance_with_bypass`) were removed. They
+had passed only because the unimplemented `?tagging`, `?retention` and
+`?legal-hold` PUTs fell through to PutObject and overwrote the object with the
+request XML; they now get `501 NotImplemented`. Seven tests that use only
+supported APIs (listing, multipart, copy, and ignored SSE request headers) were
+added: `test_bucket_list_delimiter_not_skip_special`,
+`test_multipart_upload_contents`, `test_multipart_upload_resend_part`,
+`test_object_copy_16m`, `test_encryption_sse_c_multipart_upload`,
+`test_encryption_sse_c_unaligned_multipart_upload` and
+`test_sse_kms_multipart_upload`. The SSE tests pass without server-side
+encryption being implemented, so they are not evidence of SSE support.
+
+These are recorded artifacts, not a live measurement of later gateway revisions
 or upstream `master`. The allowlist does not retain failed/skipped test results,
-fixture errors, or the gateway source revision/topology. Those details, and a
-current failure-family breakdown, require the corresponding run log or a new
-full calibration. Later implementation work, including same-bucket part-copy,
-does not automatically expand the checked-in pass set.
+fixture errors, or the gateway source revision/topology; a current
+failure-family breakdown requires the run log or a new full calibration.
 
 ### The compatibility badge
 
