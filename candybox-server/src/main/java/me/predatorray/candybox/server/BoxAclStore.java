@@ -57,10 +57,8 @@ final class BoxAclStore {
      * cannot hand back a document that another node has since replaced or deleted.
      */
     Optional<BoxAcl> getFresh(String box) {
-        Optional<BoxAcl> acl = coordination.get(CandyboxKeys.boxAclKey(box))
-                .map(v -> BoxAcl.fromBytes(v.value()));
-        cache.put(box, acl);
-        return acl;
+        return cache.reload(box, b -> coordination.get(CandyboxKeys.boxAclKey(b))
+                .map(v -> BoxAcl.fromBytes(v.value())));
     }
 
     /** Creates or replaces the Box's ACL document (CAS with a short retry on races). */

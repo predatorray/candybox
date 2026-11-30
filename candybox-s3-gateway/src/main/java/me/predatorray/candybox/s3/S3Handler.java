@@ -1059,6 +1059,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     private void deleteObjects(ChannelHandlerContext ctx, FullHttpRequest request, String bucket,
                                String requestId, S3Authenticator.S3Auth auth) {
+        requireBucket(bucket); // per-key deletes are idempotent, so they would never report it
         S3RequestXml.DeleteRequest req = S3RequestXml.parseDelete(bodyBytes(request, auth));
         List<String> deleted = new ArrayList<>();
         List<String[]> errors = new ArrayList<>();

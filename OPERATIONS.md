@@ -336,11 +336,18 @@ authenticated-full-access.
 Box ACL documents are cached for 5 s, both by each S3 gateway and by each node for its own
 authorization checks. A node answers an explicit `GetBoxAcl` (the gateway's lookup) with a fresh
 ZooKeeper read. A gateway drops its cached entry when it creates or deletes a bucket or changes
-its ACL through S3. So a single gateway authorizes against the current ACL right after its own
-bucket lifecycle and ACL changes, whichever node handled them. Every bucket-level S3 route checks
-bucket existence against the cluster, not the cache, so a deleted bucket reports `NoSuchBucket`
-right away. HEAD, `?location`, `?versioning` and `?acl` check it explicitly, and listings,
-`?versions` and `?uploads` get it from the store call.
+its ACL through S3. An ACL lookup that was already in flight during such a change is answered but
+not cached. So after its own bucket lifecycle and ACL changes, a single gateway authorizes later
+requests against the current ACL, whichever node handled the change. The only remaining lag is
+ZooKeeper's own replication lag between servers. Requests that were already being authorized when
+the change was made may still complete under the previous ACL.
+
+These bucket-level S3 routes check that the bucket exists against the cluster rather than the
+cache, so a deleted bucket reports `NoSuchBucket` right away:
+
+- HEAD, `?location`, `?versioning`, `?acl` (GET and PUT) and multi-object delete (`POST ?delete`)
+  check it explicitly.
+- Listings, `?versions` and `?uploads` get it from the store call.
 
 Two windows remain, each bounded by the 5 s TTL:
 

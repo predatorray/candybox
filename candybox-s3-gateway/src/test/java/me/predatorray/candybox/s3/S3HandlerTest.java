@@ -299,6 +299,20 @@ class S3HandlerTest {
         assertThat(r.body).contains("<DeleteResult").doesNotContain("<Deleted>");
     }
 
+    @Test
+    void batchDeleteOnMissingOrDeletedBucketIsNoSuchBucket() {
+        byte[] body = "<Delete><Object><Key>a.txt</Key></Object></Delete>"
+                .getBytes(StandardCharsets.UTF_8);
+        Response missing = exchange(HttpMethod.POST, "/missing?delete", body, null);
+        assertThat(missing.status).isEqualTo(404);
+        assertThat(missing.body).contains("NoSuchBucket");
+        put("/gone");
+        delete("/gone");
+        Response gone = exchange(HttpMethod.POST, "/gone?delete", body, null);
+        assertThat(gone.status).isEqualTo(404);
+        assertThat(gone.body).contains("NoSuchBucket");
+    }
+
     // ---- subresources & unsupported --------------------------------------------------------
 
     @Test

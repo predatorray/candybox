@@ -137,4 +137,55 @@ class TtlCacheTest {
         });
         assertThat(failures).isEmpty();
     }
+
+    @Test
+    void invalidationDuringALoadKeepsThatLoadOutOfTheCache() {
+        TtlCache<String, String> cache = new TtlCache<>(new ManualClock(0), 1_000);
+        // The loader reads the old state, then the writer invalidates before the load publishes.
+        String loaded = cache.get("k", k -> {
+            cache.invalidate(k);
+            return "old";
+        });
+        assertThat(loaded).isEqualTo("old"); // the caller still gets what it read ...
+        assertThat(cache.getIfFresh("k")).isEmpty(); // ... but it is not cached
+        assertThat(cache.get("k", k -> "new")).isEqualTo("new");
+        assertThat(cache.getIfFresh("k")).contains("new");
+    }
+
+    @Test
+    void clearDuringALoadKeepsThatLoadOutOfTheCache() {
+        TtlCache<String, String> cache = new TtlCache<>(new ManualClock(0), 1_000);
+        cache.get("k", k -> {
+            cache.clear();
+            return "old";
+        });
+        assertThat(cache.getIfFresh("k")).isEmpty();
+    }
+
+    @Test
+    void reloadBypassesAFreshEntryAndRespectsRacingInvalidation() {
+        TtlCache<String, String> cache = new TtlCache<>(new ManualClock(0), 1_000);
+        cache.put("k", "cached");
+        assertThat(cache.reload("k", k -> "source")).isEqualTo("source");
+        assertThat(cache.getIfFresh("k")).contains("source");
+        assertThat(cache.reload("k", k -> {
+            cache.invalidate(k);
+            return "stale";
+        })).isEqualTo("stale");
+        assertThat(cache.getIfFresh("k")).isEmpty();
+    }
+
+    @Test
+    void ttlCountsFromTheStartOfTheLoad() {
+        ManualClock clock = new ManualClock(0);
+        TtlCache<String, String> cache = new TtlCache<>(clock, 100);
+        cache.get("k", k -> {
+            clock.advance(60); // a slow read
+            return "v";
+        });
+        clock.advance(39);
+        assertThat(cache.getIfFresh("k")).contains("v");
+        clock.advance(1);
+        assertThat(cache.getIfFresh("k")).isEmpty();
+    }
 }
