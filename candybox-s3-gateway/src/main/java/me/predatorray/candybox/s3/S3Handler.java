@@ -197,6 +197,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             S3Authenticator.S3Auth auth = authenticator.authenticate(request);
             S3Action action = S3Router.route(method, parts.bucket(), parts.key(), queryNames);
             access.authorize(action, parts, auth.principal());
+            S3Encryption.rejectUnsupported(action, request.headers());
             dispatch(ctx, request, action, parts, decoder, requestId, auth);
         } catch (S3Exception e) {
             sendError(ctx, request, e.error(), e.getMessage(), resource, requestId);

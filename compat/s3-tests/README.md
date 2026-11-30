@@ -95,6 +95,16 @@ Arrow object_store `signed_url_with_signed_checksum_header_is_enforced` and the
 OpenDAL checksum tests, including the multipart ones) have not been run against
 the gateway.
 
+**Server-side encryption requests are rejected, not ignored.** The gateway does not
+encrypt data at rest, so it stores nothing for a request that asks for SSE: an
+`x-amz-server-side-encryption` (`AES256`, `aws:kms`, `aws:kms:dsse`) or
+`x-amz-server-side-encryption-aws-kms-key-id` / `-context` / `-bucket-key-enabled`
+header on PutObject, CopyObject or CreateMultipartUpload returns `501 NotImplemented`,
+and an unknown algorithm returns `400 InvalidArgument`. SSE-C headers
+(`x-amz-server-side-encryption-customer-*`, and `x-amz-copy-source-server-side-encryption-customer-*`
+on copies) return `400 InvalidArgument` on PUT, GET, HEAD, CopyObject and the
+multipart write operations. Responses never carry `x-amz-server-side-encryption`.
+
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.
 
