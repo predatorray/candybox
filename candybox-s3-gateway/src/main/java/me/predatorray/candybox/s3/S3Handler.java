@@ -409,10 +409,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     private void copyObject(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
                             String copySource, String requestId, S3Authenticator.S3Auth auth) {
-        PathParts src = PathParts.parse(stripLeadingSlash(uriDecode(copySource)));
-        if (src.bucket() == null || src.key() == null || src.key().isEmpty()) {
-            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "Malformed x-amz-copy-source");
-        }
+        PathParts src = parseCopySource(copySource);
         if (!src.bucket().equals(parts.bucket())) {
             // Candybox copyCandy is intra-Box only; cross-bucket copy is deferred (plan §16).
             throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED, "Cross-bucket copy is not supported");
@@ -741,10 +738,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     private void uploadPartCopy(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
                                 String uploadId, int partNumber, String copySource, String requestId,
                                 S3Authenticator.S3Auth auth) {
-        PathParts src = PathParts.parse(stripLeadingSlash(uriDecode(copySource)));
-        if (src.bucket() == null || src.key() == null || src.key().isEmpty()) {
-            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "Malformed x-amz-copy-source");
-        }
+        PathParts src = parseCopySource(copySource);
         if (!src.bucket().equals(parts.bucket())) {
             throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED, "Cross-bucket UploadPartCopy is not supported");
         }
@@ -1166,8 +1160,30 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                         java.time.ZoneOffset.UTC));
     }
 
-    private static String uriDecode(String s) {
-        return java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+    /**
+     * Parses an {@code x-amz-copy-source} header ({@code [/]bucket/key[?versionId=...]}), which S3
+     * clients URL-encode exactly once. The optional {@code ?} suffix and the bucket/key split are
+     * found on the raw value (a {@code ?} or {@code /} that belongs to the key arrives as
+     * {@code %3F}/{@code %2F}), then bucket and key are each percent-decoded once, with {@code '+'}
+     * kept literal. A {@code versionId} is {@link S3ErrorCode#NOT_IMPLEMENTED} (no versioning).
+     */
+    static PathParts parseCopySource(String header) {
+        String raw = stripLeadingSlash(header.strip());
+        int query = raw.indexOf('?');
+        if (query >= 0) {
+            String suffix = raw.substring(query + 1);
+            if (suffix.startsWith("versionId=")) {
+                throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                        "x-amz-copy-source versionId is not supported (no object versioning)");
+            }
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "Malformed x-amz-copy-source");
+        }
+        int slash = raw.indexOf('/');
+        if (slash <= 0 || slash == raw.length() - 1) {
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "Malformed x-amz-copy-source");
+        }
+        return new PathParts(percentDecode(raw.substring(0, slash)),
+                percentDecode(raw.substring(slash + 1)));
     }
 
     /** Path-style split of a decoded request path into bucket + key (both may be null/empty). */
