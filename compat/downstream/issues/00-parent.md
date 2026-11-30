@@ -37,19 +37,20 @@ Fork branches: `predatorray/flink` `candybox-s3-tests` was pushed. The other pro
 5. The multipart ETag differs between CompleteMultipartUpload and HEAD/GET/List.
 6. `Content-MD5` / `x-amz-checksum-*` aren't verified on plain uploads, so corrupted bodies are stored, and checksums aren't echoed.
 7. SSE headers are silently ignored (SSE-C objects are readable without the key).
+8. CRC32C-based ETags: AWS SDK for Java v1 rejects every PutObject because it checks ETag == MD5 (Flink presto/base fixtures).
 
 **Missing features that real clients depend on**
-8. Conditional writes (`If-None-Match: *`, `If-Match` on PUT, Complete-MPU, Copy, Delete). Iceberg, object_store, and OpenDAL use them for atomic commits.
-9. Conditional GET/HEAD (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`).
-10. Standard object headers (Cache-Control, Content-Disposition, Content-Encoding, Content-Language, Expires) and the `response-*` overrides.
-11. In-place CopyObject with `x-amz-metadata-directive: REPLACE`.
-12. The ~16 MiB single PUT / UploadPart cap: S3A defaults to 64 MiB parts and Iceberg to 32 MiB.
-13. Object tagging.
-14. Temporary credentials: session tokens and STS AssumeRole (Paimon).
+9. Conditional writes (`If-None-Match: *`, `If-Match` on PUT, Complete-MPU, Copy, Delete). Iceberg, object_store, and OpenDAL use them for atomic commits.
+10. Conditional GET/HEAD (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`).
+11. Standard object headers (Cache-Control, Content-Disposition, Content-Encoding, Content-Language, Expires) and the `response-*` overrides.
+12. In-place CopyObject with `x-amz-metadata-directive: REPLACE`.
+13. The ~16 MiB single PUT / UploadPart cap: S3A defaults to 64 MiB parts and Iceberg to 32 MiB.
+14. Object tagging.
+15. Temporary credentials: session tokens and STS AssumeRole (Paimon).
 
 **Compatibility and usability**
-15. An option to accept any SigV4 region. MinIO, SeaweedFS, and RustFS accept any region, and Paimon and Flink fixtures sign with `unused-region`.
-16. A single-container dev/test image (`minio server` equivalent) for Testcontainers and CI.
+16. An option to accept any SigV4 region. MinIO, SeaweedFS, and RustFS accept any region, and Paimon and Flink fixtures sign with `unused-region`.
+17. A single-container dev/test image (`minio server` equivalent) for Testcontainers and CI.
 
 ## Not counted as Candybox gaps
 

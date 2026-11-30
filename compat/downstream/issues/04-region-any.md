@@ -13,7 +13,7 @@ That matches AWS, but the S3-compatible servers that downstream CI uses accept a
 - **Apache Iceberg** `TestS3RestSigner` (7/7): the REST-signer tests sign with `us-west-2` while the rest of the suite uses `us-east-1`.
 - **Apache Paimon** `paimon-s3-impl` `S3FileIOTest` (MinIO fixture): the fixture's AWS SDK v1 client signs with `unused-region`, while Hadoop S3A (SDK v2) in the same test signs with `us-east-2`. With `s3.region=unused-region`, 21/21 fail on `us-east-2`. With the default, the fixture can't even create its bucket.
 - **Apache Flink** `flink-s3-fs-base` `SeaweedFsTestContainerTest` and the hadoop/presto HA ITCases: the fixture client signs with `unused-region` (6/6 errors).
-- With a scratch gateway that skips the check, Paimon `S3FileIOTest` passes 20/21. The one failure is STS, a separate issue.
+- With a scratch gateway that skips the check, Paimon `S3FileIOTest` passes 20/21 (the one failure is STS, a separate issue) and Iceberg `TestS3RestSigner` passes 7/7.
 
 ## Proposed fix
 
@@ -25,4 +25,4 @@ That matches AWS, but the S3-compatible servers that downstream CI uses accept a
 ## Tests / acceptance
 
 - Authenticator tests: with `*`, header-auth, presigned, and chunked (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, which uses the scope in chunk signatures) requests signed for `eu-west-1` verify, and a wrong secret still fails. With the default, the current behavior is unchanged.
-- Downstream: Paimon `mvn -pl paimon-filesystems/paimon-s3-impl verify` passes `S3FileIOTest` except `testSessionTokenAuth`, and the Flink `flink-s3-fs-base` `SeaweedFsTestContainerTest` passes.
+- Downstream: Iceberg `./gradlew :iceberg-aws:integrationTest --tests "*TestS3RestSigner"` passes 7/7; Paimon `mvn -pl paimon-filesystems/paimon-s3-impl verify` passes `S3FileIOTest` except `testSessionTokenAuth`, and the Flink `flink-s3-fs-base` `SeaweedFsTestContainerTest` passes.
