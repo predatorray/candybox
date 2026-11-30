@@ -41,7 +41,8 @@ default).
 
 ## Upload integrity
 
-`PutObject` and `UploadPart` verify a `Content-MD5` header and one
+A `Content-MD5` header is verified against every request body (`400 InvalidDigest` when malformed,
+`400 BadDigest` on mismatch). `PutObject` and `UploadPart` also verify one
 `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` value (header or `aws-chunked` trailer)
 against the received bytes before storing anything, and reject a mismatch with `400 BadDigest`.
 The verified checksum is echoed in the response; an algorithm declared without a matching checksum
