@@ -134,12 +134,19 @@ class S3LargeObjectIT {
                     .append(up.headers().firstValue("ETag").orElseThrow()).append("</ETag></Part>");
         }
         complete.append("</CompleteMultipartUpload>");
-        assertThat(send("POST", "/large/obj?uploadId=" + uploadId,
-                complete.toString().getBytes(StandardCharsets.UTF_8)).statusCode()).isEqualTo(200);
+        HttpResponse<String> completed = send("POST", "/large/obj?uploadId=" + uploadId,
+                complete.toString().getBytes(StandardCharsets.UTF_8));
+        assertThat(completed.statusCode()).isEqualTo(200);
+        // One multipart ETag, whichever API reports it.
+        String etag = between(completed.body(), "<ETag>", "</ETag>");
+        assertThat(etag).matches("\"[0-9a-f]{32}-3\"");
+        assertThat(send("HEAD", "/large/obj", null).headers().firstValue("ETag")).hasValue(etag);
+        assertThat(send("GET", "/large?list-type=2", null).body()).contains("<ETag>" + etag + "</ETag>");
 
         HttpResponse<byte[]> get = http.send(HttpRequest.newBuilder(URI.create(baseUri + "/large/obj"))
                 .GET().build(), BodyHandlers.ofByteArray());
         assertThat(get.statusCode()).isEqualTo(200);
+        assertThat(get.headers().firstValue("ETag")).hasValue(etag);
         assertThat(get.headers().firstValue("Content-Length")).hasValue(Integer.toString(object.length));
         assertThat(get.body()).isEqualTo(object);
 

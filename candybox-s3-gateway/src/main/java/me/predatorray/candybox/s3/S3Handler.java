@@ -471,7 +471,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         CandyInfo info = store.copyCandy(parts.bucket(), src.key(), parts.key(), ownerOf(auth),
                 cannedGrantTexts(request));
         sendXml(ctx, request, HttpResponseStatus.OK,
-                S3Xml.copyObjectResult(Etag.unquoted(info.crc32c()), info.createdAtMillis()), requestId);
+                S3Xml.copyObjectResult(Etag.unquoted(info), info.createdAtMillis()), requestId);
     }
 
     /**
@@ -729,7 +729,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         String contentType = info.contentType();
         r.headers().set(HttpHeaderNames.CONTENT_TYPE,
                 (contentType == null || contentType.isBlank()) ? "application/octet-stream" : contentType);
-        r.headers().set(HttpHeaderNames.ETAG, Etag.of(info.crc32c()));
+        r.headers().set(HttpHeaderNames.ETAG, Etag.of(info));
         r.headers().set(HttpHeaderNames.LAST_MODIFIED, httpDate(info.createdAtMillis()));
         r.headers().set(HttpHeaderNames.ACCEPT_RANGES, "bytes");
         if (info.userMetadata() != null) {
@@ -846,19 +846,11 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         CandyInfo info = store.completeMultipartUpload(parts.bucket(), parts.key(), uploadId,
                 partList, ownerOf(auth), cannedGrantTexts(request));
         String location = "/" + parts.bucket() + "/" + parts.key();
-        String etag = multipartEtag(partList.size(), info.crc32c());
+        // The same ETag HEAD/GET/List derive from the stored locator (a 1-part upload is plain).
+        String etag = Etag.unquoted(info);
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.completeMultipartUploadResult(parts.bucket(), parts.key(), location, etag),
                 requestId);
-    }
-
-    /**
-     * Multipart ETag in Candybox's CRC32C-hex scheme: {@code <objectCrc>-N}. (S3's spec is
-     * {@code MD5(MD5||…)-N} but Candybox already returns CRC32C-hex ETags for single PUTs; we keep
-     * the family consistent.)
-     */
-    private static String multipartEtag(int partCount, int objectCrc32c) {
-        return Etag.unquoted(objectCrc32c) + "-" + partCount;
     }
 
     private void abortMultipartUpload(ChannelHandlerContext ctx, FullHttpRequest request,
@@ -1025,8 +1017,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     /**
      * Splits a listing page into object rows and sorted common prefixes. Nodes roll keys up
      * themselves; an entry that still contains the delimiter after the prefix came from a 0.1 node
-     * (mid-upgrade) and is rolled up here. List entries carry no ETag (the listing API returns no
-     * CRC32C; a HEAD on the key yields the deterministic ETag).
+     * (mid-upgrade) and is rolled up here. Each row carries the same ETag as a HEAD of the key; a
+     * row from a node that predates list content tags ({@code partCount == 0}) carries none.
      */
     private static Page page(Listing listing, String prefix, String delimiter) {
         List<S3Xml.Content> contents = new ArrayList<>(listing.entries().size());
@@ -1038,7 +1030,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             if (idx >= 0) {
                 commonPrefixes.add(e.key().substring(0, idx + delimiter.length()));
             } else {
-                contents.add(new S3Xml.Content(e.key(), e.contentLength(), e.createdAtMillis(), null));
+                contents.add(new S3Xml.Content(e.key(), e.contentLength(), e.createdAtMillis(),
+                        e.partCount() > 0 ? Etag.unquoted(e.crc32c(), e.partCount()) : null));
             }
         }
         return new Page(contents, new ArrayList<>(commonPrefixes));

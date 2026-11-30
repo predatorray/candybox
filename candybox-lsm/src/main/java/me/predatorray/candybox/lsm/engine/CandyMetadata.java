@@ -26,9 +26,13 @@ import me.predatorray.candybox.common.Hlc;
  * @param contentLength   length in bytes
  * @param contentType     optional content type
  * @param userMetadata    user metadata map
- * @param crc32c          whole-object CRC32C
+ * @param crc32c          the content tag ({@link CandyLocator#etagCrc32c()}): the whole-object
+ *                        CRC32C of a single-part Candy, or the CRC32C of the part CRCs of a
+ *                        multipart one
  * @param hlc             the LWW timestamp of the winning write
  * @param createdAtMillis creation wall-clock time
+ * @param partCount       the locator's part count ({@code > 1} only for a multipart Candy, or a
+ *                        zero-copy copy/rename of one)
  */
 public record CandyMetadata(
         long contentLength,
@@ -36,10 +40,18 @@ public record CandyMetadata(
         Map<String, String> userMetadata,
         int crc32c,
         Hlc hlc,
-        long createdAtMillis) {
+        long createdAtMillis,
+        int partCount) {
+
+    /** Single-part metadata (part count {@code 1}). */
+    public CandyMetadata(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, Hlc hlc, long createdAtMillis) {
+        this(contentLength, contentType, userMetadata, crc32c, hlc, createdAtMillis, 1);
+    }
 
     public static CandyMetadata from(CandyLocator locator) {
         return new CandyMetadata(locator.contentLength(), locator.contentType(),
-                locator.userMetadata(), locator.crc32c(), locator.hlc(), locator.createdAtMillis());
+                locator.userMetadata(), locator.etagCrc32c(), locator.hlc(),
+                locator.createdAtMillis(), Math.max(1, locator.partCount()));
     }
 }
