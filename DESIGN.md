@@ -700,7 +700,9 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 ## 13. Compatibility and failure testing
 
 The S3 gateway covers bucket and object operations, prefix/delimiter listings, single-range GET,
-multipart uploads, and same-bucket copies. With authentication enabled it verifies SigV4 header
+multipart uploads, and same-bucket copies. A request carrying an S3 subresource query parameter
+that the gateway does not implement (for example `?tagging` or `?policy`) is rejected with
+`501 NotImplemented`; it never falls through to the plain object or bucket operation. With authentication enabled it verifies SigV4 header
 and presigned requests and enforces bucket and object ACLs. Native TCP supports SASL PLAIN over
 TLS and SCRAM-SHA-256. The admin API supports HTTPS and bearer-token protection for its JSON
 routes. See the [S3 compatibility harness](compat/s3-tests/README.md#supported-scope) for the

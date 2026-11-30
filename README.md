@@ -94,7 +94,8 @@ LSM internals and time-series charts. The same process serves a JSON API under `
 
 The gateway is tested against the [`ceph/s3-tests`](https://github.com/ceph/s3-tests) suite. With
 SigV4 auth and ACLs enabled, 192 of 838 boto3 functional tests pass. Versioning, SSE, POST object,
-lifecycle, bucket policy, CORS and conditional GET are not implemented yet. The per-family breakdown
+lifecycle, bucket policy, CORS, tagging, Object Lock and conditional GET are not implemented yet;
+requests for unimplemented subresources return `501 NotImplemented`. The per-family breakdown
 is in [`compat/s3-tests/README.md`](compat/s3-tests/README.md#latest-calibration), and the
 [S3 gateway docs](https://www.predatorray.me/candybox/docs/s3-gateway/) cover usage, range GET and multipart upload.
 

@@ -45,11 +45,19 @@ class S3CopySourceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"b/k?versionId=1", "/b/k?versionId=null"})
+    @ValueSource(strings = {"b/k?versionId=1", "/b/k?versionId=", "/b/k?versionId=nullx"})
     void versionIdIsNotImplemented(String header) {
         assertThatThrownBy(() -> S3Handler.parseCopySource(header))
                 .isInstanceOfSatisfying(S3Exception.class,
                         e -> assertThat(e.error()).isEqualTo(S3ErrorCode.NOT_IMPLEMENTED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/b/k%3Fx?versionId=null", "b/k%3Fx?versionId=null"})
+    void nullVersionIdNamesTheLiveObject(String header) {
+        S3Handler.PathParts parts = S3Handler.parseCopySource(header);
+        assertThat(parts.bucket()).isEqualTo("b");
+        assertThat(parts.key()).isEqualTo("k?x");
     }
 
     @ParameterizedTest

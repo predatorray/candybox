@@ -193,7 +193,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
         try {
             checkRequestTarget(request.uri());
-            Set<String> queryNames = queryNames(decoder);
+            Set<String> queryNames = queryNames(decoder, method, parts);
             S3Authenticator.S3Auth auth = authenticator.authenticate(request);
             S3Action action = S3Router.route(method, parts.bucket(), parts.key(), queryNames);
             access.authorize(action, parts, auth.principal());
@@ -245,7 +245,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
      * Lowercased query parameter names; a malformed percent-escape is a 400, not a 500. The
      * decoder caches its parameters, so later {@code decoder.parameters()} calls cannot throw.
      */
-    private static Set<String> queryNames(QueryStringDecoder decoder) {
+    private static Set<String> queryNames(QueryStringDecoder decoder, String method, PathParts parts) {
         Map<String, List<String>> parameters;
         try {
             parameters = decoder.parameters();
@@ -253,9 +253,44 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
                     "Malformed percent-escape in request query string");
         }
+        boolean hasUploadId = parameters.keySet().stream().anyMatch("uploadid"::equalsIgnoreCase);
         Set<String> names = new LinkedHashSet<>();
-        parameters.keySet().forEach(k -> names.add(k.toLowerCase(Locale.ROOT)));
+        parameters.forEach((k, values) -> {
+            String name = k.toLowerCase(Locale.ROOT);
+            if (!isNullVersionOfObject(method, parts, name, values)
+                    && !(!hasUploadId && isFirstPartOfObject(method, parts, name, values))) {
+                names.add(name);
+            }
+        });
         return names;
+    }
+
+    /**
+     * Objects are unversioned, so the live object is the {@code "null"} version (as
+     * ListObjectVersions reports it, and as AWS treats unversioned buckets): {@code versionId=null}
+     * on GET/HEAD/DELETE of an object addresses the live object. Any other version id stays a
+     * subresource and routes to UNSUPPORTED.
+     */
+    private static boolean isNullVersionOfObject(String method, PathParts parts, String name,
+                                                 List<String> values) {
+        return "versionid".equals(name) && parts.key() != null && !parts.key().isEmpty()
+                && ("GET".equals(method) || "HEAD".equals(method) || "DELETE".equals(method))
+                && !values.isEmpty() && values.stream().allMatch("null"::equals);
+    }
+
+    /**
+     * GET/HEAD {@code ?partNumber=1} (without {@code uploadId}, which the caller checks) reads part 1
+     * of an object. Objects do not retain their part layout, so every object is served as a single
+     * part: part 1 is the whole object, with no {@code x-amz-mp-parts-count}, which multipart
+     * downloaders (e.g. the AWS SDK for Java v2 multipart client) read as a one-part object. Other
+     * part numbers stay a subresource and route to UNSUPPORTED rather than returning the whole
+     * object as some other part.
+     */
+    private static boolean isFirstPartOfObject(String method, PathParts parts, String name,
+                                               List<String> values) {
+        return "partnumber".equals(name) && parts.key() != null && !parts.key().isEmpty()
+                && ("GET".equals(method) || "HEAD".equals(method))
+                && values.size() == 1 && "1".equals(values.get(0));
     }
 
     private void dispatch(ChannelHandlerContext ctx, FullHttpRequest request, S3Action action,
@@ -1207,13 +1242,18 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
      * clients URL-encode exactly once. The optional {@code ?} suffix and the bucket/key split are
      * found on the raw value (a {@code ?} or {@code /} that belongs to the key arrives as
      * {@code %3F}/{@code %2F}), then bucket and key are each percent-decoded once, with {@code '+'}
-     * kept literal. A {@code versionId} is {@link S3ErrorCode#NOT_IMPLEMENTED} (no versioning).
+     * kept literal. {@code versionId=null} names the live object (objects are unversioned); any other
+     * {@code versionId} is {@link S3ErrorCode#NOT_IMPLEMENTED} (no versioning).
      */
     static PathParts parseCopySource(String header) {
         String raw = stripLeadingSlash(header.strip());
         int query = raw.indexOf('?');
         if (query >= 0) {
             String suffix = raw.substring(query + 1);
+            if (suffix.equals("versionId=null")) {
+                // The live object is the "null" version, as for versionId=null on GET/HEAD/DELETE.
+                return parseCopySource(raw.substring(0, query));
+            }
             if (suffix.startsWith("versionId=")) {
                 throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
                         "x-amz-copy-source versionId is not supported (no object versioning)");

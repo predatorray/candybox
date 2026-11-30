@@ -15,6 +15,8 @@
  */
 package me.predatorray.candybox.s3;
 
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -54,6 +56,31 @@ final class S3Router {
         UNSUPPORTED
     }
 
+    /**
+     * Every S3 subresource / action query name from the AWS API reference, lower-cased. A request
+     * carrying one of these selects a distinct API (PutObjectTagging, DeleteBucketPolicy, ...), so
+     * it must be routed only to an action that implements exactly that API; any combination the
+     * router does not map is {@link S3Action#UNSUPPORTED}, never the plain data operation. Ordinary
+     * parameters ({@code list-type}, {@code prefix}, {@code response-*}, presign {@code X-Amz-*}, ...)
+     * are not in this set and do not affect routing.
+     */
+    static final Set<String> SUBRESOURCES = Set.of(
+            "accelerate", "acl", "analytics", "attributes", "cors", "delete", "encryption",
+            "intelligent-tiering", "inventory", "legal-hold", "lifecycle", "location", "logging",
+            "metrics", "notification", "object-lock", "ownershipcontrols", "partnumber", "policy",
+            "policystatus", "publicaccessblock", "replication", "requestpayment", "restore",
+            "retention", "select", "select-type", "tagging", "torrent", "uploadid", "uploads",
+            "versionid", "versioning", "versions", "website",
+            // Newer APIs, listed so they also fail closed rather than reach the base operation.
+            "abac", "metadataconfiguration", "metadatainventorytable", "metadatajournaltable",
+            "metadatatable", "renameobject", "session");
+
+    private static final Set<String> NONE = Set.of();
+    private static final Set<String> ACL = Set.of("acl");
+    private static final Set<String> UPLOADS = Set.of("uploads");
+    private static final Set<String> UPLOAD_ID = Set.of("uploadid");
+    private static final Set<String> PART = Set.of("partnumber", "uploadid");
+
     private S3Router() {
     }
 
@@ -64,98 +91,81 @@ final class S3Router {
      * @param queries the set of query-parameter names present (lower-cased)
      */
     static S3Action route(String method, String bucket, String key, Set<String> queries) {
+        Set<String> sub = subresources(queries);
         if (bucket == null) {
-            return "GET".equals(method) ? S3Action.LIST_BUCKETS : S3Action.UNSUPPORTED;
+            return "GET".equals(method) && sub.isEmpty() ? S3Action.LIST_BUCKETS : S3Action.UNSUPPORTED;
         }
         if (key == null || key.isEmpty()) {
-            return routeBucket(method, queries);
+            return routeBucket(method, sub);
         }
+        // Each case matches the exact subresource set; anything else (e.g. ?tagging, ?retention,
+        // ?versionId, GET ?partNumber without uploadId) is UNSUPPORTED rather than the base op.
         return switch (method) {
-            case "PUT" -> {
-                // PUT ?partNumber&uploadId is UploadPart; otherwise it's PUT_OBJECT (copy is decided
-                // from x-amz-copy-source later).
-                if (queries.contains("partnumber") && queries.contains("uploadid")) {
-                    yield S3Action.UPLOAD_PART;
-                }
-                if (queries.contains("acl")) {
-                    yield S3Action.PUT_OBJECT_ACL;
-                }
-                yield S3Action.PUT_OBJECT;
-            }
-            case "GET" -> {
-                if (queries.contains("uploadid")) {
-                    yield S3Action.LIST_PARTS;
-                }
-                if (queries.contains("acl")) {
-                    yield S3Action.GET_OBJECT_ACL;
-                }
-                yield S3Action.GET_OBJECT;
-            }
-            case "HEAD" -> S3Action.HEAD_OBJECT;
-            case "DELETE" -> {
-                if (queries.contains("uploadid")) {
-                    yield S3Action.ABORT_MULTIPART_UPLOAD;
-                }
-                yield S3Action.DELETE_OBJECT;
-            }
-            case "POST" -> {
-                if (queries.contains("uploads")) {
-                    yield S3Action.CREATE_MULTIPART_UPLOAD;
-                }
-                if (queries.contains("uploadid")) {
-                    yield S3Action.COMPLETE_MULTIPART_UPLOAD;
-                }
-                yield S3Action.UNSUPPORTED;
-            }
+            case "PUT" -> sub.equals(NONE) ? S3Action.PUT_OBJECT // copy decided from x-amz-copy-source
+                    : sub.equals(PART) ? S3Action.UPLOAD_PART
+                    : sub.equals(ACL) ? S3Action.PUT_OBJECT_ACL
+                    : S3Action.UNSUPPORTED;
+            case "GET" -> sub.equals(NONE) ? S3Action.GET_OBJECT
+                    : sub.equals(UPLOAD_ID) ? S3Action.LIST_PARTS
+                    : sub.equals(ACL) ? S3Action.GET_OBJECT_ACL
+                    : S3Action.UNSUPPORTED;
+            case "HEAD" -> sub.equals(NONE) ? S3Action.HEAD_OBJECT : S3Action.UNSUPPORTED;
+            case "DELETE" -> sub.equals(NONE) ? S3Action.DELETE_OBJECT
+                    : sub.equals(UPLOAD_ID) ? S3Action.ABORT_MULTIPART_UPLOAD
+                    : S3Action.UNSUPPORTED;
+            case "POST" -> sub.equals(UPLOADS) ? S3Action.CREATE_MULTIPART_UPLOAD
+                    : sub.equals(UPLOAD_ID) ? S3Action.COMPLETE_MULTIPART_UPLOAD
+                    : S3Action.UNSUPPORTED;
             default -> S3Action.UNSUPPORTED;
         };
     }
 
     // Recognize object-only multipart subresources even without a key so the handler can return
     // Missing object key, rather than performing an unrelated bucket operation.
-    private static S3Action routeBucket(String method, Set<String> queries) {
+    private static S3Action routeBucket(String method, Set<String> sub) {
         return switch (method) {
-            case "PUT" -> {
-                if (queries.contains("partnumber") && queries.contains("uploadid")) {
-                    yield S3Action.UPLOAD_PART;
-                }
-                yield queries.contains("acl") ? S3Action.PUT_BUCKET_ACL : S3Action.CREATE_BUCKET;
-            }
-            case "DELETE" -> queries.contains("uploadid")
-                    ? S3Action.ABORT_MULTIPART_UPLOAD : S3Action.DELETE_BUCKET;
-            case "HEAD" -> S3Action.HEAD_BUCKET;
-            case "POST" -> {
-                if (queries.contains("delete")) {
-                    yield S3Action.DELETE_OBJECTS;
-                }
-                if (queries.contains("uploads")) {
-                    yield S3Action.CREATE_MULTIPART_UPLOAD;
-                }
-                yield queries.contains("uploadid")
-                        ? S3Action.COMPLETE_MULTIPART_UPLOAD : S3Action.UNSUPPORTED;
-            }
+            case "PUT" -> sub.equals(NONE) ? S3Action.CREATE_BUCKET
+                    : sub.equals(PART) ? S3Action.UPLOAD_PART
+                    : sub.equals(ACL) ? S3Action.PUT_BUCKET_ACL
+                    : S3Action.UNSUPPORTED;
+            case "DELETE" -> sub.equals(NONE) ? S3Action.DELETE_BUCKET
+                    : sub.equals(UPLOAD_ID) ? S3Action.ABORT_MULTIPART_UPLOAD
+                    : S3Action.UNSUPPORTED;
+            case "HEAD" -> sub.equals(NONE) ? S3Action.HEAD_BUCKET : S3Action.UNSUPPORTED;
+            case "POST" -> sub.equals(Set.of("delete")) ? S3Action.DELETE_OBJECTS
+                    : sub.equals(UPLOADS) ? S3Action.CREATE_MULTIPART_UPLOAD
+                    : sub.equals(UPLOAD_ID) ? S3Action.COMPLETE_MULTIPART_UPLOAD
+                    : S3Action.UNSUPPORTED;
             case "GET" -> {
-                if (queries.contains("location")) {
-                    yield S3Action.GET_BUCKET_LOCATION;
+                if (sub.isEmpty()) {
+                    yield S3Action.LIST_OBJECTS;
                 }
-                if (queries.contains("versioning")) {
-                    yield S3Action.GET_BUCKET_VERSIONING;
+                if (sub.size() != 1) {
+                    yield S3Action.UNSUPPORTED;
                 }
-                if (queries.contains("acl")) {
-                    yield S3Action.GET_BUCKET_ACL;
-                }
-                if (queries.contains("versions")) {
-                    yield S3Action.LIST_OBJECT_VERSIONS;
-                }
-                if (queries.contains("uploads")) {
-                    yield S3Action.LIST_MULTIPART_UPLOADS;
-                }
-                if (queries.contains("uploadid")) {
-                    yield S3Action.LIST_PARTS;
-                }
-                yield S3Action.LIST_OBJECTS;
+                // Explicit routes only; GET ?location / ?versioning / ?versions are canned stubs.
+                yield switch (sub.iterator().next()) {
+                    case "location" -> S3Action.GET_BUCKET_LOCATION;
+                    case "versioning" -> S3Action.GET_BUCKET_VERSIONING;
+                    case "acl" -> S3Action.GET_BUCKET_ACL;
+                    case "versions" -> S3Action.LIST_OBJECT_VERSIONS;
+                    case "uploads" -> S3Action.LIST_MULTIPART_UPLOADS;
+                    case "uploadid" -> S3Action.LIST_PARTS;
+                    default -> S3Action.UNSUPPORTED;
+                };
             }
             default -> S3Action.UNSUPPORTED;
         };
+    }
+
+    private static Set<String> subresources(Set<String> queries) {
+        Set<String> sub = new HashSet<>();
+        for (String q : queries) {
+            String name = q.toLowerCase(Locale.ROOT);
+            if (SUBRESOURCES.contains(name)) {
+                sub.add(name);
+            }
+        }
+        return sub;
     }
 }
