@@ -1,0 +1,84 @@
+From eaeef17555e98ec62f5b7cdb8f48a7a245f35f83 Mon Sep 17 00:00:00 2001
+From: predatorray <predatorray@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:04:38 +0000
+Subject: [PATCH] Run pyarrow S3 tests against Candybox instead of a local
+ minio process
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3439WKkVmJdLUB6cd8qVY
+---
+ python/pyarrow/tests/conftest.py | 46 ++++++++++++++++----------------
+ 1 file changed, 23 insertions(+), 23 deletions(-)
+
+diff --git a/python/pyarrow/tests/conftest.py b/python/pyarrow/tests/conftest.py
+index b3c9070..9143bb2 100644
+--- a/python/pyarrow/tests/conftest.py
++++ b/python/pyarrow/tests/conftest.py
+@@ -198,41 +198,41 @@ def retry(attempts=3, delay=1.0, max_delay=None, backoff=1):
+ 
+ @pytest.fixture(scope='session')
+ def s3_server(s3_connection, tmpdir_factory):
+-    @retry(attempts=5, delay=1, backoff=2)
+-    def minio_server_health_check(address):
+-        resp = urllib.request.urlopen(f"http://{address}/minio/health/live")
++    # Backed by Candybox (predatorray/candybox) instead of a local `minio`
++    # process: the single-container image (ZooKeeper + bookies + node + SigV4
++    # S3 gateway) built by candybox's compat/downstream/allinone/build.sh.
++    @retry(attempts=90, delay=2, backoff=1)
++    def candybox_health_check(address):
++        resp = urllib.request.urlopen(f"http://{address}/readyz")
+         assert resp.getcode() == 200
+ 
+     tmpdir = tmpdir_factory.getbasetemp()
+     host, port, access_key, secret_key = s3_connection
+-
+-    address = f'{host}:{port}'
+-    env = os.environ.copy()
+-    env.update({
+-        'MINIO_ACCESS_KEY': access_key,
+-        'MINIO_SECRET_KEY': secret_key
+-    })
+-
+-    args = ['minio', '--compat', 'server', '--quiet', '--address',
+-            address, tmpdir]
+-    proc = None
++    health_port = find_free_port()
++    image = os.environ.get('CANDYBOX_IMAGE', 'candybox-allinone:ci')
++
++    args = ['docker', 'run', '-d', '--rm',
++            '-p', f'{host}:{port}:9711', '-p', f'{host}:{health_port}:9712',
++            '-e', f'CANDYBOX_S3_ACCESS_KEY={access_key}',
++            '-e', f'CANDYBOX_S3_SECRET_KEY={secret_key}', image]
++    container = None
++    try:
++        container = subprocess.check_output(args).decode().strip()
++    except (OSError, subprocess.CalledProcessError):
++        pytest.skip('Candybox container cannot be started')
+     try:
+-        proc = subprocess.Popen(args, env=env)
+-    except OSError:
+-        pytest.skip('`minio` command cannot be located')
+-    else:
+         # Wait for the server to startup before yielding
+-        minio_server_health_check(address)
++        candybox_health_check(f'{host}:{health_port}')
+ 
+         yield {
+             'connection': s3_connection,
+-            'process': proc,
++            'process': container,
+             'tempdir': tmpdir
+         }
+     finally:
+-        if proc is not None:
+-            proc.kill()
+-            proc.wait()
++        if container is not None:
++            subprocess.run(['docker', 'rm', '-f', container],
++                           stdout=subprocess.DEVNULL)
+ 
+ 
+ @pytest.fixture(scope='session')
+-- 
+2.43.0
+

@@ -23,7 +23,8 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
 | apache/arrow-rs-object-store | LocalStack 4.11 + RustFS (sig tests) | needs fork | tests run; gaps G1-G9 |
 | apache/iceberg (aws integration) | RustFS via Testcontainers | needs fork | patched; local run blocked by Maven Central CDN 404s for new artifacts (guava 33.8.0, junit 6.1.3) |
 | apache/paimon (paimon-s3, paimon-s3-impl) | MinIO via Testcontainers | needs fork | patched; G12 blocks all; with any-region discovery gateway 20/21 S3FileIOTest pass (STS G11) |
-| apache/flink (flink-s3-fs-*) | SeaweedFS via Testcontainers (was MinIO) | predatorray/flink (2021 fork) | fixtures patched, build todo |
+| apache/flink (flink-s3-fs-*) | SeaweedFS via Testcontainers (was MinIO) | predatorray/flink branch `candybox-s3-tests` pushed | native module: all ITs pass (HA job/app, recoverable writer, CRT, metrics); base: G12 blocks SeaweedFsTestContainerTest (6) and hadoop/presto ITs |
+| apache/opendal (core behavior, services-s3) | SeaweedFS (docker compose) | needs fork | `candybox_s3` service action; 82 pass / 79 fail (G14 dominates; also G3-G6, G10, G15-G17) |
 | apache/arrow (pyarrow tests) | `minio` binary spawned by conftest | needs fork | fixture patched; 78 pass, s3fs teardown failures = G13 |
 
 ## Gaps found (to be filed)
@@ -39,6 +40,9 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
   `GET /b/k?tagging` returns the object bytes; `GET /b?policy` returns a ListBucketResult;
   `PUT /b?versioning|?lifecycle|?policy` answer 409 BucketAlreadyOwnedByYou. Must be 501
   NotImplemented (or real support). object_store `tagging` test sees a non-Tagging body.
+  Root cause: `S3Router.route` falls through to PUT_OBJECT/GET_OBJECT/DELETE_OBJECT (and bucket
+  CREATE_BUCKET/LIST_OBJECTS/DELETE_BUCKET) for any query name it does not know. Same hazard for
+  `DELETE /b/k?versionId=...` (deletes the live object) and `GET ?versionId=`.
 - **G3**: conditional writes unsupported: `PUT` with `If-None-Match: *` (create-only) and
   `If-Match: <etag>` (CAS) are ignored -> object_store `put_opts` (PutMode::Create/Update),
   `copy_if_not_exists` (multipart mode: CompleteMultipartUpload with `If-None-Match: *`),
@@ -78,10 +82,38 @@ Candybox under test: `main` @ 545ab22 (2026-11-30).
   accept any region (`s3.region=*` or `s3.region.strict=false`), signature still verified with
   the client's scope region. Discovery used a scratch patch in `S3Authenticator` (line ~211).
 - **G13 (bug, stale cache)**: after DeleteBucket, `GET /b?location` and `GET /b?versioning`
-  return 200 for ~60 s (HEAD/list return 404 correctly). Never-existing buckets give
-  NoSuchBucket. s3fs (`mkdir` checks `?location`) then skips re-creating the bucket, breaking
-  pyarrow's s3fs fixture (create bucket / delete bucket per test). Looks like a Box descriptor
-  cache in the gateway/client not invalidated on delete (and not consulted by HEAD).
+  return 200 for ~5 s (HEAD/list return 404 correctly). Root cause: `S3Handler` answers
+  GET_BUCKET_LOCATION / GET_BUCKET_VERSIONING with static XML without checking existence; the
+  only existence check is the ACL lookup in `S3AccessControl`, whose 5 s `TtlCache` is not
+  invalidated by DELETE_BUCKET (`cache.invalidate(box)` exists but is not called there).
+  s3fs `mkdir` probes `?location` and then skips CreateBucket, so pyarrow's s3fs fixture
+  (create bucket / delete bucket per test) fails 32 tests with NoSuchBucket.
+
+- **G14 (bug, SigV4)**: canonical request built from the *wire* encoding: `SigV4.canonicalUri`
+  returns the raw path and `canonicalQueryString` uses raw query values. AWS requires
+  UriEncode(decoded) (unreserved `A-Za-z0-9-._~` only; `/` kept in path, encoded in query). Clients
+  that send reserved chars unencoded (OpenDAL/reqsign: `prefix=a/b/&delimiter=/`, keys with
+  `!'()`; curl `--aws-sigv4` with raw `/` in query) get 403 SignatureDoesNotMatch. OpenDAL: all
+  ~25 list tests, create_dir, stat_dir, remove_all, *_special_chars fail with 403.
+  Repro: `curl --aws-sigv4 aws:amz:us-east-1:s3 --user k:s "http://127.0.0.1:9711/b?list-type=2&prefix=a/b/"`.
+
+- **G15**: in-place CopyObject (source == destination) with `x-amz-metadata-directive: REPLACE`
+  returns 400; AWS allows it (the standard way to change metadata/content-type). Also check that
+  REPLACE on a copy to another key applies new Content-Type / `x-amz-meta-*`. OpenDAL
+  `test_copy_with_user_metadata_in_place`, `test_copy_with_content_language_in_place`.
+- **G16**: multipart ETag inconsistent: CompleteMultipartUpload returns `"<crc>-<N>"` but
+  HEAD/GET/List return `"<crc>"` for the same object. Must be identical everywhere (AWS form
+  `"<hex>-<partCount>"`). OpenDAL `test_writer_return_metadata`.
+- **G17**: conditional delete unsupported: `DELETE` with `If-Match: <etag>` and DeleteObjects
+  `<ETag>` per object ignored (deletes anyway). OpenDAL `test_delete_with_if_match_*`,
+  `test_batch_delete_with_if_match`, `test_delete_if_not_changed`. Engine already has
+  `BoxEngine.deleteCandyConditional(key, expectedHlc)`. Also conditional copy
+  (`x-amz-copy-source-if-match/-none-match/-modified-since/-unmodified-since`, and
+  `If-None-Match: *` on CopyObject) ignored: OpenDAL `test_copy_with_if_match_mismatch`,
+  `test_copy_with_if_not_exists_to_existing_file`.
+- G10 addendum: PUT/UploadPart responses must echo `x-amz-checksum-<alg>` when the request carried
+  one (OpenDAL: "service completed the write without confirming the checksum").
+- G5 addendum: Content-Language lost on multipart (CreateMultipartUpload headers) and presigned PUT.
 
 ## object_store notes
 

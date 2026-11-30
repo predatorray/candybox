@@ -1,0 +1,80 @@
+From a42ce49a00c60ea9005405212070a668360e2314 Mon Sep 17 00:00:00 2001
+From: predatorray <predatorray@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:13:36 +0000
+Subject: [PATCH] CI: run S3 behavior tests against Candybox instead of
+ SeaweedFS
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3439WKkVmJdLUB6cd8qVY
+---
+ .github/services/s3/candybox_s3/action.yml    | 52 +++++++++++++++++++
+ .../{action.yml => disable_action.yml}        |  0
+ 2 files changed, 52 insertions(+)
+ create mode 100644 .github/services/s3/candybox_s3/action.yml
+ rename .github/services/s3/seaweedfs_s3/{action.yml => disable_action.yml} (100%)
+
+diff --git a/.github/services/s3/candybox_s3/action.yml b/.github/services/s3/candybox_s3/action.yml
+new file mode 100644
+index 0000000..5d028ed
+--- /dev/null
++++ b/.github/services/s3/candybox_s3/action.yml
+@@ -0,0 +1,52 @@
++# Licensed to the Apache Software Foundation (ASF) under one
++# or more contributor license agreements.  See the NOTICE file
++# distributed with this work for additional information
++# regarding copyright ownership.  The ASF licenses this file
++# to you under the Apache License, Version 2.0 (the
++# "License"); you may not use this file except in compliance
++# with the License.  You may obtain a copy of the License at
++#
++#   http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing,
++# software distributed under the License is distributed on an
++# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
++# KIND, either express or implied.  See the License for the
++# specific language governing permissions and limitations
++# under the License.
++
++
++name: candybox_s3
++description: "Behavior test for S3 on the Candybox S3 gateway (predatorray/candybox), replacing SeaweedFS"
++
++runs:
++  using: "composite"
++  steps:
++    - name: Checkout Candybox
++      uses: actions/checkout@v7
++      with:
++        repository: predatorray/candybox
++        path: .candybox-src
++
++    - name: Setup Candybox Server
++      shell: bash
++      run: |
++        .candybox-src/compat/downstream/allinone/build.sh candybox-allinone:ci
++        docker run -d --name candybox -p 9711:9711 -p 9712:9712 \
++          -e CANDYBOX_S3_ACCESS_KEY=candyboxadmin -e CANDYBOX_S3_SECRET_KEY=candyboxadmin \
++          candybox-allinone:ci
++        for _ in $(seq 1 120); do curl -fsS http://127.0.0.1:9712/readyz && break; sleep 1; done
++        AWS_ACCESS_KEY_ID=candyboxadmin AWS_SECRET_ACCESS_KEY=candyboxadmin AWS_DEFAULT_REGION=us-east-1 \
++          aws --endpoint-url http://127.0.0.1:9711 s3 mb s3://test
++
++    - name: Setup
++      shell: bash
++      run: |
++        cat << EOF >> $GITHUB_ENV
++        OPENDAL_S3_BUCKET=test
++        OPENDAL_S3_ENDPOINT=http://127.0.0.1:9711
++        OPENDAL_S3_ACCESS_KEY_ID=candyboxadmin
++        OPENDAL_S3_SECRET_ACCESS_KEY=candyboxadmin
++        OPENDAL_S3_REGION=us-east-1
++        OPENDAL_TEST_CAPABILITY_OVERRIDES=stat_with_version=false,read_with_version=false,delete_with_version=false,list_with_versions=false,list_with_deleted=false,copy_with_source_version=false,restore=false,restore_with_version=false,restore_with_if_not_exists=false,write_can_append=false
++        EOF
+diff --git a/.github/services/s3/seaweedfs_s3/action.yml b/.github/services/s3/seaweedfs_s3/disable_action.yml
+similarity index 100%
+rename from .github/services/s3/seaweedfs_s3/action.yml
+rename to .github/services/s3/seaweedfs_s3/disable_action.yml
+-- 
+2.43.0
+

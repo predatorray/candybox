@@ -1,0 +1,163 @@
+From 1e76f5f5a312c8f3acc7c486e41f942c547ff0cd Mon Sep 17 00:00:00 2001
+From: predatorray <predatorray@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:06:10 +0000
+Subject: [PATCH] Run S3 filesystem ITs against Candybox instead of SeaweedFS
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3439WKkVmJdLUB6cd8qVY
+---
+ .../fs/s3/common/SeaweedFsTestContainer.java  | 35 +++++++++++--------
+ .../SeaweedFsNativeS3TestContainer.java       | 27 ++++++++------
+ 2 files changed, 36 insertions(+), 26 deletions(-)
+
+diff --git a/flink-filesystems/flink-s3-fs-base/src/test/java/org/apache/flink/fs/s3/common/SeaweedFsTestContainer.java b/flink-filesystems/flink-s3-fs-base/src/test/java/org/apache/flink/fs/s3/common/SeaweedFsTestContainer.java
+index dfc55728..afe3cf0b 100644
+--- a/flink-filesystems/flink-s3-fs-base/src/test/java/org/apache/flink/fs/s3/common/SeaweedFsTestContainer.java
++++ b/flink-filesystems/flink-s3-fs-base/src/test/java/org/apache/flink/fs/s3/common/SeaweedFsTestContainer.java
+@@ -20,7 +20,6 @@ package org.apache.flink.fs.s3.common;
+ 
+ import org.apache.flink.configuration.Configuration;
+ import org.apache.flink.core.fs.FileSystem;
+-import org.apache.flink.util.DockerImageVersions;
+ import org.apache.flink.util.Preconditions;
+ 
+ import com.amazonaws.auth.AWSStaticCredentialsProvider;
+@@ -30,7 +29,7 @@ import com.amazonaws.services.s3.AmazonS3;
+ import com.amazonaws.services.s3.AmazonS3Client;
+ import com.github.dockerjava.api.command.InspectContainerResponse;
+ import org.testcontainers.containers.GenericContainer;
+-import org.testcontainers.containers.wait.strategy.LogMessageWaitStrategy;
++import org.testcontainers.containers.wait.strategy.HttpWaitStrategy;
+ import org.testcontainers.utility.Base58;
+ 
+ import java.io.File;
+@@ -42,12 +41,19 @@ import java.util.Locale;
+ /** {@code SeaweedFsTestContainer} provides a {@code SeaweedFs} test instance. */
+ class SeaweedFsTestContainer extends GenericContainer<SeaweedFsTestContainer> {
+ 
+-    private static final int DEFAULT_PORT = 8333;
++    // Backed by Candybox (predatorray/candybox) instead of SeaweedFS: a single-container image with
++    // ZooKeeper + bookies + node + SigV4 S3 gateway (compat/downstream/allinone/build.sh).
++    private static final String CANDYBOX_IMAGE =
++            System.getProperty(
++                    "candybox.image",
++                    System.getenv().getOrDefault("CANDYBOX_IMAGE", "candybox-allinone:ci"));
+ 
+-    private static final String AWS_ACCESS_KEY_ID = "AWS_ACCESS_KEY_ID";
+-    private static final String AWS_SECRET_ACCESS_KEY = "AWS_SECRET_ACCESS_KEY";
++    private static final int DEFAULT_PORT = 9711;
++    private static final int HEALTH_PORT = 9712;
++
++    private static final String AWS_ACCESS_KEY_ID = "CANDYBOX_S3_ACCESS_KEY";
++    private static final String AWS_SECRET_ACCESS_KEY = "CANDYBOX_S3_SECRET_KEY";
+ 
+-    private static final String DEFAULT_STORAGE_DIRECTORY = "/data";
+ 
+     private final String accessKey;
+     private final String secretKey;
+@@ -58,7 +64,7 @@ class SeaweedFsTestContainer extends GenericContainer<SeaweedFsTestContainer> {
+     }
+ 
+     public SeaweedFsTestContainer(String defaultBucketName) {
+-        super(DockerImageVersions.SEAWEEDFS);
++        super(CANDYBOX_IMAGE);
+ 
+         this.accessKey = randomString("accessKey", 10);
+         // secrets must have at least 8 characters
+@@ -67,22 +73,21 @@ class SeaweedFsTestContainer extends GenericContainer<SeaweedFsTestContainer> {
+ 
+         withNetworkAliases(randomString("seaweedfs", 6));
+         addExposedPort(DEFAULT_PORT);
++        addExposedPort(HEALTH_PORT);
+         withEnv(AWS_ACCESS_KEY_ID, this.accessKey);
+         withEnv(AWS_SECRET_ACCESS_KEY, this.secretKey);
+-        withCommand(
+-                "mini",
+-                "-s3.port=" + DEFAULT_PORT,
+-                "-dir=" + DEFAULT_STORAGE_DIRECTORY,
+-                "-bucket=" + defaultBucketName);
+         setWaitStrategy(
+-                new LogMessageWaitStrategy()
+-                        .withRegEx("(?s).*All enabled components are running and ready to use.*")
+-                        .withStartupTimeout(Duration.ofMinutes(2)));
++                new HttpWaitStrategy()
++                        .forPort(HEALTH_PORT)
++                        .forPath("/readyz")
++                        .withStartupTimeout(Duration.ofMinutes(3)));
+     }
+ 
+     @Override
+     protected void containerIsStarted(InspectContainerResponse containerInfo) {
+         super.containerIsStarted(containerInfo);
++        // SeaweedFS created the default bucket via its -bucket flag; Candybox needs an explicit call.
++        getClient().createBucket(defaultBucketName);
+         Preconditions.checkState(
+                 getClient().doesBucketExistV2(defaultBucketName),
+                 "SeaweedFS did not create the requested default bucket.");
+diff --git a/flink-filesystems/flink-s3-fs-native/src/test/java/org/apache/flink/fs/s3native/SeaweedFsNativeS3TestContainer.java b/flink-filesystems/flink-s3-fs-native/src/test/java/org/apache/flink/fs/s3native/SeaweedFsNativeS3TestContainer.java
+index d10c8ac6..950b8bc1 100644
+--- a/flink-filesystems/flink-s3-fs-native/src/test/java/org/apache/flink/fs/s3native/SeaweedFsNativeS3TestContainer.java
++++ b/flink-filesystems/flink-s3-fs-native/src/test/java/org/apache/flink/fs/s3native/SeaweedFsNativeS3TestContainer.java
+@@ -20,7 +20,6 @@ package org.apache.flink.fs.s3native;
+ 
+ import org.apache.flink.configuration.Configuration;
+ import org.apache.flink.core.fs.FileSystem;
+-import org.apache.flink.util.DockerImageVersions;
+ import org.apache.flink.util.Preconditions;
+ 
+ import com.github.dockerjava.api.command.InspectContainerResponse;
+@@ -42,11 +41,18 @@ import java.util.Locale;
+ public class SeaweedFsNativeS3TestContainer
+         extends GenericContainer<SeaweedFsNativeS3TestContainer> {
+ 
+-    private static final int DEFAULT_PORT = 8333;
+-    private static final String DEFAULT_STORAGE_DIRECTORY = "/data";
+-    private static final String HEALTH_ENDPOINT = "/healthz";
+-    private static final String AWS_ACCESS_KEY_ID = "AWS_ACCESS_KEY_ID";
+-    private static final String AWS_SECRET_ACCESS_KEY = "AWS_SECRET_ACCESS_KEY";
++    // Backed by Candybox (predatorray/candybox) instead of SeaweedFS: a single-container image with
++    // ZooKeeper + bookies + node + SigV4 S3 gateway (compat/downstream/allinone/build.sh).
++    private static final String CANDYBOX_IMAGE =
++            System.getProperty(
++                    "candybox.image",
++                    System.getenv().getOrDefault("CANDYBOX_IMAGE", "candybox-allinone:ci"));
++
++    private static final int DEFAULT_PORT = 9711;
++    private static final int HEALTH_PORT = 9712;
++    private static final String HEALTH_ENDPOINT = "/readyz";
++    private static final String AWS_ACCESS_KEY_ID = "CANDYBOX_S3_ACCESS_KEY";
++    private static final String AWS_SECRET_ACCESS_KEY = "CANDYBOX_S3_SECRET_KEY";
+ 
+     private final String accessKey;
+     private final String secretKey;
+@@ -59,7 +65,7 @@ public class SeaweedFsNativeS3TestContainer
+     }
+ 
+     public SeaweedFsNativeS3TestContainer(String defaultBucketName) {
+-        super(DockerImageVersions.SEAWEEDFS);
++        super(CANDYBOX_IMAGE);
+ 
+         this.accessKey = randomString("accessKey", 10);
+         // secrets must have at least 8 characters
+@@ -68,15 +74,14 @@ public class SeaweedFsNativeS3TestContainer
+ 
+         withNetworkAliases(randomString("seaweedfs", 6));
+         addExposedPort(DEFAULT_PORT);
++        addExposedPort(HEALTH_PORT);
+         withEnv(AWS_ACCESS_KEY_ID, accessKey);
+         withEnv(AWS_SECRET_ACCESS_KEY, secretKey);
+-        withCommand(
+-                "server", "-s3", "-s3.port=" + DEFAULT_PORT, "-dir=" + DEFAULT_STORAGE_DIRECTORY);
+         setWaitStrategy(
+                 new HttpWaitStrategy()
+-                        .forPort(DEFAULT_PORT)
++                        .forPort(HEALTH_PORT)
+                         .forPath(HEALTH_ENDPOINT)
+-                        .withStartupTimeout(Duration.ofMinutes(2)));
++                        .withStartupTimeout(Duration.ofMinutes(3)));
+         // A transient 503 during startup can slip past the SDK's default retry strategy.
+         withStartupAttempts(3);
+     }
+-- 
+2.43.0
+
