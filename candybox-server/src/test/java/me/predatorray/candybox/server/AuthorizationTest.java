@@ -740,4 +740,49 @@ class AuthorizationTest {
                     .isInstanceOf(Message.OkResponse.class);
         }
     }
+
+    /**
+     * Issue #241: GetBoxAcl must not answer from a node's ACL cache. Callers (the S3 gateway)
+     * cache and invalidate themselves, so a node that still holds a deleted Box's ACL would hand
+     * the previous owner's document back for a re-created Box.
+     */
+    @Test
+    void getBoxAclReflectsDeleteAndRecreateDoneThroughAnotherNode() {
+        InMemoryCoordinationService coordination = new InMemoryCoordinationService();
+        InMemoryLedgerStore ledgers = new InMemoryLedgerStore();
+        ManualClock clock = new ManualClock(1000); // frozen: a node cache entry would never expire
+        Principal gateway = Principal.parse("Gateway:s3-gw");
+        try (CandyboxNode a = new CandyboxNode(1, config(), ledgers, coordination, clock);
+             CandyboxNode b = new CandyboxNode(2, config(), ledgers, coordination, clock)) {
+            for (CandyboxNode node : List.of(a, b)) {
+                node.authorizer(new StandardAuthorizer(List.of("Gateway:s3-gw"),
+                        box -> node.aclStore().get(box)));
+            }
+            RequestHandler viaA = a.requestHandler();
+            RequestHandler viaB = b.requestHandler();
+            assertThat(call(viaA, ALICE, new Message.CreateBoxRequest("reborn", 1)))
+                    .isInstanceOf(Message.OkResponse.class);
+            // Warm node B's ACL cache with Alice's document (both paths: authorization + GetBoxAcl).
+            assertThat(call(viaB, ALICE, new Message.HeadBoxRequest("reborn")))
+                    .isInstanceOf(Message.OkResponse.class);
+            assertThat(call(viaB, gateway, new Message.GetBoxAclRequest("reborn")))
+                    .isEqualTo(new Message.BoxAclResponse("User:alice", List.of()));
+
+            assertThat(call(viaA, ALICE, new Message.DeleteBoxRequest("reborn", false)))
+                    .isInstanceOf(Message.OkResponse.class);
+            assertThat(call(viaB, gateway, new Message.GetBoxAclRequest("reborn")))
+                    .isInstanceOf(Message.NotFoundResponse.class);
+
+            assertThat(call(viaA, BOB, new Message.CreateBoxRequest("reborn", 1)))
+                    .isInstanceOf(Message.OkResponse.class);
+            assertThat(call(viaB, gateway, new Message.GetBoxAclRequest("reborn")))
+                    .isEqualTo(new Message.BoxAclResponse("User:bob", List.of()));
+
+            // A re-ACL through A is also visible through B straight away.
+            assertThat(call(viaA, BOB, new Message.SetBoxAclRequest("reborn", "User:bob",
+                    List.of("User:alice:READ")))).isInstanceOf(Message.OkResponse.class);
+            assertThat(call(viaB, gateway, new Message.GetBoxAclRequest("reborn")))
+                    .isEqualTo(new Message.BoxAclResponse("User:bob", List.of("User:alice:READ")));
+        }
+    }
 }

@@ -75,6 +75,18 @@ Stubs are not feature support: an isolated passing test does not establish it.
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.
 
+`GET ?location` and `GET ?versioning` return canned documents, but only for an
+existing bucket. These routes return `404 NoSuchBucket` for a missing or
+just-deleted bucket: HEAD, listings, `?location`, `?versioning`, `?versions`,
+`?uploads`, `?acl` and multi-object delete. Each gateway caches bucket ACLs for
+5 s and drops its own entry when it creates, deletes or re-ACLs a bucket. A
+lookup already in flight during that change is not cached, and nodes answer the
+gateway's ACL lookups uncached. So later requests through the same gateway see
+the change. The exception is a lagging ZooKeeper read, which can be cached for up
+to 5 s. With several gateway
+replicas, a bucket deleted, re-created or re-ACLed through one replica can be
+authorized against the old ACL on another for up to 5 s.
+
 ## Running
 
 Use a disposable cluster: the suite creates and deletes buckets and objects.

@@ -299,6 +299,20 @@ class S3HandlerTest {
         assertThat(r.body).contains("<DeleteResult").doesNotContain("<Deleted>");
     }
 
+    @Test
+    void batchDeleteOnMissingOrDeletedBucketIsNoSuchBucket() {
+        byte[] body = "<Delete><Object><Key>a.txt</Key></Object></Delete>"
+                .getBytes(StandardCharsets.UTF_8);
+        Response missing = exchange(HttpMethod.POST, "/missing?delete", body, null);
+        assertThat(missing.status).isEqualTo(404);
+        assertThat(missing.body).contains("NoSuchBucket");
+        put("/gone");
+        delete("/gone");
+        Response gone = exchange(HttpMethod.POST, "/gone?delete", body, null);
+        assertThat(gone.status).isEqualTo(404);
+        assertThat(gone.body).contains("NoSuchBucket");
+    }
+
     // ---- subresources & unsupported --------------------------------------------------------
 
     @Test
@@ -453,6 +467,22 @@ class S3HandlerTest {
     private static void assertNotImplemented(Response r) {
         assertThat(r.status).isEqualTo(501);
         assertThat(r.body).contains("<Error>").contains("<Code>NotImplemented</Code>");
+    }
+
+    @Test
+    void cannedSubresourcesOfMissingOrDeletedBucketAreNoSuchBucket() {
+        for (String sub : new String[] {"?location", "?versioning"}) {
+            Response missing = get("/missing" + sub);
+            assertThat(missing.status).isEqualTo(404);
+            assertThat(missing.body).contains("NoSuchBucket");
+        }
+        put("/gone");
+        assertThat(delete("/gone").status).isEqualTo(204);
+        for (String sub : new String[] {"?location", "?versioning"}) {
+            Response deleted = get("/gone" + sub);
+            assertThat(deleted.status).isEqualTo(404);
+            assertThat(deleted.body).contains("NoSuchBucket");
+        }
     }
 
     @Test

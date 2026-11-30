@@ -309,6 +309,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             }
             case CREATE_BUCKET -> {
                 store.createBox(parts.bucket());
+                // A re-created bucket must not inherit the ACL cached for a deleted namesake.
+                access.invalidate(parts.bucket());
                 // The S3 creator owns the bucket; the node seeded the gateway's own principal, so
                 // overwrite with the end user + any canned ACL. Best-effort consistency: a crash
                 // in between leaves a gateway-owned bucket an operator can re-own.
@@ -322,7 +324,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 send(ctx, request, r, requestId);
             }
             case DELETE_BUCKET -> {
-                store.deleteBox(parts.bucket());
+                try {
+                    store.deleteBox(parts.bucket());
+                } finally {
+                    // Drop the cached ACL whether or not the delete succeeded: either way the
+                    // cached entry may no longer describe the Box (issue #241).
+                    access.invalidate(parts.bucket());
+                }
                 send(ctx, request, empty(HttpResponseStatus.NO_CONTENT), requestId);
             }
             case HEAD_BUCKET -> {
@@ -342,10 +350,16 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             case LIST_PARTS -> listParts(ctx, request, parts, decoder, requestId);
             case LIST_OBJECT_VERSIONS -> listObjectVersions(ctx, request, parts.bucket(), decoder, requestId);
             case DELETE_OBJECTS -> deleteObjects(ctx, request, parts.bucket(), requestId, auth);
-            case GET_BUCKET_LOCATION -> sendXml(ctx, request, HttpResponseStatus.OK,
-                    S3Xml.locationConstraint(config.region()), requestId);
-            case GET_BUCKET_VERSIONING -> sendXml(ctx, request, HttpResponseStatus.OK,
-                    S3Xml.versioningConfiguration(), requestId);
+            case GET_BUCKET_LOCATION -> {
+                requireBucket(parts.bucket());
+                sendXml(ctx, request, HttpResponseStatus.OK,
+                        S3Xml.locationConstraint(config.region()), requestId);
+            }
+            case GET_BUCKET_VERSIONING -> {
+                requireBucket(parts.bucket());
+                sendXml(ctx, request, HttpResponseStatus.OK,
+                        S3Xml.versioningConfiguration(), requestId);
+            }
             case GET_BUCKET_ACL -> getBucketAcl(ctx, request, parts, requestId);
             case PUT_BUCKET_ACL -> putBucketAcl(ctx, request, parts, requestId, auth);
             case GET_OBJECT_ACL -> getObjectAcl(ctx, request, parts, requestId);
@@ -363,13 +377,21 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
     }
 
+    /**
+     * Canned bucket subresources carry no stored state, so they check existence explicitly
+     * instead of relying on the (cached, possibly stale) ACL lookup in authorization.
+     */
+    private void requireBucket(String bucket) {
+        if (!store.headBox(bucket)) {
+            throw new S3Exception(S3ErrorCode.NO_SUCH_BUCKET, null);
+        }
+    }
+
     // ---- ACLs --------------------------------------------------------------------------------
 
     private void getBucketAcl(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
                               String requestId) {
-        if (!store.headBox(parts.bucket())) {
-            throw new S3Exception(S3ErrorCode.NO_SUCH_BUCKET, null);
-        }
+        requireBucket(parts.bucket());
         String xml = store.getBoxAcl(parts.bucket())
                 .map(acl -> renderPolicy(acl.owner().toString(), acl.grants()))
                 .orElseGet(S3Xml::accessControlPolicy); // legacy Box: the canned full-control doc
@@ -378,9 +400,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     private void putBucketAcl(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
                               String requestId, S3Authenticator.S3Auth auth) {
-        if (!store.headBox(parts.bucket())) {
-            throw new S3Exception(S3ErrorCode.NO_SUCH_BUCKET, null);
-        }
+        requireBucket(parts.bucket());
         java.util.Optional<BoxAcl> current = store.getBoxAcl(parts.bucket());
         Principal owner = current.map(BoxAcl::owner)
                 .orElseGet(() -> auth.principal().isAnonymous() ? null : auth.principal());
@@ -1074,6 +1094,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     private void deleteObjects(ChannelHandlerContext ctx, FullHttpRequest request, String bucket,
                                String requestId, S3Authenticator.S3Auth auth) {
+        requireBucket(bucket); // per-key deletes are idempotent, so they would never report it
         S3RequestXml.DeleteRequest req = S3RequestXml.parseDelete(bodyBytes(request, auth));
         List<String> deleted = new ArrayList<>();
         List<String[]> errors = new ArrayList<>();

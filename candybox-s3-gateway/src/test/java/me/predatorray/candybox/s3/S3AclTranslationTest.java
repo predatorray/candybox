@@ -428,6 +428,7 @@ class S3AclTranslationTest {
     @ParameterizedTest
     @NullAndEmptySource
     void objectAclUnionDoesNotAcceptMissingKey(String key) {
+        store.createBox("bucket");
         store.setBoxAcl("bucket", new BoxAcl(ALICE_KEY.principal(), List.of()));
         S3AccessControl access = new S3AccessControl(true, store);
         assertError(() -> access.authorize(S3Router.S3Action.GET_OBJECT_ACL,
@@ -440,6 +441,7 @@ class S3AclTranslationTest {
         assertThat(disabled.owns("absent", BOB_KEY.principal())).isTrue();
         S3AccessControl enabled = new S3AccessControl(true, store);
         assertThat(enabled.owns("absent", BOB_KEY.principal())).isFalse();
+        store.createBox("bucket");
         store.setBoxAcl("bucket", new BoxAcl(ALICE_KEY.principal(),
                 List.of(Grant.of("User:bob", Operation.READ))));
         assertThat(enabled.owns("bucket", ALICE_KEY.principal())).isTrue();
