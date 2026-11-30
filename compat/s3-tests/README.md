@@ -33,7 +33,11 @@ Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
 stored key; a source `?versionId=` returns `501 NotImplemented` because objects
-are not versioned. The gateway also verifies CRC32/CRC32C
+are not versioned. ETags are CRC32C-based: an object stored as N > 1 parts
+reports the same `"<crc>-N"` ETag from CompleteMultipartUpload, HEAD, GET,
+ListObjects and CopyObject; a one-part multipart upload has a plain ETag (no
+`-1`), and a CopyObject of a multipart source keeps the source's `-N` ETag
+because the copy shares its parts. The gateway also verifies CRC32/CRC32C
 trailers for supported AWS chunked payloads; this is not full S3 checksum API
 support. Some unsupported subresources have compatibility stubs, so an isolated
 passing test (for example, tagging or Object Lock) does not establish feature support.

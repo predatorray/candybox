@@ -47,7 +47,10 @@ public record ListResult(List<ListEntry> entries, String nextStartAfter, List<St
      * @param key             the CandyKey
      * @param contentLength   length in bytes
      * @param createdAtMillis creation time
+     * @param crc32c          the content tag ({@link CandyMetadata#crc32c()})
+     * @param partCount       the stored part count ({@link CandyMetadata#partCount()})
      */
-    public record ListEntry(CandyKey key, long contentLength, long createdAtMillis) {
+    public record ListEntry(CandyKey key, long contentLength, long createdAtMillis, int crc32c,
+                            int partCount) {
     }
 }

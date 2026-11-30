@@ -16,6 +16,7 @@
 package me.predatorray.candybox.protocol;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
@@ -217,17 +218,59 @@ class MessageCodecTest {
         assertThat(req.reverse()).isTrue();
         assertThat(req.delimiter()).isNull();
 
-        Message.ListCandiesResponse resp = (Message.ListCandiesResponse) codec.decode(withoutLastByte(
+        // ...and a 0.1 list response also lacks the per-row content tags (count + crc + parts).
+        Message.ListCandiesResponse resp = (Message.ListCandiesResponse) codec.decode(withoutLastBytes(
                 codec.encode(new Message.ListCandiesResponse(
-                        List.of(new Message.ListedCandy("a", 1, 1)), "a"))));
+                        List.of(new Message.ListedCandy("a", 1, 1, 7, 1)), "a")), 1 + 6));
         assertThat(resp.entries()).hasSize(1);
         assertThat(resp.nextStartAfter()).isEqualTo("a");
         assertThat(resp.commonPrefixes()).isEmpty();
+        assertThat(resp.entries().get(0).partCount()).isZero();
+    }
+
+    @Test
+    void contentTagsFromAPeerThatPredatesThemDecodeAsUnknownOrSinglePart() {
+        // A list response with common prefixes but no trailing tag block: rows carry no tag.
+        Message.ListCandiesResponse list = (Message.ListCandiesResponse) codec.decode(withoutLastBytes(
+                codec.encode(new Message.ListCandiesResponse(
+                        List.of(new Message.ListedCandy("a", 1, 1, 7, 3)), null, List.of("p/"))), 6));
+        assertThat(list.commonPrefixes()).containsExactly("p/");
+        assertThat(list.entries().get(0)).isEqualTo(new Message.ListedCandy("a", 1, 1));
+
+        // A HEAD response without the trailing part count decodes as a single-part object.
+        Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
+                codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 3)), 1));
+        assertThat(head.crc32c()).isEqualTo(0x55);
+        assertThat(head.partCount()).isEqualTo(1);
+    }
+
+    @Test
+    void listResponseRoundTripsPerRowContentTags() {
+        Message.ListCandiesResponse resp = new Message.ListCandiesResponse(List.of(
+                new Message.ListedCandy("a", 10, 100, 0xdeadbeef, 3),
+                new Message.ListedCandy("b", 20, 200, 0x11, 1)), null, List.of("c/"));
+        Message.ListCandiesResponse out = (Message.ListCandiesResponse) roundTrip(resp);
+        assertThat(out.entries()).isEqualTo(resp.entries());
+        assertThat(out.commonPrefixes()).containsExactly("c/");
+    }
+
+    @Test
+    void listResponseWithMismatchedTagCountIsRejected() {
+        Frame frame = codec.encode(new Message.ListCandiesResponse(
+                List.of(new Message.ListedCandy("a", 1, 1, 7, 1)), null));
+        byte[] payload = frame.payload().clone();
+        payload[payload.length - 6] = 2; // the tag block's row count
+        assertThatThrownBy(() -> codec.decode(new Frame(frame.opcode(), payload)))
+                .isInstanceOf(ProtocolException.class);
     }
 
     private static Frame withoutLastByte(Frame frame) {
+        return withoutLastBytes(frame, 1);
+    }
+
+    private static Frame withoutLastBytes(Frame frame, int n) {
         return new Frame(frame.opcode(),
-                java.util.Arrays.copyOf(frame.payload(), frame.payload().length - 1));
+                java.util.Arrays.copyOf(frame.payload(), frame.payload().length - n));
     }
 
     @Test
@@ -249,6 +292,9 @@ class MessageCodecTest {
         assertThat(out.userMetadata()).containsEntry("k", "v");
         assertThat(out.crc32c()).isEqualTo(0x55);
         assertThat(out.createdAtMillis()).isEqualTo(9000);
+        assertThat(out.partCount()).isEqualTo(1);
+        assertThat(((Message.HeadCandyResponse) roundTrip(new Message.HeadCandyResponse(1, null,
+                Map.of(), 0x55, 9, 10_000))).partCount()).isEqualTo(10_000);
     }
 
     @Test

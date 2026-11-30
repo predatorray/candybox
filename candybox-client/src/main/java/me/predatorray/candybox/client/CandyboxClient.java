@@ -337,7 +337,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                 CandyKey.of(key).value()));
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis());
+                    head.crc32c(), head.createdAtMillis(), head.partCount());
         }
         throw mapUnexpected(response, box, key);
     }
@@ -475,7 +475,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                 grants == null ? List.of() : grants));
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis());
+                    head.crc32c(), head.createdAtMillis(), head.partCount());
         }
         throw mapUnexpected(response, box, key);
     }
@@ -643,7 +643,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Message response = callKey(box, srcKey, request);
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis());
+                    head.crc32c(), head.createdAtMillis(), head.partCount());
         }
         throw mapUnexpected(response, box, srcKey);
     }
@@ -662,7 +662,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Message response = callPartition(box, partitionFor(box, dstKey), request);
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis());
+                    head.crc32c(), head.createdAtMillis(), head.partCount());
         }
         throw mapUnexpected(response, box, dstKey);
     }
@@ -735,7 +735,8 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
             }
             for (Message.ListedCandy c : page.entries()) {
                 rows.put(CandyKey.of(c.key()),
-                        new Listing.Entry(c.key(), c.contentLength(), c.createdAtMillis()));
+                        new Listing.Entry(c.key(), c.contentLength(), c.createdAtMillis(),
+                                c.crc32c(), c.partCount()));
             }
             for (String commonPrefix : page.commonPrefixes()) {
                 rows.putIfAbsent(CandyKey.of(commonPrefix), null);
@@ -822,9 +823,19 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         }
     }
 
-    /** Metadata returned by {@code headCandy}. */
+    /**
+     * Metadata returned by {@code headCandy} (and by copy, rename and multipart completion).
+     * {@code crc32c} is the content tag: the whole-object CRC32C of a single-part Candy, or the
+     * CRC32C of the part CRCs of a multipart one. {@code partCount} is the stored part count
+     * ({@code > 1} only for a multipart Candy or a zero-copy copy/rename of one).
+     */
     public record CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
-                            int crc32c, long createdAtMillis) {
+                            int crc32c, long createdAtMillis, int partCount) {
+        /** Single-part metadata (part count {@code 1}). */
+        public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, long createdAtMillis) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, 1);
+        }
     }
 
     /** Per-part receipt returned by {@link #uploadPart}: the partNumber, server-side CRC, and length. */
@@ -882,7 +893,16 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
             return nextStartAfter != null;
         }
 
-        public record Entry(String key, long contentLength, long createdAtMillis) {
+        /**
+         * One listed Candy. {@code crc32c}/{@code partCount} are its content tag and part count, as
+         * in {@link CandyInfo}; {@code partCount == 0} means the node predates them (no tag known).
+         */
+        public record Entry(String key, long contentLength, long createdAtMillis, int crc32c,
+                            int partCount) {
+            /** An entry without a content tag ({@code partCount == 0}). */
+            public Entry(String key, long contentLength, long createdAtMillis) {
+                this(key, contentLength, createdAtMillis, 0, 0);
+            }
         }
     }
 }

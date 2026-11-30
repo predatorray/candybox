@@ -98,7 +98,15 @@ record LocatorRelay(String requester, String srcKey, String renameToken, String 
                 readNullable(r), r.readVarLong(), CandyLocatorSerializer.deserialize(r.readBytes()));
         if (version != 1 && r.readBoolean()) {
             relay = relay.claim(r.readVarInt(), r.readVarLong(), r.readString(), r.readString());
-            if (r.readBoolean()) { relay = relay.committed(readMetadata(r)); }
+            if (r.readBoolean()) {
+                // The destination shares the relayed parts, so its content tag and part count are
+                // the relay locator's (an older writer recorded the first part's CRC, no count).
+                CandyMetadata m = readMetadata(r);
+                CandyLocator source = relay.locator();
+                relay = relay.committed(new CandyMetadata(m.contentLength(), m.contentType(),
+                        m.userMetadata(), source.etagCrc32c(), m.hlc(), m.createdAtMillis(),
+                        Math.max(1, source.partCount())));
+            }
         }
         return relay;
     }

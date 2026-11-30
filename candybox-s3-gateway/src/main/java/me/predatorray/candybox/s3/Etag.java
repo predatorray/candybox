@@ -20,7 +20,9 @@ package me.predatorray.candybox.s3;
  *
  * <p>The value is the unsigned 32-bit CRC32C left-padded to 32 hex chars (so it has the visual shape
  * of an MD5 ETag), e.g. {@code crc32c=0x8f3a2b1c -> "000000008f3a2b1c"}. It is deterministic and stable
- * across PUT/GET/HEAD/List for the same bytes, and needs no extra storage.
+ * across PUT/GET/HEAD/List for the same bytes, and needs no extra storage. An object stored as
+ * {@code N > 1} parts gets S3's multipart shape {@code <crc>-N}, where the node's content tag is the
+ * CRC32C of the part CRCs, from CompleteMultipartUpload, HEAD, GET, List and CopyObject alike.
  *
  * <p><b>v1 limitation:</b> this is <em>not</em> the MD5 that real S3 returns, so a client that
  * independently computes MD5 and strictly compares may warn. Real MD5 ETags are a deferred feature
@@ -40,6 +42,34 @@ final class Etag {
     /** Returns the bare ETag hex (no surrounding quotes), e.g. for XML list entries. */
     static String unquoted(int crc32c) {
         return String.format("%032x", crc32c & 0xffffffffL);
+    }
+
+    /**
+     * The object ETag (quoted) for a stored Candy's content tag and part count: every response that
+     * describes the object (PUT, CompleteMultipartUpload, HEAD, GET, ListObjects, CopyObject) uses
+     * this so the value never depends on which API is asked.
+     */
+    static String of(int crc32c, int partCount) {
+        return '"' + unquoted(crc32c, partCount) + '"';
+    }
+
+    /**
+     * The bare object ETag: {@code <crc>} for a single-part Candy, {@code <crc>-N} for one stored as
+     * {@code N > 1} parts (a multipart upload, or a zero-copy copy of one), where {@code crc} is the
+     * node's content tag (the CRC32C of the part CRCs for a multipart Candy).
+     */
+    static String unquoted(int crc32c, int partCount) {
+        return partCount > 1 ? unquoted(crc32c) + "-" + partCount : unquoted(crc32c);
+    }
+
+    /** {@link #of(int, int)} for the metadata a node returned. */
+    static String of(me.predatorray.candybox.client.CandyboxClient.CandyInfo info) {
+        return of(info.crc32c(), info.partCount());
+    }
+
+    /** {@link #unquoted(int, int)} for the metadata a node returned. */
+    static String unquoted(me.predatorray.candybox.client.CandyboxClient.CandyInfo info) {
+        return unquoted(info.crc32c(), info.partCount());
     }
 
     /**

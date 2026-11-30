@@ -105,6 +105,22 @@ class BoxEngineTest {
         assertThat(cross.toByteArray()).isEqualTo(bytes(" ca"));
         // The upload record was dropped on Complete.
         assertThat(engine.multipartUpload(uploadId)).isNull();
+
+        // The content tag covers every part (CRC32C of the part CRCs), with the client part count,
+        // and HEAD, list and a zero-copy copy all report the same pair as Complete did.
+        int tag = me.predatorray.candybox.common.checksum.Crc32c.of(java.nio.ByteBuffer.allocate(12)
+                .putInt(p1.crc32c()).putInt(p2.crc32c()).putInt(p3.crc32c()).array());
+        assertThat(meta.crc32c()).isEqualTo(tag);
+        assertThat(meta.partCount()).isEqualTo(3);
+        CandyMetadata head = engine.headCandy(CandyKey.of("big.bin"));
+        assertThat(head.crc32c()).isEqualTo(tag);
+        assertThat(head.partCount()).isEqualTo(3);
+        ListResult.ListEntry row = engine.listCandies("big", null, 10).entries().get(0);
+        assertThat(row.crc32c()).isEqualTo(tag);
+        assertThat(row.partCount()).isEqualTo(3);
+        CandyMetadata copy = engine.copyCandy(CandyKey.of("big.bin"), CandyKey.of("copy.bin"), null);
+        assertThat(copy.crc32c()).isEqualTo(tag);
+        assertThat(copy.partCount()).isEqualTo(3);
     }
 
     @Test
