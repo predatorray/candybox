@@ -16,6 +16,7 @@
 package me.predatorray.candybox.s3;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -419,6 +420,9 @@ class S3AuthorizationTest {
         assertThat(store.getCandy("trail", "ok")).isEqualTo(payload);
         // A corrupted trailer is rejected.
         assertThat(trailerPut(ch, "/trail/bad", payload, "AAAAAA==").status()).isEqualTo(400);
+        assertThat(store.headBox("trail")).isTrue();
+        assertThatThrownBy(() -> store.getCandy("trail", "bad"))
+                .isInstanceOf(me.predatorray.candybox.common.exception.CandyNotFoundException.class);
     }
 
     private Response trailerPut(EmbeddedChannel ch, String uri, byte[] payload, String crc32B64) {

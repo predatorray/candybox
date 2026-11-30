@@ -186,7 +186,7 @@ class S3AuthenticatorRejectionTest {
         assertThat(authenticator.verifiedBody(auth, bytes(framed), "aws-chunked"))
                 .isEqualTo(bytes("body"));
         request.content().writeBytes(bytes(framed.replace(valid, "AAAAAA==")));
-        reject(request, 400, "InvalidRequest", "x-amz-checksum-crc32c trailer does not match");
+        reject(request, 400, "BadDigest", "The CRC32C you specified did not match");
     }
 
     private DefaultFullHttpRequest streaming(String mode) {
