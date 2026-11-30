@@ -35,8 +35,11 @@ a raw `/` in a listing `prefix` or raw `!'()` in a key, verifies the same as one
 that percent-encodes everything. Routing reads the same parameters that are
 signed, so `;` is an ordinary query character rather than a separator. The
 gateway returns 400 `InvalidArgument` for a request URI that contains a `#`, a raw
-non-ASCII or control character (percent-encode it), or a malformed percent-escape
-in the query string or in a signed request's path. ceph/s3-tests uses botocore,
+non-ASCII or control character (percent-encode it), a query parameter with an
+empty name, or a malformed percent-escape in the query string or in a signed
+request's path. As on AWS, a client that signs the path without `UriEncode`-ing it
+(for example `curl --aws-sigv4` with a key containing `=`, `(` or `+`) gets
+`SignatureDoesNotMatch`. ceph/s3-tests uses botocore,
 which already sends fully encoded URIs, so the allowlist does not exercise these
 wire forms; the gateway unit tests do.
 

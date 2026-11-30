@@ -222,8 +222,9 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     /**
      * Rejects request-targets that the router and the SigV4 canonicalization would read
      * differently: a {@code #} (not valid in a request-target; the router would stop at it while
-     * the signature covers what follows) and raw control or non-ASCII characters, which a URI
-     * must percent-encode (RFC 3986).
+     * the signature covers what follows), raw control or non-ASCII characters, which a URI
+     * must percent-encode (RFC 3986), and a query pair with an empty name ({@code ?=acl}), which
+     * SigV4 signs as a nameless value but the router would read as an {@code acl} parameter.
      */
     static void checkRequestTarget(String uri) {
         for (int i = 0; i < uri.length(); i++) {
@@ -232,6 +233,11 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
                         "The request URI must be percent-encoded ASCII without a fragment ('#')");
             }
+        }
+        int q = uri.indexOf('?');
+        if (q >= 0 && (uri.startsWith("=", q + 1) || uri.indexOf("&=", q) >= 0)) {
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
+                    "A query parameter in the request URI has an empty name");
         }
     }
 

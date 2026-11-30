@@ -187,6 +187,17 @@ class S3AuthenticatorCanonicalizationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"/photos?=acl", "/photos?list-type=2&=acl", "/photos?=x&prefix=p"})
+    void emptyQueryParameterNameIsBadRequest(String uri) {
+        // SigV4 signs "=acl" as a nameless value; the router would read an "acl" subresource.
+        assertThat(SigV4.rawQueryParams(uri)).containsKey("");
+        assertThat(S3Handler.requestTarget(uri).parameters()).doesNotContainKey("");
+        Response response = exchange(request("GET", uri));
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.body()).contains("<Code>InvalidArgument</Code>").contains("empty name");
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"/photos/caf\u00e9", "/photos?prefix=caf\u00e9", "/photos/a\u007fb"})
     void rawNonAsciiOrControlCharacterInRequestTargetIsBadRequest(String uri) {
         Response response = exchange(request("GET", uri));
