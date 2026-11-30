@@ -99,11 +99,15 @@ the gateway.
 encrypt data at rest, so it stores nothing for a request that asks for SSE: an
 `x-amz-server-side-encryption` (`AES256`, `aws:kms`, `aws:kms:dsse`) or
 `x-amz-server-side-encryption-aws-kms-key-id` / `-context` / `-bucket-key-enabled`
-header on PutObject, CopyObject or CreateMultipartUpload returns `501 NotImplemented`,
-and an unknown algorithm returns `400 InvalidArgument`. SSE-C headers
+header on PutObject, CopyObject or CreateMultipartUpload returns `501 NotImplemented`.
+An unknown algorithm, or KMS parameters without `x-amz-server-side-encryption: aws:kms`,
+returns `400 InvalidArgument`, and `-bucket-key-enabled: false` on its own is ignored. SSE-C headers
 (`x-amz-server-side-encryption-customer-*`, and `x-amz-copy-source-server-side-encryption-customer-*`
 on copies) return `400 InvalidArgument` on PUT, GET, HEAD, CopyObject and the
 multipart write operations. Responses never carry `x-amz-server-side-encryption`.
+This is rejection only. SSE-S3, SSE-KMS and SSE-C remain unimplemented, and bucket
+default encryption (`?encryption`) is not supported. Clients configured to send SSE
+headers now fail on writes. See the upgrade note in [OPERATIONS.md](../../OPERATIONS.md).
 
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.

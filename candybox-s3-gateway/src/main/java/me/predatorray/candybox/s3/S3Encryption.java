@@ -29,7 +29,9 @@ import me.predatorray.candybox.s3.S3Router.S3Action;
  *   <li>SSE-S3 / SSE-KMS ({@code x-amz-server-side-encryption: AES256 | aws:kms | aws:kms:dsse},
  *       and the {@code -aws-kms-key-id}, {@code -context} and {@code -bucket-key-enabled}
  *       companions) on PutObject, CopyObject and CreateMultipartUpload: {@code 501 NotImplemented}.
- *       An unknown algorithm value is {@code 400 InvalidArgument}, as in S3.</li>
+ *       An unknown algorithm value, or a KMS companion header without {@code aws:kms}, is
+ *       {@code 400 InvalidArgument}, as in S3. {@code -bucket-key-enabled: false} on its own asks
+ *       for no encryption and is ignored.</li>
  *   <li>SSE-C ({@code x-amz-server-side-encryption-customer-*} and, on copies,
  *       {@code x-amz-copy-source-server-side-encryption-customer-*}) on any object read or write:
  *       {@code 400 InvalidArgument}. No object can have been written with a customer key, and a
@@ -39,6 +41,7 @@ import me.predatorray.candybox.s3.S3Router.S3Action;
 final class S3Encryption {
 
     static final String SSE = "x-amz-server-side-encryption";
+    static final String SSE_BUCKET_KEY_ENABLED = SSE + "-bucket-key-enabled";
     static final String SSE_CUSTOMER_PREFIX = "x-amz-server-side-encryption-customer-";
     static final String COPY_SOURCE_SSE_CUSTOMER_PREFIX =
             "x-amz-copy-source-server-side-encryption-customer-";
@@ -74,17 +77,35 @@ final class S3Encryption {
             return;
         }
         String algorithm = headers.get(SSE);
-        if (algorithm != null && !SSE_ALGORITHMS.contains(algorithm.trim())) {
-            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
-                    "Unknown " + SSE + " value; expected AES256, aws:kms or aws:kms:dsse");
+        if (algorithm != null) {
+            algorithm = algorithm.trim();
+            if (!SSE_ALGORITHMS.contains(algorithm)) {
+                throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
+                        "Unknown " + SSE + " value; expected AES256, aws:kms or aws:kms:dsse");
+            }
         }
+        boolean kms = algorithm != null && algorithm.startsWith("aws:kms");
+        boolean requested = algorithm != null;
         for (String name : headers.names()) {
             String lower = name.toLowerCase(Locale.ROOT);
-            if (lower.equals(SSE) || lower.startsWith(SSE + "-")) {
-                throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
-                        "Server-side encryption is not supported; header " + lower
-                                + " was rejected and nothing was stored");
+            if (!lower.startsWith(SSE + "-")) {
+                continue;
             }
+            if (lower.equals(SSE_BUCKET_KEY_ENABLED) && !kms
+                    && "false".equalsIgnoreCase(headers.get(name).trim())) {
+                continue; // an explicit "no bucket key" asks for nothing
+            }
+            if (!kms) {
+                // KMS parameters without x-amz-server-side-encryption: aws:kms are malformed (S3).
+                throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT,
+                        "Header " + lower + " requires " + SSE + ": aws:kms or aws:kms:dsse");
+            }
+            requested = true;
+        }
+        if (requested) {
+            throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                    "Server-side encryption is not supported; the " + SSE
+                            + " request was rejected and nothing was stored");
         }
     }
 }

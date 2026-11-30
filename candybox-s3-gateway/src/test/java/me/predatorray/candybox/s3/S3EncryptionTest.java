@@ -61,11 +61,43 @@ class S3EncryptionTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"aws:kms", "aws:kms:dsse"})
+    void sseKmsWithKeyIdIsNotImplemented(String algorithm) {
+        Response r = exchange(HttpMethod.PUT, "/photos/enc.txt", DATA, h -> {
+            h.set("x-amz-server-side-encryption", algorithm);
+            h.set("x-amz-server-side-encryption-aws-kms-key-id", "alias/test");
+            h.set("x-amz-server-side-encryption-bucket-key-enabled", "true");
+        });
+        assertThat(r.status).isEqualTo(501);
+        assertNotStored("enc.txt");
+    }
+
+    /** KMS parameters without {@code x-amz-server-side-encryption: aws:kms} are malformed. */
+    @ParameterizedTest
     @ValueSource(strings = {"x-amz-server-side-encryption-aws-kms-key-id",
         "x-amz-server-side-encryption-context", "X-Amz-Server-Side-Encryption-Bucket-Key-Enabled"})
-    void sseKmsCompanionHeadersAloneAreNotImplemented(String header) {
-        Response r = exchange(HttpMethod.PUT, "/photos/enc.txt", DATA, h -> h.set(header, "x"));
-        assertThat(r.status).isEqualTo(501);
+    void sseKmsCompanionHeadersWithoutKmsAreInvalidArgument(String header) {
+        Response alone = exchange(HttpMethod.PUT, "/photos/enc.txt", DATA, h -> h.set(header, "true"));
+        assertThat(alone.status).isEqualTo(400);
+        assertThat(alone.body).contains("<Code>InvalidArgument</Code>");
+        Response withAes = exchange(HttpMethod.PUT, "/photos/enc.txt", DATA, h -> {
+            h.set("x-amz-server-side-encryption", "AES256");
+            h.set(header, "true");
+        });
+        assertThat(withAes.status).isEqualTo(400);
+        assertNotStored("enc.txt");
+    }
+
+    @Test
+    void bucketKeyDisabledAloneRequestsNothing() {
+        Response r = exchange(HttpMethod.PUT, "/photos/plain2.txt", DATA,
+                h -> h.set("x-amz-server-side-encryption-bucket-key-enabled", "false"));
+        assertThat(r.status).isEqualTo(200);
+        Response withAes = exchange(HttpMethod.PUT, "/photos/enc.txt", DATA, h -> {
+            h.set("x-amz-server-side-encryption", "AES256");
+            h.set("x-amz-server-side-encryption-bucket-key-enabled", "false");
+        });
+        assertThat(withAes.status).isEqualTo(501);
         assertNotStored("enc.txt");
     }
 

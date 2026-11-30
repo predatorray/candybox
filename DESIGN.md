@@ -692,8 +692,8 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   source `versionId` is rejected as not implemented.
 - **No server-side encryption.** Syrup data is stored as written. The S3 gateway rejects
   requests that ask for SSE before storing anything: SSE-S3 / SSE-KMS headers on PutObject,
-  CopyObject and CreateMultipartUpload return `501 NotImplemented` (an unknown algorithm is
-  `400 InvalidArgument`), and SSE-C headers on object reads and writes return
+  CopyObject and CreateMultipartUpload return `501 NotImplemented` (an unknown algorithm, or KMS
+  parameters without `aws:kms`, is `400 InvalidArgument`), and SSE-C headers on object reads and writes return
   `400 InvalidArgument`.
 - **Box deletion.** The deleting node takes over partitions whose leases are free. Partitions
   held by other live nodes fail a non-force delete. A force delete removes the descriptor and
