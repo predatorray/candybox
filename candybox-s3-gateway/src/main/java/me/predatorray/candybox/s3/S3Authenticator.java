@@ -294,32 +294,38 @@ final class S3Authenticator {
      * bytes: literal sha256 modes are hash-checked; {@code STREAMING-AWS4-HMAC-SHA256-PAYLOAD} is
      * unframed with each chunk signature verified against the chain seeded by the request
      * signature; the {@code -TRAILER} variants are unframed with their {@code x-amz-checksum-*}
-     * trailers validated when recognized (CRC32/CRC32C).
+     * trailers validated when recognized (CRC32, CRC32C, CRC64NVME, SHA1, SHA256; any
+     * payload mode, so an unsigned or anonymous chunked upload is checked too).
      */
     byte[] verifiedBody(S3Auth auth, byte[] received, String contentEncoding) {
+        return verifiedPayload(auth, received, contentEncoding).payload();
+    }
+
+    /** The verified object bytes plus the {@code aws-chunked} trailers (empty when unframed). */
+    record VerifiedPayload(byte[] payload, Map<String, String> trailers) {
+    }
+
+    /** {@link #verifiedBody}, also returning the already-verified trailers. */
+    VerifiedPayload verifiedPayload(S3Auth auth, byte[] received, String contentEncoding) {
         String mode = auth.payloadSha256Header();
         if (auth.isAnonymous() || mode == null || SigV4.UNSIGNED_PAYLOAD.equals(mode)) {
             // No payload integrity to enforce beyond what framing requires.
-            if (AwsChunked.isChunked(contentEncoding, mode)) {
-                return AwsChunked.decode(received).payload();
-            }
-            return received;
+            return AwsChunked.isChunked(contentEncoding, mode)
+                    ? unframe(AwsChunked.decode(received)) : new VerifiedPayload(received, Map.of());
         }
         switch (mode) {
             case SigV4.STREAMING_SIGNED -> {
                 AwsChunked.Decoded decoded = AwsChunked.decode(received);
                 verifyChunkSignatures(auth, decoded);
-                return decoded.payload();
+                return unframe(decoded);
             }
             case SigV4.STREAMING_SIGNED_TRAILER, SigV4.STREAMING_UNSIGNED_TRAILER -> {
-                AwsChunked.Decoded decoded = AwsChunked.decode(received);
-                verifyTrailerChecksum(decoded);
-                return decoded.payload();
+                return unframe(AwsChunked.decode(received));
             }
             default -> {
-                byte[] body = AwsChunked.isChunked(contentEncoding, mode)
-                        ? AwsChunked.decode(received).payload() : received;
-                String actual = SigV4.hex(SigV4.sha256(body));
+                VerifiedPayload body = AwsChunked.isChunked(contentEncoding, mode)
+                        ? unframe(AwsChunked.decode(received)) : new VerifiedPayload(received, Map.of());
+                String actual = SigV4.hex(SigV4.sha256(body.payload()));
                 if (!SigV4.signatureEquals(actual, mode.toLowerCase(Locale.ROOT))) {
                     throw new S3Exception(S3ErrorCode.X_AMZ_CONTENT_SHA256_MISMATCH,
                             "The provided 'x-amz-content-sha256' header does not match what was computed.");
@@ -327,6 +333,12 @@ final class S3Authenticator {
                 return body;
             }
         }
+    }
+
+    /** The unframed payload, after checking its recognized {@code x-amz-checksum-*} trailers. */
+    private static VerifiedPayload unframe(AwsChunked.Decoded decoded) {
+        S3Checksums.verifyTrailers(decoded.trailers(), decoded.payload());
+        return new VerifiedPayload(decoded.payload(), decoded.trailers());
     }
 
     private void verifyChunkSignatures(S3Auth auth, AwsChunked.Decoded decoded) {
@@ -345,34 +357,5 @@ final class S3Authenticator {
             }
             previous = chunk.signature();
         }
-    }
-
-    private void verifyTrailerChecksum(AwsChunked.Decoded decoded) {
-        Map<String, String> trailers = decoded.trailers();
-        String crc32 = trailers.get("x-amz-checksum-crc32");
-        if (crc32 != null) {
-            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
-            crc.update(decoded.payload());
-            if (!crc32.trim().equals(base64IntBE((int) crc.getValue()))) {
-                throw new S3Exception(S3ErrorCode.INVALID_REQUEST,
-                        "x-amz-checksum-crc32 trailer does not match the payload");
-            }
-        }
-        String crc32c = trailers.get("x-amz-checksum-crc32c");
-        if (crc32c != null) {
-            java.util.zip.CRC32C crc = new java.util.zip.CRC32C();
-            crc.update(decoded.payload());
-            if (!crc32c.trim().equals(base64IntBE((int) crc.getValue()))) {
-                throw new S3Exception(S3ErrorCode.INVALID_REQUEST,
-                        "x-amz-checksum-crc32c trailer does not match the payload");
-            }
-        }
-        // Other checksum algorithms (sha1/sha256) are accepted without verification in v1.
-    }
-
-    private static String base64IntBE(int value) {
-        byte[] bytes = {(byte) (value >>> 24), (byte) (value >>> 16), (byte) (value >>> 8),
-                (byte) value};
-        return java.util.Base64.getEncoder().encodeToString(bytes);
     }
 }

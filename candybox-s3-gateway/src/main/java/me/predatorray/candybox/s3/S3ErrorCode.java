@@ -42,6 +42,8 @@ enum S3ErrorCode {
     INVALID_PART(400, "InvalidPart",
             "One or more of the specified parts could not be found or the ETag did not match."),
     INVALID_REQUEST(400, "InvalidRequest", "Invalid Request."),
+    BAD_DIGEST(400, "BadDigest", "The Content-MD5 or checksum value you specified did not match what we received."),
+    INVALID_DIGEST(400, "InvalidDigest", "The Content-MD5 you specified was invalid."),
     KEY_TOO_LONG(400, "KeyTooLongError", "Your key is too long."),
     ENTITY_TOO_LARGE(400, "EntityTooLarge", "Your proposed upload exceeds the maximum allowed object size."),
     INVALID_RANGE(416, "InvalidRange", "The requested range is not satisfiable."),

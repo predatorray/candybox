@@ -37,8 +37,11 @@ final class S3RequestXml {
     record DeleteRequest(List<String> keys, boolean quiet) {
     }
 
-    /** One {@code <Part>} element of a {@code CompleteMultipartUpload} body. */
-    record CompletePart(int partNumber, String etag) {
+    /**
+     * One {@code <Part>} element of a {@code CompleteMultipartUpload} body; {@code checksumCrc32c}
+     * is its optional base64 {@code <ChecksumCRC32C>}.
+     */
+    record CompletePart(int partNumber, String etag, String checksumCrc32c) {
     }
 
     /** A parsed {@code CompleteMultipartUpload} body: ordered list of {@code (partNumber, etag)}. */
@@ -97,6 +100,7 @@ final class S3RequestXml {
             reader = INPUT_FACTORY.createXMLStreamReader(new ByteArrayInputStream(body));
             int currentPartNumber = -1;
             String currentEtag = null;
+            String currentCrc32c = null;
             while (reader.hasNext()) {
                 int event = reader.next();
                 if (event == XMLStreamConstants.START_ELEMENT) {
@@ -104,6 +108,7 @@ final class S3RequestXml {
                         case "PartNumber" -> currentPartNumber =
                                 Integer.parseInt(reader.getElementText().trim());
                         case "ETag" -> currentEtag = reader.getElementText().trim();
+                        case "ChecksumCRC32C" -> currentCrc32c = reader.getElementText().trim();
                         default -> { /* descend; <Part>/<CompleteMultipartUpload> are containers. */ }
                     }
                 } else if (event == XMLStreamConstants.END_ELEMENT
@@ -112,9 +117,10 @@ final class S3RequestXml {
                         throw new S3Exception(S3ErrorCode.MALFORMED_XML,
                                 "<Part> missing PartNumber");
                     }
-                    parts.add(new CompletePart(currentPartNumber, currentEtag));
+                    parts.add(new CompletePart(currentPartNumber, currentEtag, currentCrc32c));
                     currentPartNumber = -1;
                     currentEtag = null;
+                    currentCrc32c = null;
                 }
             }
             if (parts.isEmpty()) {
