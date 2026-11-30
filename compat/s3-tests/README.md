@@ -46,8 +46,8 @@ wire forms; the gateway unit tests do.
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
-stored key; a source `?versionId=` returns `501 NotImplemented` because objects
-are not versioned. ETags are CRC32C-based: an object stored as N > 1 parts
+stored key. Objects are not versioned, so a source `?versionId=null` names the
+live object and any other source `?versionId=` returns `501 NotImplemented`. ETags are CRC32C-based: an object stored as N > 1 parts
 reports the same `"<crc>-N"` ETag from CompleteMultipartUpload, HEAD, GET,
 ListObjects and CopyObject; a one-part multipart upload has a plain ETag (no
 `-1`), and a CopyObject of a multipart source keeps the source's `-N` ETag
@@ -65,10 +65,11 @@ are explicit GET routes: `?location` returns the configured region,
 lists the live objects with `VersionId` `null`. Because objects are unversioned,
 `versionId=null` on an object GET, HEAD or DELETE, or in `x-amz-copy-source`,
 addresses the live object.
-Objects do not retain their multipart part layout, so GET/HEAD `?partNumber=1`
-(without `uploadId`) returns the whole object without `x-amz-mp-parts-count`. Multipart downloaders
-that start with part 1, such as the AWS SDK for Java v2 multipart client, treat it
-as a one-part object.
+The gateway does not serve individual parts, so GET/HEAD `?partNumber=1`
+(without `uploadId`) returns the whole object without `x-amz-mp-parts-count`.
+Multipart downloaders that start with part 1, such as the AWS SDK for Java v2
+multipart client, treat it as a one-part object. For an object stored as N > 1
+parts, that response still carries the object's `"<crc>-N"` ETag.
 Stubs are not feature support: an isolated passing test does not establish it.
 
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
