@@ -201,7 +201,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             S3Encryption.rejectUnsupported(action, request.headers());
             dispatch(ctx, request, action, parts, decoder, requestId, auth);
         } catch (S3Exception e) {
-            sendError(ctx, request, e.error(), e.getMessage(), resource, requestId);
+            sendError(ctx, request, e.error(), e.getMessage(), resource, requestId, e.condition());
         } catch (RuntimeException e) {
             S3Exception mapped = ErrorMapper.toS3(e);
             if (mapped.error() == S3ErrorCode.INTERNAL_ERROR) {
@@ -608,15 +608,19 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
      * and length. A window that needs several slices is streamed; if the content changes mid-stream
      * the connection is closed rather than return mixed bytes. The check is content-based: an
      * overwrite with identical bytes but new metadata is served with the HEAD's (older) headers.
+     *
+     * <p>The {@code If-*} preconditions ({@link S3Preconditions}) are evaluated against that same
+     * HEAD, before the {@code Range} header is parsed or applied (RFC 9110 §13.2.2), so a 412/304
+     * wins over a 416. Because every slice is checked against the HEAD the preconditions passed on,
+     * a satisfied {@code If-Match} pins the whole (ranged) body to that content; a change before the
+     * first byte is sent re-evaluates the preconditions on the retry.
      */
     private void getObject(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
                            String requestId) {
         requireKey(parts);
-        String rangeHeader = request.headers().get(HttpHeaderNames.RANGE);
-        ParsedRange range = rangeHeader == null || rangeHeader.isBlank() ? null : parseRange(rangeHeader);
         for (int attempt = 1; ; attempt++) {
             try {
-                getObjectOnce(ctx, request, parts, range, requestId);
+                getObjectOnce(ctx, request, parts, requestId);
                 return;
             } catch (ObjectChangedException e) {
                 if (attempt == MAX_GET_ATTEMPTS) {
@@ -628,8 +632,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     }
 
     private void getObjectOnce(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
-                               ParsedRange range, String requestId) {
+                               String requestId) {
         CandyInfo info = store.headCandy(parts.bucket(), parts.key());
+        if (notModified(ctx, request, info, requestId)) {
+            return;
+        }
+        String rangeHeader = request.headers().get(HttpHeaderNames.RANGE);
+        ParsedRange range = rangeHeader == null || rangeHeader.isBlank() ? null : parseRange(rangeHeader);
         long total = info.contentLength();
         long first;
         long last;
@@ -833,11 +842,33 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                             String requestId) {
         requireKey(parts);
         CandyInfo info = store.headCandy(parts.bucket(), parts.key());
+        if (notModified(ctx, request, info, requestId)) {
+            return;
+        }
         FullHttpResponse r = empty(HttpResponseStatus.OK);
         applyObjectHeaders(r, info);
         // HEAD carries the headers (incl. Content-Length) but no body.
         r.headers().set(HttpHeaderNames.CONTENT_LENGTH, Long.toString(info.contentLength()));
         send(ctx, request, r, requestId, true);
+    }
+
+    /**
+     * Evaluates the GET/HEAD preconditions against {@code info}: throws the 412 when one fails, and
+     * answers 304 Not Modified (the ETag and Last-Modified validators, no body) and returns true when
+     * the client's copy is current. Returns false when the object should be served.
+     */
+    private boolean notModified(ChannelHandlerContext ctx, FullHttpRequest request, CandyInfo info,
+                                String requestId) {
+        String etag = Etag.of(info);
+        if (S3Preconditions.evaluateRead(request.headers(), etag, info.createdAtMillis())
+                == S3Preconditions.Outcome.PROCEED) {
+            return false;
+        }
+        FullHttpResponse r = empty(HttpResponseStatus.NOT_MODIFIED);
+        r.headers().set(HttpHeaderNames.ETAG, etag);
+        r.headers().set(HttpHeaderNames.LAST_MODIFIED, httpDate(info.createdAtMillis()));
+        send(ctx, request, r, requestId);
+        return true;
     }
 
     private void applyObjectHeaders(HttpResponse r, CandyInfo info, ParsedRange range, long first,
@@ -1338,10 +1369,16 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     private void sendError(ChannelHandlerContext ctx, FullHttpRequest request, S3ErrorCode error,
                            String message, String resource, String requestId) {
+        sendError(ctx, request, error, message, resource, requestId, null);
+    }
+
+    private void sendError(ChannelHandlerContext ctx, FullHttpRequest request, S3ErrorCode error,
+                           String message, String resource, String requestId, String condition) {
         String msg = message == null ? error.defaultMessage() : message;
         FullHttpResponse r = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
                 HttpResponseStatus.valueOf(error.httpStatus()),
-                Unpooled.copiedBuffer(S3Xml.error(error, msg, resource, requestId), StandardCharsets.UTF_8));
+                Unpooled.copiedBuffer(S3Xml.error(error, msg, resource, requestId, condition),
+                        StandardCharsets.UTF_8));
         r.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/xml");
         if (error.retryable()) {
             r.headers().set(HttpHeaderNames.RETRY_AFTER, "1");
@@ -1367,7 +1404,11 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         response.headers().set("x-amz-request-id", requestId);
         response.headers().set(HttpHeaderNames.SERVER, "Candybox");
         boolean keepAlive = HttpUtil.isKeepAlive(request);
-        if (headOnly) {
+        if (response.status().equals(HttpResponseStatus.NOT_MODIFIED)) {
+            // A 304 has no body and must not declare a length other than the 200's (RFC 9110 §8.6).
+            response.content().clear();
+            response.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
+        } else if (headOnly) {
             String declared = response.headers().get(HttpHeaderNames.CONTENT_LENGTH, "0");
             response.content().clear();
             response.headers().set(HttpHeaderNames.CONTENT_LENGTH, declared);

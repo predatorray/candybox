@@ -22,6 +22,7 @@ package me.predatorray.candybox.s3;
 final class S3Exception extends RuntimeException {
 
     private final S3ErrorCode error;
+    private final String condition;
 
     S3Exception(S3ErrorCode error) {
         this(error, error.defaultMessage(), null);
@@ -32,11 +33,22 @@ final class S3Exception extends RuntimeException {
     }
 
     S3Exception(S3ErrorCode error, String message, Throwable cause) {
+        this(error, message, cause, null);
+    }
+
+    /** With the {@code <Condition>} an S3 {@code PreconditionFailed} error names, e.g. If-Match. */
+    S3Exception(S3ErrorCode error, String message, Throwable cause, String condition) {
         super(message, cause);
         this.error = error;
+        this.condition = condition;
     }
 
     S3ErrorCode error() {
         return error;
+    }
+
+    /** The failed precondition header for {@code <Condition>}, or null. */
+    String condition() {
+        return condition;
     }
 }
