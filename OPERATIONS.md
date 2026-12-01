@@ -425,6 +425,18 @@ authentication.
   frame a part may be at most 16 MiB: minio-go / `mc` defaults fit, but clients with larger parts
   must lower them (e.g. Hadoop S3A `fs.s3a.multipart.size=16M`) or raise `max.frame.size.bytes`
   on nodes and gateway alike.
+- **No server-side encryption (S3 gateway):** data is stored unencrypted, and the gateway rejects
+  SSE requests instead of ignoring them. SSE-S3 / SSE-KMS headers on PutObject, CopyObject and
+  CreateMultipartUpload return `501 NotImplemented`. SSE-C headers, an unknown algorithm, or KMS
+  parameters without `x-amz-server-side-encryption: aws:kms` return `400 InvalidArgument`.
+  **Upgrade note:** earlier gateways accepted these headers with 200 and stored plaintext. Most
+  clients send no SSE headers by default. Clients that are configured to send them fail every
+  write after the upgrade. Examples are Hadoop S3A `fs.s3a.encryption.algorithm`, Iceberg
+  `s3.sse.type`, object_store `AWS_SERVER_SIDE_ENCRYPTION`, rclone `server_side_encryption`, and
+  the Terraform S3 backend `encrypt = true`. Remove the SSE setting from those clients, and use
+  disk- or volume-level encryption on the bookies if you need data encrypted at rest. Rolling the
+  gateway back restores the old behaviour: the request is accepted and the data is stored
+  unencrypted.
 - **Automatic failover needs the balancer:** with `balancerIntervalMillis = 0`, a crashed owner's
   partitions are served again only when some node calls `openPartition`/`openBox`.
 - **Fixed partition count per Box:** set at creation, no re-partitioning; ordered listings

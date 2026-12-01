@@ -95,6 +95,20 @@ Arrow object_store `signed_url_with_signed_checksum_header_is_enforced` and the
 OpenDAL checksum tests, including the multipart ones) have not been run against
 the gateway.
 
+**Server-side encryption requests are rejected, not ignored.** The gateway does not
+encrypt data at rest, so it stores nothing for a request that asks for SSE: an
+`x-amz-server-side-encryption` (`AES256`, `aws:kms`, `aws:kms:dsse`) or
+`x-amz-server-side-encryption-aws-kms-key-id` / `-context` / `-bucket-key-enabled`
+header on PutObject, CopyObject or CreateMultipartUpload returns `501 NotImplemented`.
+An unknown algorithm, or KMS parameters without `x-amz-server-side-encryption: aws:kms`,
+returns `400 InvalidArgument`, and `-bucket-key-enabled: false` on its own is ignored. SSE-C headers
+(`x-amz-server-side-encryption-customer-*`, and `x-amz-copy-source-server-side-encryption-customer-*`
+on copies) return `400 InvalidArgument` on PUT, GET, HEAD, CopyObject and the
+multipart write operations. Responses never carry `x-amz-server-side-encryption`.
+This is rejection only. SSE-S3, SSE-KMS and SSE-C remain unimplemented, and bucket
+default encryption (`?encryption`) is not supported. Clients configured to send SSE
+headers now fail on writes. See the upgrade note in [OPERATIONS.md](../../OPERATIONS.md).
+
 **ListBuckets is ownership-scoped when ACL enforcement is enabled:** it returns
 only buckets the caller owns, not buckets merely granted READ.
 
@@ -204,28 +218,46 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-11-30T06:00:45Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:9711` (the CI Compose stack with
-SigV4 and ACLs enabled). That full run collected 838 tests: 192 passed, 552
-failed, 94 skipped, with no collection or fixture errors. There are **192**
-test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+The checked-in header records **2026-11-30T20:07:58Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19711` (the CI Compose stack with
+SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
+192 passed, 552 failed, 94 skipped, with no collection or fixture errors. There
+are **192** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
 **22% (192/838)** (integer percentage rounded down).
 
-Compared with the previous calibration (2026-06-17, same suite revision), seven
-tagging and Object Lock tests (`test_get_obj_tagging`, `test_put_max_tags`,
-`test_put_max_kvsize_tags`, `test_put_modify_tags`,
-`test_object_lock_get_legal_hold`, `test_object_lock_put_legal_hold`,
-`test_object_lock_changing_mode_from_governance_with_bypass`) were removed. They
-had passed only because the unimplemented `?tagging`, `?retention` and
-`?legal-hold` PUTs fell through to PutObject and overwrote the object with the
-request XML; they now get `501 NotImplemented`. Seven tests that use only
-supported APIs (listing, multipart, copy, and ignored SSE request headers) were
-added: `test_bucket_list_delimiter_not_skip_special`,
-`test_multipart_upload_contents`, `test_multipart_upload_resend_part`,
-`test_object_copy_16m`, `test_encryption_sse_c_multipart_upload`,
-`test_encryption_sse_c_unaligned_multipart_upload` and
-`test_sse_kms_multipart_upload`. The SSE tests pass without server-side
-encryption being implemented, so they are not evidence of SSE support.
+**Changes from the 2026-11-30T06:00:45Z calibration (same suite revision).**
+
+Removed: 14 SSE tests that passed only because the gateway ignored SSE request
+headers and stored plaintext. They now get `501 NotImplemented` (SSE-S3 / SSE-KMS)
+or `400 InvalidArgument` (SSE-C):
+- `test_encrypted_transfer_{1b,1kb,13b,1MB}`
+- `test_encryption_sse_c_multipart_upload`
+- `test_encryption_sse_c_unaligned_multipart_upload`
+- `test_sse_kms_present`
+- `test_sse_kms_transfer_{1b,1kb,13b,1MB}`
+- `test_sse_kms_multipart_upload`
+- `test_sse_kms_multipart_invalid_chunks_{1,2}`
+
+Added: 12 tests that expect an SSE request to be rejected. They are not evidence
+of SSE support:
+- `test_encryption_key_no_sse_c`
+- `test_encryption_sse_c_invalid_md5`
+- `test_encryption_sse_c_no_key`
+- `test_encryption_sse_c_no_md5`
+- `test_encryption_sse_c_multipart_invalid_chunks_{1,2}`
+- `test_put_obj_enc_conflict_bad_enc_kms`
+- `test_put_obj_enc_conflict_c_kms`
+- `test_put_obj_enc_conflict_c_s3`
+- `test_put_obj_enc_conflict_s3_kms`
+- `test_sse_kms_no_key`
+- `test_sse_kms_not_declared`
+
+Also added: `test_bucket_create_delete` and `test_object_delete_key_bucket_gone`.
+Both use only supported bucket and object operations.
+
+That calibration had removed seven tagging and Object Lock tests. They passed only
+because unimplemented `?tagging`, `?retention` and `?legal-hold` PUTs overwrote the
+object, and they now get `501 NotImplemented`. They are still excluded.
 
 These are recorded artifacts, not a live measurement of later gateway revisions
 or upstream `master`. The allowlist does not retain failed/skipped test results,
