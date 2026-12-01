@@ -23,6 +23,7 @@ The gateway supports path-style addressing only.
 | Bucket create / head / delete, ownership-scoped ListBuckets | Object versioning |
 | ListObjects v1/v2 with prefix, delimiter, pagination and start-after (v2) | Bucket policy / public-access block |
 | Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional GET (`If-Match`, `If-None-Match`, `If-*-Since`) |
+| Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
@@ -53,6 +54,22 @@ reports the same `"<crc>-N"` ETag from CompleteMultipartUpload, HEAD, GET,
 ListObjects and CopyObject; a one-part multipart upload has a plain ETag (no
 `-1`), and a CopyObject of a multipart source keeps the source's `-N` ETag
 because the copy shares its parts.
+
+Conditional writes are evaluated by the key's partition owner against the live
+object, atomically with the write, so concurrent writers through different
+gateways cannot both pass a check. A failed check returns `412 PreconditionFailed`
+("At least one of the pre-conditions you specified did not hold") and writes
+nothing; a failed CompleteMultipartUpload leaves the upload open. As on AWS,
+`If-Match` (including `*`) against a missing key returns `404 NoSuchKey` on
+PutObject and CompleteMultipartUpload, `412` on CopyObject, and `204` on
+DeleteObject (and a `Deleted` entry in DeleteObjects). ETags compare in the
+CRC32C form described above; an entity tag the gateway could not have produced,
+including a weak `W/` tag, never matches. `x-amz-copy-source-if-modified-since`
+and `-if-unmodified-since` compare at whole seconds, and an unparseable date is
+ignored. Because the check and commit share the owner's write lock, the gateway
+never returns `409 ConditionalRequestConflict`. These claims rest on gateway, node
+and integration tests; the recorded calibration below predates them, so the
+allowlist does not yet include the suite's conditional-write tests.
 
 A request carrying an S3 subresource query parameter that the gateway does not
 implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
