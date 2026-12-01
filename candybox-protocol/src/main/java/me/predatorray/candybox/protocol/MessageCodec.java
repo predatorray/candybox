@@ -21,6 +21,7 @@ import me.predatorray.candybox.common.namespace.NamespaceOperation;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import me.predatorray.candybox.common.CandyPrecondition;
 import java.util.Map;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.serial.BinaryReader;
@@ -33,6 +34,20 @@ import me.predatorray.candybox.common.serial.BinaryWriter;
 public final class MessageCodec {
 
     private static final byte BODY_VERSION = 1;
+    /** Body version of a range read / part copy carrying a minimum-source-size predicate. */
+    private static final byte CONSTRAINED_SOURCE_VERSION = 2;
+    /**
+     * Body version of a request carrying a {@link CandyPrecondition} (conditional writes, #242):
+     * the v1 fields, then (range read / part copy only) the minimum source size, then the
+     * precondition(s). Only conditional requests use it, so a node that predates conditions
+     * rejects them as an unsupported version instead of silently ignoring the condition.
+     */
+    private static final byte CONDITIONAL_VERSION = 3;
+    /** Opcodes that accept a {@link #CONDITIONAL_VERSION} body. */
+    private static final java.util.Set<Opcode> CONDITIONAL_OPCODES = java.util.EnumSet.of(
+            Opcode.PUT_CANDY, Opcode.DELETE_CANDY, Opcode.COPY_CANDY,
+            Opcode.COMPLETE_MULTIPART_UPLOAD, Opcode.ZERO_COPY_PUT, Opcode.GET_CANDY_LOCATOR,
+            Opcode.UPLOAD_PART_COPY, Opcode.RANGE_GET_CANDY);
 
     private static NamespaceOperation namespaceOperation(int code) {
         var values = NamespaceOperation.values();
@@ -54,7 +69,9 @@ public final class MessageCodec {
                 && range.minSourceBytesExclusive() != 0
                 || message instanceof Message.UploadPartCopyRequest copy
                 && copy.minSourceBytesExclusive() != 0;
-        w.writeByte(constrainedSource ? 2 : BODY_VERSION);
+        boolean conditional = isConditional(message);
+        w.writeByte(conditional ? CONDITIONAL_VERSION
+                : constrainedSource ? CONSTRAINED_SOURCE_VERSION : BODY_VERSION);
         if (message instanceof Message.CreateNamespaceBoxRequest m) {
             w.writeString(m.box()).writeVarInt(m.partitionCount());
         } else if (message instanceof Message.NamespaceRequest m) {
@@ -98,17 +115,20 @@ public final class MessageCodec {
             w.writeBytes(m.data() == null ? new byte[0] : m.data());
             writeNullable(w, m.owner());
             writeStrings(w, m.grants());
+            if (conditional) { writePrecondition(w, m.precondition()); }
         } else if (message instanceof Message.GetCandyRequest m) {
             writeBoxKey(w, m.box(), m.key());
         } else if (message instanceof Message.RangeGetCandyRequest m) {
             writeBoxKey(w, m.box(), m.key());
             w.writeLong(m.firstByte());
             w.writeLong(m.lastByte());
-            if (constrainedSource) { w.writeLong(m.minSourceBytesExclusive()); }
+            if (constrainedSource || conditional) { w.writeLong(m.minSourceBytesExclusive()); }
+            if (conditional) { writePrecondition(w, m.sourcePrecondition()); }
         } else if (message instanceof Message.HeadCandyRequest m) {
             writeBoxKey(w, m.box(), m.key());
         } else if (message instanceof Message.DeleteCandyRequest m) {
             writeBoxKey(w, m.box(), m.key());
+            if (conditional) { writePrecondition(w, m.precondition()); }
         } else if (message instanceof Message.CopyCandyRequest m) {
             w.writeString(m.box());
             w.writeString(m.srcKey());
@@ -116,6 +136,10 @@ public final class MessageCodec {
             writeNullable(w, m.idempotencyToken());
             writeNullable(w, m.owner());
             writeStrings(w, m.grants());
+            if (conditional) {
+                writePrecondition(w, m.precondition());
+                writePrecondition(w, m.sourcePrecondition());
+            }
         } else if (message instanceof Message.RenameCandyRequest m) {
             w.writeString(m.box());
             w.writeString(m.srcKey());
@@ -123,6 +147,7 @@ public final class MessageCodec {
             writeNullable(w, m.idempotencyToken());
         } else if (message instanceof Message.GetCandyLocatorRequest m) {
             writeBoxKey(w, m.box(), m.key());
+            if (conditional) { writePrecondition(w, m.sourcePrecondition()); }
         } else if (message instanceof Message.PrepareRenameRequest m) {
             w.writeString(m.box());
             w.writeString(m.srcKey());
@@ -140,6 +165,7 @@ public final class MessageCodec {
             writeNullable(w, m.owner());
             writeStrings(w, m.grants());
             writeNullable(w, m.idempotencyToken());
+            if (conditional) { writePrecondition(w, m.precondition()); }
         } else if (message instanceof Message.CompleteRenameRequest m) {
             w.writeString(m.box());
             w.writeString(m.srcKey());
@@ -175,6 +201,7 @@ public final class MessageCodec {
             writeNullable(w, m.idempotencyToken());
             writeNullable(w, m.owner());
             writeStrings(w, m.grants());
+            if (conditional) { writePrecondition(w, m.precondition()); }
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
             w.writeString(m.box());
             w.writeString(m.key());
@@ -200,7 +227,8 @@ public final class MessageCodec {
             w.writeString(m.srcKey());
             w.writeLong(m.firstByte());
             w.writeLong(m.lastByte());
-            if (constrainedSource) { w.writeLong(m.minSourceBytesExclusive()); }
+            if (constrainedSource || conditional) { w.writeLong(m.minSourceBytesExclusive()); }
+            if (conditional) { writePrecondition(w, m.sourcePrecondition()); }
         } else if (message instanceof Message.CreateMultipartUploadResponse m) {
             w.writeString(m.uploadId());
         } else if (message instanceof Message.UploadPartResponse m) {
@@ -335,10 +363,15 @@ public final class MessageCodec {
     public Message decode(Frame frame) {
         BinaryReader r = new BinaryReader(frame.payload());
         int version = r.readByte();
-        if (version != BODY_VERSION && !(version == 2
-                && (frame.opcode() == Opcode.RANGE_GET_CANDY || frame.opcode() == Opcode.UPLOAD_PART_COPY))) {
+        boolean accepted = version == BODY_VERSION
+                || version == CONSTRAINED_SOURCE_VERSION && (frame.opcode() == Opcode.RANGE_GET_CANDY
+                        || frame.opcode() == Opcode.UPLOAD_PART_COPY)
+                || version == CONDITIONAL_VERSION && CONDITIONAL_OPCODES.contains(frame.opcode());
+        if (!accepted) {
             throw new ProtocolException("Unsupported message body version: " + version);
         }
+        boolean conditional = version == CONDITIONAL_VERSION;
+        boolean sized = version == CONSTRAINED_SOURCE_VERSION || conditional;
         return switch (frame.opcode()) {
             case CREATE_NAMESPACE_BOX -> new Message.CreateNamespaceBoxRequest(r.readString(), r.readVarInt());
             case NAMESPACE -> new Message.NamespaceRequest(r.readString(), readNullable(r),
@@ -352,25 +385,28 @@ public final class MessageCodec {
             case HEAD_BOX -> new Message.HeadBoxRequest(r.readString());
             case PUT_CANDY -> new Message.PutCandyRequest(r.readString(), r.readString(),
                     readNullable(r), readMetadata(r), readNullable(r), r.readBytes(),
-                    readNullable(r), readStrings(r));
+                    readNullable(r), readStrings(r), readPrecondition(r, conditional));
             case GET_CANDY -> new Message.GetCandyRequest(r.readString(), r.readString());
             case RANGE_GET_CANDY -> new Message.RangeGetCandyRequest(r.readString(), r.readString(),
-                    r.readLong(), r.readLong(), version == 2 ? r.readLong() : 0);
+                    r.readLong(), r.readLong(), sized ? r.readLong() : 0,
+                    readPrecondition(r, conditional));
             case HEAD_CANDY -> new Message.HeadCandyRequest(r.readString(), r.readString());
-            case DELETE_CANDY -> new Message.DeleteCandyRequest(r.readString(), r.readString());
+            case DELETE_CANDY -> new Message.DeleteCandyRequest(r.readString(), r.readString(),
+                    readPrecondition(r, conditional));
             case COPY_CANDY -> new Message.CopyCandyRequest(r.readString(), r.readString(),
-                    r.readString(), readNullable(r), readNullable(r), readStrings(r));
+                    r.readString(), readNullable(r), readNullable(r), readStrings(r),
+                    readPrecondition(r, conditional), readPrecondition(r, conditional));
             case RENAME_CANDY -> new Message.RenameCandyRequest(r.readString(), r.readString(),
                     r.readString(), readNullable(r));
             case GET_CANDY_LOCATOR -> new Message.GetCandyLocatorRequest(r.readString(),
-                    r.readString());
+                    r.readString(), readPrecondition(r, conditional));
             case PREPARE_RENAME -> new Message.PrepareRenameRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarInt(), r.readString());
             case RESPONSE_CANDY_LOCATOR -> new Message.CandyLocatorResponse(r.readString(),
                     readHlc(r));
             case ZERO_COPY_PUT -> new Message.ZeroCopyPutRequest(r.readString(), r.readString(),
                     r.readVarInt(), r.readString(), readNullable(r), readStrings(r),
-                    readNullable(r));
+                    readNullable(r), readPrecondition(r, conditional));
             case COMPLETE_RENAME -> new Message.CompleteRenameRequest(r.readString(), r.readString(),
                     r.readVarInt(), r.readString(), readNullableHlc(r));
             case DELETE_RANGE -> new Message.DeleteRangeRequest(r.readString(), r.readVarInt(),
@@ -382,7 +418,7 @@ public final class MessageCodec {
                     r.readString(), readNullable(r), readMetadata(r));
             case UPLOAD_PART -> new Message.UploadPartRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarInt(), r.readBytes());
-            case COMPLETE_MULTIPART_UPLOAD -> decodeCompleteMultipart(r);
+            case COMPLETE_MULTIPART_UPLOAD -> decodeCompleteMultipart(r, conditional);
             case ABORT_MULTIPART_UPLOAD -> new Message.AbortMultipartUploadRequest(r.readString(),
                     r.readString(), r.readString());
             case LIST_MULTIPART_UPLOADS -> new Message.ListMultipartUploadsRequest(r.readString(),
@@ -391,7 +427,7 @@ public final class MessageCodec {
                     r.readString(), r.readVarInt(), r.readVarInt());
             case UPLOAD_PART_COPY -> new Message.UploadPartCopyRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarInt(), r.readString(), r.readLong(), r.readLong(),
-                    version == 2 ? r.readLong() : 0);
+                    sized ? r.readLong() : 0, readPrecondition(r, conditional));
             case RESPONSE_CREATE_MULTIPART -> new Message.CreateMultipartUploadResponse(r.readString());
             case RESPONSE_UPLOAD_PART -> new Message.UploadPartResponse(r.readInt(), r.readVarLong());
             case RESPONSE_LIST_MULTIPART_UPLOADS -> decodeListMultipart(r);
@@ -461,7 +497,7 @@ public final class MessageCodec {
         return new Message.ListBoxesResponse(boxes);
     }
 
-    private static Message decodeCompleteMultipart(BinaryReader r) {
+    private static Message decodeCompleteMultipart(BinaryReader r, boolean conditional) {
         String box = r.readString();
         String key = r.readString();
         String uploadId = r.readString();
@@ -471,8 +507,95 @@ public final class MessageCodec {
             parts.add(new Message.CompletedPart(r.readVarInt(), r.readInt()));
         }
         String idempotency = readNullable(r);
+        String owner = readNullable(r);
+        List<String> grants = readStrings(r);
         return new Message.CompleteMultipartUploadRequest(box, key, uploadId, parts, idempotency,
-                readNullable(r), readStrings(r));
+                owner, grants, readPrecondition(r, conditional));
+    }
+
+    /** Whether {@code message} carries a precondition, so it must use {@link #CONDITIONAL_VERSION}. */
+    private static boolean isConditional(Message message) {
+        CandyPrecondition a = null;
+        CandyPrecondition b = null;
+        if (message instanceof Message.PutCandyRequest m) {
+            a = m.precondition();
+        } else if (message instanceof Message.DeleteCandyRequest m) {
+            a = m.precondition();
+        } else if (message instanceof Message.CopyCandyRequest m) {
+            a = m.precondition();
+            b = m.sourcePrecondition();
+        } else if (message instanceof Message.CompleteMultipartUploadRequest m) {
+            a = m.precondition();
+        } else if (message instanceof Message.ZeroCopyPutRequest m) {
+            a = m.precondition();
+        } else if (message instanceof Message.GetCandyLocatorRequest m) {
+            a = m.sourcePrecondition();
+        } else if (message instanceof Message.UploadPartCopyRequest m) {
+            a = m.sourcePrecondition();
+        } else if (message instanceof Message.RangeGetCandyRequest m) {
+            a = m.sourcePrecondition();
+        }
+        return a != null && !a.isNone() || b != null && !b.isNone();
+    }
+
+    private static final int TAGS_ABSENT = 0;
+    private static final int TAGS_ANY = 1;
+    private static final int TAGS_LIST = 2;
+
+    /**
+     * {@code ifMatch} and {@code ifNoneMatch} as entity-tag sets, then the two dates as raw longs
+     * ({@link CandyPrecondition#NO_DATE} = absent).
+     */
+    private static void writePrecondition(BinaryWriter w, CandyPrecondition p) {
+        CandyPrecondition c = CandyPrecondition.orNone(p);
+        writeTags(w, c.ifMatch());
+        writeTags(w, c.ifNoneMatch());
+        w.writeLong(c.ifModifiedSinceMillis());
+        w.writeLong(c.ifUnmodifiedSinceMillis());
+    }
+
+    private static void writeTags(BinaryWriter w, CandyPrecondition.EntityTags tags) {
+        if (tags == null) {
+            w.writeByte(TAGS_ABSENT);
+        } else if (tags.any()) {
+            w.writeByte(TAGS_ANY);
+        } else {
+            w.writeByte(TAGS_LIST);
+            w.writeVarInt(tags.tags().size());
+            for (CandyPrecondition.ContentTag t : tags.tags()) {
+                w.writeInt(t.crc32c());
+                w.writeVarInt(t.partCount());
+            }
+        }
+    }
+
+    private static CandyPrecondition readPrecondition(BinaryReader r, boolean present) {
+        if (!present) {
+            return CandyPrecondition.NONE;
+        }
+        CandyPrecondition.EntityTags ifMatch = readTags(r);
+        CandyPrecondition.EntityTags ifNoneMatch = readTags(r);
+        return new CandyPrecondition(ifMatch, ifNoneMatch, r.readLong(), r.readLong());
+    }
+
+    private static CandyPrecondition.EntityTags readTags(BinaryReader r) {
+        int kind = r.readByte();
+        return switch (kind) {
+            case TAGS_ABSENT -> null;
+            case TAGS_ANY -> CandyPrecondition.EntityTags.ANY;
+            case TAGS_LIST -> {
+                int count = r.readVarInt();
+                if (count < 1 || count > CandyPrecondition.EntityTags.MAX_TAGS) {
+                    throw new ProtocolException("Invalid entity-tag count: " + count);
+                }
+                List<CandyPrecondition.ContentTag> tags = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    tags.add(new CandyPrecondition.ContentTag(r.readInt(), r.readVarInt()));
+                }
+                yield new CandyPrecondition.EntityTags(false, tags);
+            }
+            default -> throw new ProtocolException("Unknown entity-tag kind: " + kind);
+        };
     }
 
     private static void writeStrings(BinaryWriter w, List<String> strings) {

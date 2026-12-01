@@ -54,11 +54,13 @@ import me.predatorray.candybox.client.CandyboxClient.PartUploadInfo;
 import me.predatorray.candybox.client.CandyboxClient.RangeBytes;
 import me.predatorray.candybox.client.CandyboxClient.UploadEntry;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.auth.Principal;
 import me.predatorray.candybox.common.checksum.Crc32c;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.protocol.Message;
 import me.predatorray.candybox.s3.S3Router.S3Action;
 import org.slf4j.Logger;
@@ -369,7 +371,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             case GET_OBJECT -> getObject(ctx, request, parts, requestId);
             case HEAD_OBJECT -> headObject(ctx, request, parts, requestId);
             case DELETE_OBJECT -> {
-                deleteObjectIdempotent(parts.bucket(), parts.key());
+                deleteObjectIdempotent(parts.bucket(), parts.key(),
+                        S3Preconditions.destination(request.headers()));
                 send(ctx, request, empty(HttpResponseStatus.NO_CONTENT), requestId);
             }
             case UNSUPPORTED -> sendError(ctx, request, S3ErrorCode.NOT_IMPLEMENTED, null,
@@ -496,13 +499,34 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         S3Checksums.Echo checksum = S3Checksums.verifyUploadHeaders(request.headers(), body,
                 upload.trailers());
         Map<String, String> userMeta = userMetadata(request);
-        store.putCandy(parts.bucket(), parts.key(), body, contentType, userMeta,
-                ownerOf(auth), cannedGrantTexts(request));
+        CandyPrecondition precondition = S3Preconditions.destination(request.headers());
+        String storedType = contentType;
+        putIfAbsentAware(() -> {
+            store.putCandy(parts.bucket(), parts.key(), body, storedType, userMeta,
+                    ownerOf(auth), cannedGrantTexts(request), precondition);
+            return null;
+        });
 
         FullHttpResponse r = empty(HttpResponseStatus.OK);
         r.headers().set(HttpHeaderNames.ETAG, Etag.of(Crc32c.of(body)));
         echoChecksum(r, checksum);
         send(ctx, request, r, requestId);
+    }
+
+    /**
+     * Runs a PutObject / CompleteMultipartUpload write. S3 answers {@code If-Match} against a
+     * missing key on these two APIs with 404 NoSuchKey rather than 412; every other failed
+     * precondition is 412 PreconditionFailed (see {@link ErrorMapper}).
+     */
+    private static <T> T putIfAbsentAware(java.util.function.Supplier<T> write) {
+        try {
+            return write.get();
+        } catch (PreconditionFailedException e) {
+            if (e.targetAbsent()) {
+                throw new S3Exception(S3ErrorCode.NO_SUCH_KEY, S3ErrorCode.NO_SUCH_KEY.defaultMessage(), e);
+            }
+            throw e;
+        }
     }
 
     /** The owner a write stamps: the authenticated S3 user, or null when anonymous. */
@@ -529,7 +553,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                     auth.principal());
         }
         CandyInfo info = store.copyCandy(parts.bucket(), src.key(), parts.key(), ownerOf(auth),
-                cannedGrantTexts(request));
+                cannedGrantTexts(request), S3Preconditions.destination(request.headers()),
+                S3Preconditions.copySource(request.headers()));
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.copyObjectResult(Etag.unquoted(info), info.createdAtMillis()), requestId);
     }
@@ -882,7 +907,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         try {
             info = store.uploadPartCopy(parts.bucket(), parts.key(), uploadId, partNumber,
                     src.key(), firstByte, lastByte,
-                    rangeHeader != null && !rangeHeader.isBlank() ? MIN_RANGE_COPY_SOURCE_BYTES : 0);
+                    rangeHeader != null && !rangeHeader.isBlank() ? MIN_RANGE_COPY_SOURCE_BYTES : 0,
+                    S3Preconditions.copySource(request.headers()));
         } catch (IllegalArgumentException e) {
             throw new S3Exception(S3ErrorCode.INVALID_RANGE, e.getMessage(), e);
         }
@@ -915,8 +941,9 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             verifyCompletePartCrc32c(p, crc);
             partList.add(new PartUploadInfo(p.partNumber(), crc, 0)); // length is server-known
         }
-        CandyInfo info = store.completeMultipartUpload(parts.bucket(), parts.key(), uploadId,
-                partList, ownerOf(auth), cannedGrantTexts(request));
+        CandyInfo info = putIfAbsentAware(() -> store.completeMultipartUpload(parts.bucket(),
+                parts.key(), uploadId, partList, ownerOf(auth), cannedGrantTexts(request),
+                S3Preconditions.destination(request.headers())));
         String location = "/" + parts.bucket() + "/" + parts.key();
         // The same ETag HEAD/GET/List derive from the stored locator (a 1-part upload is plain).
         String etag = Etag.unquoted(info);
@@ -1036,9 +1063,20 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
     }
 
-    private void deleteObjectIdempotent(String bucket, String key) {
+    private void deleteObjectIdempotent(String bucket, String key,
+                                        CandyPrecondition precondition) {
         try {
-            store.deleteCandy(bucket, key);
+            if (precondition.isNone()) {
+                store.deleteCandy(bucket, key);
+            } else {
+                store.deleteCandy(bucket, key, precondition);
+            }
+        } catch (PreconditionFailedException e) {
+            // As on AWS, an If-Match against a key that does not exist is still a 204: only a
+            // mismatch against a live object fails (412).
+            if (!e.targetAbsent()) {
+                throw e;
+            }
         } catch (RuntimeException e) {
             // DeleteObject is idempotent in S3: a missing key is still a success.
             S3Exception mapped = ErrorMapper.toS3(e);
@@ -1141,9 +1179,11 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         S3RequestXml.DeleteRequest req = S3RequestXml.parseDelete(bodyBytes(request, auth));
         List<String> deleted = new ArrayList<>();
         List<String[]> errors = new ArrayList<>();
-        for (String key : req.keys()) {
+        for (S3RequestXml.DeleteObject object : req.objects()) {
+            String key = object.key();
             try {
-                deleteObjectIdempotent(bucket, key);
+                // A per-object <ETag> is that object's If-Match, evaluated by its owner.
+                deleteObjectIdempotent(bucket, key, S3Preconditions.ifMatch(object.etag()));
                 deleted.add(key);
             } catch (RuntimeException e) {
                 S3Exception mapped = ErrorMapper.toS3(e);

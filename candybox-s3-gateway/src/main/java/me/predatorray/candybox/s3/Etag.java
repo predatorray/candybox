@@ -15,6 +15,8 @@
  */
 package me.predatorray.candybox.s3;
 
+import me.predatorray.candybox.common.CandyPrecondition;
+
 /**
  * Derives the S3 {@code ETag} header from the CRC32C that Candybox already stores for every object.
  *
@@ -70,6 +72,50 @@ final class Etag {
     /** {@link #unquoted(int, int)} for the metadata a node returned. */
     static String unquoted(me.predatorray.candybox.client.CandyboxClient.CandyInfo info) {
         return unquoted(info.crc32c(), info.partCount());
+    }
+
+    /**
+     * Parses one entity tag from a conditional header ({@code If-Match}, {@code If-None-Match},
+     * {@code x-amz-copy-source-if-match}, a DeleteObjects {@code <ETag>}) into the content tag the
+     * node compares. Strict, unlike {@link #parseCrc32cHex}: only the exact form {@link #of(int, int)}
+     * produces (quotes optional) parses. Anything else, including a weak {@code W/} tag, is
+     * {@link CandyPrecondition.ContentTag#UNMATCHABLE}, so it fails {@code If-Match} (412) and never
+     * satisfies {@code If-None-Match}, rather than being rejected as a malformed request.
+     */
+    static CandyPrecondition.ContentTag parseTag(String etag) {
+        if (etag == null) {
+            return CandyPrecondition.ContentTag.UNMATCHABLE;
+        }
+        String s = etag.trim();
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            s = s.substring(1, s.length() - 1);
+        }
+        int partCount = 1;
+        int dash = s.indexOf('-');
+        if (dash >= 0) {
+            String count = s.substring(dash + 1);
+            s = s.substring(0, dash);
+            if (count.isEmpty() || count.length() > 5 || !count.chars().allMatch(Etag::isDigit)) {
+                return CandyPrecondition.ContentTag.UNMATCHABLE;
+            }
+            partCount = Integer.parseInt(count);
+            if (partCount < 2) {
+                return CandyPrecondition.ContentTag.UNMATCHABLE; // "<crc>-1" is never produced
+            }
+        }
+        if (s.length() != 32 || !s.chars().allMatch(Etag::isLowerHex)
+                || !s.startsWith("000000000000000000000000")) {
+            return CandyPrecondition.ContentTag.UNMATCHABLE;
+        }
+        return new CandyPrecondition.ContentTag((int) Long.parseLong(s.substring(24), 16), partCount);
+    }
+
+    private static boolean isDigit(int c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static boolean isLowerHex(int c) {
+        return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
     /**

@@ -52,6 +52,18 @@ class S3RequestXmlTest {
     }
 
     @Test
+    void pairsEachObjectWithItsOptionalEtag() {
+        S3RequestXml.DeleteRequest r = parse("<Delete>"
+                + "<Object><Key>a</Key><ETag>\"e1\"</ETag></Object>"
+                + "<Object><Key>b</Key></Object>"
+                + "<Object><ETag>\"e3\"</ETag><Key>c</Key></Object></Delete>");
+        assertThat(r.objects()).containsExactly(
+                new S3RequestXml.DeleteObject("a", "\"e1\""),
+                new S3RequestXml.DeleteObject("b", null),
+                new S3RequestXml.DeleteObject("c", "\"e3\""));
+    }
+
+    @Test
     void malformedBodyIsRejected() {
         assertThatThrownBy(() -> parse("<Delete><Object>"))
                 .isInstanceOfSatisfying(S3Exception.class,
