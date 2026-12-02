@@ -34,6 +34,15 @@ credentials configured; use real keys if the gateway has SigV4 authentication en
 Object reads accept HTTP `Range: bytes=A-B` (also `bytes=A-` and `bytes=-N`) and return `206 Partial
 Content` with the right `Content-Range`; multi-range requests are rejected.
 
+GET and HEAD honour the conditional request headers. `If-Match` (a list of ETags or `*`) and
+`If-Unmodified-Since` return `412 PreconditionFailed` when they do not hold; `If-None-Match` and
+`If-Modified-Since` return `304 Not Modified`, with the `ETag` and `Last-Modified` headers and no
+body, when the client's copy is current. They follow the RFC 9110 order: `If-Match` takes
+precedence over `If-Unmodified-Since`, `If-None-Match` over `If-Modified-Since`, and all of them are
+evaluated before `Range`. Dates compare at one-second precision, and an invalid date is ignored.
+A ranged GET with a matching `If-Match` is served from that one object version: if the object is
+overwritten while a multi-frame body streams, the connection is closed instead of mixing bytes.
+
 Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `UploadPart` /
 `CompleteMultipart` / `AbortMultipartUpload`, plus `UploadPartCopy` and `ListMultipartUploads` /
 `ListParts`. Background TTL sweeps abandon stale uploads after `multipart.upload.ttl.millis` (7 days by
@@ -60,7 +69,8 @@ that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket
 and bad-auth checks).
 
 The remaining gaps the v1 gateway does not yet implement are **versioning, SSE, POST object,
-lifecycle, bucket policy, CORS, tagging, Object Lock, and conditional GET**. Requests for these
+lifecycle, bucket policy, CORS, tagging, Object Lock, and conditional writes**
+(conditional GET and HEAD are supported). Requests for these
 unimplemented subresources (for example `?tagging` or `?policy`) return `501 NotImplemented`
 rather than falling through to the plain object or bucket operation. Requests that ask for SSE
 fail (`501 NotImplemented` for SSE-S3 / SSE-KMS, `400 InvalidArgument` for SSE-C) instead of

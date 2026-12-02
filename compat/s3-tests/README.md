@@ -22,8 +22,9 @@ The gateway supports path-style addressing only.
 |---|---|
 | Bucket create / head / delete, ownership-scoped ListBuckets | Object versioning |
 | ListObjects v1/v2 with prefix, delimiter, pagination and start-after (v2) | Bucket policy / public-access block |
-| Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional GET (`If-Match`, `If-None-Match`, `If-*-Since`) |
-| Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
+| Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
+| Conditional GET / HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) | |
+| Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | |
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
@@ -80,6 +81,22 @@ legacy ETag because it does not reread the bytes; only a new PUT (or multipart
 upload) of the object gives it an MD5 ETag. A CompleteMultipartUpload part may be
 named by its MD5 ETag or, for a part uploaded through an older gateway, by its
 CRC32C-form ETag.
+
+GetObject and HeadObject evaluate the RFC 9110 preconditions against the ETag and
+`Last-Modified` they return. `If-Match` (an ETag list or `*`, strong comparison) and
+`If-Unmodified-Since` return `412 PreconditionFailed` with a `<Condition>` element;
+`If-None-Match` (weak comparison) and `If-Modified-Since` return `304 Not Modified`
+with `ETag` and `Last-Modified` but no body. `If-Match` takes precedence over
+`If-Unmodified-Since` and `If-None-Match` over `If-Modified-Since`, so `If-Match`
+true with `If-Unmodified-Since` false is 200 and `If-None-Match` false with
+`If-Modified-Since` true is 304, as on S3. A failed `If-Match`/`If-Unmodified-Since`
+wins over a 304. Preconditions are evaluated before `Range`, so they apply to ranged
+GETs and take precedence over `416 InvalidRange`. Dates compare at one-second
+precision; an invalid or repeated date header is ignored. A missing object is still
+`404 NoSuchKey`. A ranged GET whose body spans several node frames checks every
+frame against the content the preconditions passed on, and closes the connection
+rather than mix in bytes of a concurrent overwrite. The suite revision has no
+`test_head_object_if*` tests, so HEAD is covered by the gateway unit tests only.
 
 Conditional writes are evaluated by the key's partition owner against the live
 object, atomically with the write, so concurrent writers through different
