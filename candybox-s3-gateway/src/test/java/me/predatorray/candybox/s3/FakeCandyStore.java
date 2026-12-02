@@ -15,6 +15,8 @@
  */
 package me.predatorray.candybox.s3;
 
+import me.predatorray.candybox.common.CandyPrecondition;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -98,6 +100,69 @@ final class FakeCandyStore implements CandyStore {
         objectAcls.put(box + "/" + dstKey,
                 new ObjectAcl(owner, grants.stream().map(Grant::parse).toList()));
         return info;
+    }
+
+    // ---- conditional writes: checked against the current object, like the partition owner ------
+
+    private void check(String box, String key, CandyPrecondition precondition) {
+        Obj o = box(box).get(key);
+        if (o == null) {
+            precondition.check(false, 0, 0, 0);
+        } else {
+            precondition.check(true, o.crc32c(), o.partCount(), o.created());
+        }
+    }
+
+    @Override
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, String owner, List<String> grants,
+                         CandyPrecondition precondition) {
+        check(box, key, precondition);
+        putCandy(box, key, data, contentType, userMetadata, owner, grants);
+    }
+
+    @Override
+    public void deleteCandy(String box, String key, CandyPrecondition precondition) {
+        check(box, key, precondition);
+        deleteCandy(box, key);
+    }
+
+    @Override
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String owner,
+                               List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition) {
+        Obj src = obj(box, srcKey);
+        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.created());
+        check(box, dstKey, precondition);
+        return copyCandy(box, srcKey, dstKey, owner, grants);
+    }
+
+    @Override
+    public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
+                                         String srcKey, long firstByte, long lastByte,
+                                         long minSourceBytesExclusive,
+                                         CandyPrecondition sourcePrecondition) {
+        upload(box, uploadId);
+        Obj src = obj(box, srcKey);
+        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.created());
+        return uploadPartCopy(box, key, uploadId, partNumber, srcKey, firstByte, lastByte,
+                minSourceBytesExclusive);
+    }
+
+    @Override
+    public CandyInfo completeMultipartUpload(String box, String key, String uploadId,
+                                             List<PartUploadInfo> parts, String owner,
+                                             List<String> grants, CandyPrecondition precondition) {
+        upload(box, uploadId);
+        check(box, key, precondition);
+        return completeMultipartUpload(box, key, uploadId, parts, owner, grants);
+    }
+
+    /** Sets an object's last-modified time, for date-conditional tests. */
+    void setCreated(String box, String key, long createdAtMillis) {
+        Obj o = obj(box, key);
+        box(box).put(key, new Obj(o.data(), o.contentType(), o.meta(), o.crc32c(), createdAtMillis,
+                o.partCount()));
     }
 
     /** Per-Box in-flight uploads: box → uploadId → upload. */

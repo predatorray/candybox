@@ -22,7 +22,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Partitioning;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.protocol.Message;
 import me.predatorray.candybox.protocol.MessageCodec;
 import me.predatorray.candybox.protocol.transport.LoopbackTransport;
@@ -356,6 +358,64 @@ class PartitionedRoutingClientTest {
             assertThat(ranged.partLength()).isEqualTo(4);
             assertThat(node.recorded(Message.RangeGetCandyRequest.class)).hasSize(1);
             assertThat(node.recorded(Message.UploadPartCopyRequest.class)).hasSize(1); // unchanged
+        }
+    }
+
+    @Test
+    void conditionalCopiesCarrySourceAndDestinationPreconditionsToTheRightOwner() {
+        CandyPrecondition dstCondition = CandyPrecondition.MUST_NOT_EXIST;
+        CandyPrecondition srcCondition = CandyPrecondition.ifMatch(
+                new CandyPrecondition.ContentTag(9, 1));
+        StubNode node = new StubNode();
+        try (CandyboxClient client = new CandyboxClient(new LoopbackTransport(node), "x", 0)) {
+            // Same partition: one server-side copy carries both conditions.
+            client.copyCandy("box", keyIn(0, "a"), keyIn(0, "b"), null, null, List.of(),
+                    dstCondition, srcCondition);
+            Message.CopyCandyRequest copy = node.recorded(Message.CopyCandyRequest.class).get(0);
+            assertThat(copy.precondition()).isEqualTo(dstCondition);
+            assertThat(copy.sourcePrecondition()).isEqualTo(srcCondition);
+
+            // Across partitions: the source owner checks the source, the destination owner the
+            // destination.
+            client.copyCandy("box", keyIn(0, "c"), keyIn(1, "d"), null, null, List.of(),
+                    dstCondition, srcCondition);
+            assertThat(node.recorded(Message.GetCandyLocatorRequest.class).get(0)
+                    .sourcePrecondition()).isEqualTo(srcCondition);
+            assertThat(node.recorded(Message.ZeroCopyPutRequest.class).get(0).precondition())
+                    .isEqualTo(dstCondition);
+
+            // A cross-partition part copy reads its source with the condition attached, even
+            // for a whole-object copy.
+            client.uploadPartCopy("box", keyIn(0, "t"), "u1", 1, keyIn(1, "s"), -1, -1, 0,
+                    srcCondition);
+            assertThat(node.recorded(Message.GetCandyRequest.class)).isEmpty();
+            assertThat(node.recorded(Message.RangeGetCandyRequest.class).get(0)
+                    .sourcePrecondition()).isEqualTo(srcCondition);
+        }
+    }
+
+    @Test
+    void preconditionFailuresSurfaceAsTypedExceptions() {
+        RequestHandler failing = request -> {
+            Message message = CODEC.decode(request);
+            if (message instanceof Message.BoxInfoRequest) {
+                return CODEC.encode(new Message.BoxInfoResponse(1));
+            }
+            boolean absent = message instanceof Message.DeleteCandyRequest;
+            return CODEC.encode(new Message.ErrorResponse(
+                    PreconditionFailedException.class.getSimpleName(),
+                    new PreconditionFailedException(absent, "test").getMessage()));
+        };
+        try (CandyboxClient client = new CandyboxClient(new LoopbackTransport(failing), "x", 0)) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.putCandy("box", "k",
+                    bytes("v"), null, Map.of(), null, null, List.of(),
+                    CandyPrecondition.MUST_NOT_EXIST))
+                    .isInstanceOfSatisfying(PreconditionFailedException.class,
+                            e -> assertThat(e.targetAbsent()).isFalse());
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.deleteCandy("box", "k",
+                    CandyPrecondition.ifMatch(new CandyPrecondition.ContentTag(1, 1))))
+                    .isInstanceOfSatisfying(PreconditionFailedException.class,
+                            e -> assertThat(e.targetAbsent()).isTrue());
         }
     }
 

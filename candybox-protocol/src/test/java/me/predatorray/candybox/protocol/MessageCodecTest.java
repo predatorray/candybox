@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
+import me.predatorray.candybox.common.CandyPrecondition;
 import org.junit.jupiter.api.Test;
 
 class MessageCodecTest {
@@ -43,6 +44,72 @@ class MessageCodecTest {
         assertThat(roundTrip(response)).usingRecursiveComparison().isEqualTo(response);
         assertThat(roundTrip(new Message.CreateNamespaceBoxRequest("shared", 8)))
                 .isEqualTo(new Message.CreateNamespaceBoxRequest("shared", 8));
+    }
+
+    @Test
+    void conditionalRequestsUseVersionThreeAndRoundTripTheirPreconditions() {
+        var tag = new CandyPrecondition.ContentTag(0xCAFEBABE, 3);
+        var ifMatch = CandyPrecondition.ifMatch(tag);
+        var full = new CandyPrecondition(
+                new CandyPrecondition.EntityTags(false, List.of(tag,
+                        CandyPrecondition.ContentTag.UNMATCHABLE)),
+                CandyPrecondition.EntityTags.ANY, 1_000L, CandyPrecondition.NO_DATE);
+        List<Message> conditional = List.of(
+                new Message.PutCandyRequest("box", "k", "t", Map.of("a", "b"), "tok",
+                        new byte[]{1, 2}, "alice", List.of("bob:READ"),
+                        CandyPrecondition.MUST_NOT_EXIST),
+                new Message.DeleteCandyRequest("box", "k", ifMatch),
+                new Message.CopyCandyRequest("box", "s", "d", null, null, List.of(),
+                        CandyPrecondition.NONE, full),
+                new Message.CopyCandyRequest("box", "s", "d", null, null, List.of(), ifMatch,
+                        CandyPrecondition.NONE),
+                new Message.CompleteMultipartUploadRequest("box", "k", "u",
+                        List.of(new Message.CompletedPart(1, 7)), null, null, List.of(), ifMatch),
+                new Message.ZeroCopyPutRequest("box", "d", 1, "relay", null, List.of(), null,
+                        CandyPrecondition.MUST_NOT_EXIST),
+                new Message.GetCandyLocatorRequest("box", "s", full),
+                new Message.UploadPartCopyRequest("box", "d", "u", 1, "s", 0, 9, 5, ifMatch),
+                new Message.RangeGetCandyRequest("box", "s", 0, 9, 0, full));
+        for (Message request : conditional) {
+            assertThat(codec.encode(request).payload()[0]).as(request.opcode().toString())
+                    .isEqualTo((byte) 3);
+            assertThat(roundTrip(request)).as(request.opcode().toString())
+                    .usingRecursiveComparison().isEqualTo(request);
+        }
+        // Unconditional requests keep their old body versions, so old nodes still accept them.
+        for (Message request : List.of(
+                new Message.DeleteCandyRequest("box", "k"),
+                new Message.CopyCandyRequest("box", "s", "d", null),
+                new Message.GetCandyLocatorRequest("box", "s"),
+                new Message.ZeroCopyPutRequest("box", "d", 1, "relay", null, List.of(), null))) {
+            assertThat(codec.encode(request).payload()[0]).isEqualTo((byte) 1);
+            assertThat(roundTrip(request)).isEqualTo(request);
+        }
+    }
+
+    @Test
+    void conditionalBodyVersionIsRejectedOnOtherOpcodesAndBoundsTagLists() {
+        var head = new me.predatorray.candybox.common.serial.BinaryWriter(16);
+        head.writeByte(3).writeString("box").writeString("k");
+        assertThatThrownBy(() -> codec.decode(new Frame(Opcode.HEAD_CANDY, head.toByteArray())))
+                .isInstanceOf(ProtocolException.class);
+
+        var oversized = new me.predatorray.candybox.common.serial.BinaryWriter(16);
+        oversized.writeByte(3).writeString("box").writeString("k")
+                .writeByte(2).writeVarInt(CandyPrecondition.EntityTags.MAX_TAGS + 1);
+        assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY,
+                oversized.toByteArray()))).isInstanceOf(ProtocolException.class);
+
+        // Each listed tag carries a kind byte; a kind this node does not know is rejected, so a
+        // newer ETag form can never be compared as if it were a CRC32C tag.
+        var unknownKind = new me.predatorray.candybox.common.serial.BinaryWriter(16);
+        unknownKind.writeByte(3).writeString("box").writeString("k")
+                .writeByte(2).writeVarInt(1).writeByte(1).writeInt(7).writeVarInt(1)
+                .writeByte(0).writeLong(CandyPrecondition.NO_DATE)
+                .writeLong(CandyPrecondition.NO_DATE);
+        assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY,
+                unknownKind.toByteArray()))).isInstanceOf(ProtocolException.class)
+                .hasMessageContaining("entity-tag kind");
     }
 
     @Test

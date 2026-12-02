@@ -302,6 +302,74 @@ class S3GatewayIT {
         assertThat(send("DELETE", "/trash/never-existed.txt", null).statusCode()).isEqualTo(204);
     }
 
+    @Test
+    void conditionalWritesAreAtomicOnTheOwner() throws Exception {
+        send("PUT", "/locks", null);
+        // Racing create-only writers: exactly one wins, every other one gets 412.
+        int writers = 8;
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(writers);
+        try {
+            List<java.util.concurrent.Future<Integer>> results = new java.util.ArrayList<>();
+            for (int i = 0; i < writers; i++) {
+                byte[] body = ("writer-" + i).getBytes(StandardCharsets.UTF_8);
+                results.add(pool.submit(() -> send("PUT", "/locks/lease", body,
+                        "If-None-Match", "*").statusCode()));
+            }
+            List<Integer> statuses = new java.util.ArrayList<>();
+            for (var r : results) {
+                statuses.add(r.get());
+            }
+            assertThat(statuses).containsOnly(200, 412);
+            assertThat(statuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // Compare-and-swap with If-Match; a stale tag fails with S3's message.
+        String etag = send("HEAD", "/locks/lease", null).headers().firstValue("ETag").orElseThrow();
+        HttpResponse<String> swapped = send("PUT", "/locks/lease",
+                "next".getBytes(StandardCharsets.UTF_8), "If-Match", etag);
+        assertThat(swapped.statusCode()).isEqualTo(200);
+        HttpResponse<String> stale = send("PUT", "/locks/lease",
+                "late".getBytes(StandardCharsets.UTF_8), "If-Match", etag);
+        assertThat(stale.statusCode()).isEqualTo(412);
+        assertThat(stale.body()).contains("<Code>PreconditionFailed</Code>")
+                .contains("At least one of the pre-conditions you specified did not hold");
+        assertThat(send("PUT", "/locks/absent", "x".getBytes(StandardCharsets.UTF_8),
+                "If-Match", etag).statusCode()).isEqualTo(404);
+
+        // Cross-partition copy: the destination owner checks the destination precondition.
+        String src = keyInPartition(0, "src");
+        String dst = keyInPartition(1, "dst");
+        send("PUT", "/locks/" + src, "source".getBytes(StandardCharsets.UTF_8));
+        send("PUT", "/locks/" + dst, "target".getBytes(StandardCharsets.UTF_8));
+        assertThat(send("PUT", "/locks/" + dst, null, "x-amz-copy-source", "/locks/" + src,
+                "If-None-Match", "*").statusCode()).isEqualTo(412);
+        assertThat(send("GET", "/locks/" + dst, null).body()).isEqualTo("target");
+        String dstTag = send("HEAD", "/locks/" + dst, null).headers().firstValue("ETag").orElseThrow();
+        assertThat(send("PUT", "/locks/" + dst, null, "x-amz-copy-source", "/locks/" + src,
+                "If-Match", dstTag).statusCode()).isEqualTo(200);
+        assertThat(send("GET", "/locks/" + dst, null).body()).isEqualTo("source");
+
+        // Conditional delete: a stale tag never removes the newer object.
+        assertThat(send("DELETE", "/locks/" + dst, null, "If-Match", dstTag).statusCode())
+                .isEqualTo(412);
+        assertThat(send("GET", "/locks/" + dst, null).statusCode()).isEqualTo(200);
+    }
+
+    /** A key in {@code partition} of a Box created with the default partition count. */
+    private static String keyInPartition(int partition, String tag) {
+        int partitions = CandyboxConfig.defaults().partitionsPerBoxDefault();
+        for (int i = 0; i < 10_000; i++) {
+            String candidate = tag + "-" + i;
+            if (me.predatorray.candybox.common.Partitioning.partitionOf(candidate, partitions)
+                    == partition) {
+                return candidate;
+            }
+        }
+        throw new AssertionError("no key for partition " + partition);
+    }
+
     // ---- helpers ---------------------------------------------------------------------------
 
     private HttpResponse<String> send(String method, String path, byte[] body, String... headers)

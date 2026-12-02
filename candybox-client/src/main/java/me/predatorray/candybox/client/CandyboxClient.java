@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.SystemClock;
 import me.predatorray.candybox.common.Validation;
@@ -46,6 +47,7 @@ import me.predatorray.candybox.common.exception.BusyException;
 import me.predatorray.candybox.common.exception.CandyNotFoundException;
 import me.predatorray.candybox.common.exception.CandyboxException;
 import me.predatorray.candybox.common.exception.NotOwnerException;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.exception.StorageException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.coordination.CoordinationService;
@@ -69,6 +71,10 @@ import me.predatorray.candybox.protocol.transport.Transport;
  * streaming over the wire is TODO(phase-2.5).
  */
 public final class CandyboxClient implements BoxClient, AutoCloseable {
+
+    /** The node's error type for a failed precondition (the exception's simple name). */
+    private static final String PRECONDITION_FAILED =
+            PreconditionFailedException.class.getSimpleName();
 
     private final Router router;
     private final SizeLimits limits;
@@ -270,13 +276,27 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     public void putCandy(String box, String key, byte[] data, String contentType,
                          Map<String, String> userMetadata, String idempotencyToken, String owner,
                          List<String> grants) {
+        putCandy(box, key, data, contentType, userMetadata, idempotencyToken, owner, grants,
+                CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional put: the key's owner evaluates {@code precondition} against the live version
+     * atomically with the write (S3 {@code If-None-Match: *} / {@code If-Match}).
+     *
+     * @throws PreconditionFailedException if the precondition does not hold (nothing is written)
+     */
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, String idempotencyToken, String owner,
+                         List<String> grants, CandyPrecondition precondition) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
         Validation.checkCandySize(data.length, limits);
         expectOk(callKey(box, key, new Message.PutCandyRequest(BoxName.of(box).value(),
                 candyKey.value(), contentType, userMetadata == null ? Map.of() : userMetadata,
-                idempotencyToken, data, owner, grants == null ? List.of() : grants)));
+                idempotencyToken, data, owner, grants == null ? List.of() : grants,
+                precondition)));
     }
 
     /** Streaming put (buffers the stream in memory for now — TODO(phase-2): true streaming). */
@@ -314,14 +334,15 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      * </ul>
      */
     public RangeBytes getCandyRange(String box, String key, long firstByte, long lastByte) {
-        return getCandyRange(box, key, firstByte, lastByte, 0);
+        return getCandyRange(box, key, firstByte, lastByte, 0, CandyPrecondition.NONE);
     }
 
     private RangeBytes getCandyRange(String box, String key, long firstByte, long lastByte,
-                                     long minSourceBytesExclusive) {
+                                     long minSourceBytesExclusive,
+                                     CandyPrecondition sourcePrecondition) {
         Message response = callKey(box, key, new Message.RangeGetCandyRequest(
                 BoxName.of(box).value(), CandyKey.of(key).value(), firstByte, lastByte,
-                minSourceBytesExclusive));
+                minSourceBytesExclusive, sourcePrecondition));
         if (response instanceof Message.CandyDataResponse data) {
             // For range responses, contentLength is the slice length and totalLength is the whole
             // object; the resolved start byte is implicit: totalLength - sliceLength may differ from
@@ -411,8 +432,18 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     }
 
     public void deleteCandy(String box, String key) {
-        expectOk(callKey(box, key,
-                new Message.DeleteCandyRequest(BoxName.of(box).value(), CandyKey.of(key).value())));
+        deleteCandy(box, key, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional delete (S3 {@code If-Match}), evaluated by the key's owner atomically with the
+     * tombstone.
+     *
+     * @throws PreconditionFailedException if the precondition does not hold (nothing is deleted)
+     */
+    public void deleteCandy(String box, String key, CandyPrecondition precondition) {
+        expectOk(callKey(box, key, new Message.DeleteCandyRequest(BoxName.of(box).value(),
+                CandyKey.of(key).value(), precondition)));
     }
 
     // ---- multipart upload -------------------------------------------------------------------
@@ -464,6 +495,20 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     public CandyInfo completeMultipartUpload(String box, String key, String uploadId,
                                              List<PartUploadInfo> parts, String idempotencyToken,
                                              String owner, List<String> grants) {
+        return completeMultipartUpload(box, key, uploadId, parts, idempotencyToken, owner, grants,
+                CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional completion: the target's owner evaluates {@code precondition} against the
+     * target key's live version atomically with publishing the object.
+     *
+     * @throws PreconditionFailedException if the precondition does not hold (the upload stays open)
+     */
+    public CandyInfo completeMultipartUpload(String box, String key, String uploadId,
+                                             List<PartUploadInfo> parts, String idempotencyToken,
+                                             String owner, List<String> grants,
+                                             CandyPrecondition precondition) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         List<Message.CompletedPart> wire = new ArrayList<>(parts.size());
@@ -472,7 +517,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         }
         Message response = callKey(box, key, new Message.CompleteMultipartUploadRequest(
                 BoxName.of(box).value(), candyKey.value(), uploadId, wire, idempotencyToken, owner,
-                grants == null ? List.of() : grants));
+                grants == null ? List.of() : grants, precondition));
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
                     head.crc32c(), head.createdAtMillis(), head.partCount());
@@ -506,6 +551,21 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
                                          String srcKey, long firstByte, long lastByte,
                                          long minSourceBytesExclusive) {
+        return uploadPartCopy(box, key, uploadId, partNumber, srcKey, firstByte, lastByte,
+                minSourceBytesExclusive, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Also requires {@code sourcePrecondition} (S3 {@code x-amz-copy-source-if-*}) to hold for the
+     * source version that is read, checked by the source's owner before it reads any byte.
+     *
+     * @throws PreconditionFailedException if the source precondition does not hold
+     */
+    public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
+                                         String srcKey, long firstByte, long lastByte,
+                                         long minSourceBytesExclusive,
+                                         CandyPrecondition sourcePrecondition) {
+        CandyPrecondition srcCondition = CandyPrecondition.orNone(sourcePrecondition);
         if (minSourceBytesExclusive < 0) {
             throw new ValidationException("Minimum source size must be nonnegative");
         }
@@ -513,15 +573,17 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Validation.checkCandyKey(CandyKey.of(srcKey), limits);
         int n = partitionCount(box);
         if (Partitioning.partitionOf(srcKey, n) != Partitioning.partitionOf(key, n)) {
-            byte[] bytes = (firstByte < 0 && lastByte < 0 && minSourceBytesExclusive == 0)
+            byte[] bytes = (firstByte < 0 && lastByte < 0 && minSourceBytesExclusive == 0
+                    && srcCondition.isNone())
                     ? getCandy(box, srcKey)
                     : getCandyRange(box, srcKey, firstByte < 0 && lastByte < 0 ? 0 : firstByte,
-                            lastByte, minSourceBytesExclusive).data();
+                            lastByte, minSourceBytesExclusive, srcCondition).data();
             return uploadPart(box, key, uploadId, partNumber, bytes);
         }
         Message response = callKey(box, key, new Message.UploadPartCopyRequest(
                 BoxName.of(box).value(), CandyKey.of(key).value(), uploadId, partNumber,
-                CandyKey.of(srcKey).value(), firstByte, lastByte, minSourceBytesExclusive));
+                CandyKey.of(srcKey).value(), firstByte, lastByte, minSourceBytesExclusive,
+                srcCondition));
         if (response instanceof Message.UploadPartResponse up) {
             return new PartUploadInfo(partNumber, up.crc32c(), up.partLength());
         }
@@ -590,20 +652,37 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     /** {@code copyCandy} stamping the destination's owner/grants (S3: the requester owns a copy). */
     public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
                                String owner, List<String> grants) {
+        return copyCandy(box, srcKey, dstKey, idempotencyToken, owner, grants,
+                CandyPrecondition.NONE, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional copy. {@code sourcePrecondition} (S3 {@code x-amz-copy-source-if-*}) is checked
+     * by the source's owner against the version that is copied; {@code precondition} (S3
+     * {@code If-Match} / {@code If-None-Match}) by the destination's owner against the
+     * destination's live version, atomically with the write. Across partitions, the source
+     * check happens when the source owner relays its locator and the destination check when the
+     * destination owner commits; each is atomic on its own key.
+     *
+     * @throws PreconditionFailedException if either precondition does not hold (nothing is written)
+     */
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition) {
         List<String> g = grants == null ? List.of() : grants;
         if (partitionFor(box, srcKey) == partitionFor(box, dstKey)) {
             return copyOrRename(box, srcKey, new Message.CopyCandyRequest(BoxName.of(box).value(),
                     CandyKey.of(srcKey).value(), CandyKey.of(dstKey).value(), idempotencyToken,
-                    owner, g));
+                    owner, g, precondition, sourcePrecondition));
         }
         // Cross-partition zero-copy: the source owner stashes its locator, the destination owner
         // points the new key at the same segments.
         Message.CandyLocatorResponse loc = resolveLocator(box, srcKey,
                 new Message.GetCandyLocatorRequest(BoxName.of(box).value(),
-                        CandyKey.of(srcKey).value()));
+                        CandyKey.of(srcKey).value(), sourcePrecondition));
         return zeroCopyPut(box, dstKey, new Message.ZeroCopyPutRequest(BoxName.of(box).value(),
                 CandyKey.of(dstKey).value(), partitionFor(box, srcKey), loc.relayToken(), owner, g,
-                idempotencyToken));
+                idempotencyToken, precondition));
     }
 
     /**
@@ -792,6 +871,9 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
             return new AccessDeniedException(denied.message());
         }
         if (response instanceof Message.ErrorResponse err) {
+            if (PRECONDITION_FAILED.equals(err.errorType())) {
+                return PreconditionFailedException.fromWire(err.message());
+            }
             return new CandyboxException(err.errorType() + ": " + err.message());
         }
         if (response instanceof Message.NotFoundResponse) {

@@ -41,6 +41,7 @@ import me.predatorray.candybox.bookkeeper.ReadableLedger;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyLocator;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Clock;
 import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.Hlc;
@@ -56,6 +57,7 @@ import me.predatorray.candybox.common.config.CandyboxConfig;
 import me.predatorray.candybox.common.config.LedgerRole;
 import me.predatorray.candybox.common.exception.BusyException;
 import me.predatorray.candybox.common.exception.CandyNotFoundException;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.exception.LimitExceededException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.common.exception.SourceTooSmallException;
@@ -544,7 +546,21 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata putCandy(CandyKey key, InputStream data, String contentType,
                                   Map<String, String> userMetadata, String idempotencyToken,
                                   ObjectAcl acl) {
+        return putCandy(key, data, contentType, userMetadata, idempotencyToken, acl,
+                CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional put: {@code precondition} is evaluated against {@code key}'s live version under
+     * the write lock, before any byte is written, so the check and the commit are atomic.
+     *
+     * @throws PreconditionFailedException if the precondition does not hold (nothing is written)
+     */
+    public CandyMetadata putCandy(CandyKey key, InputStream data, String contentType,
+                                  Map<String, String> userMetadata, String idempotencyToken,
+                                  ObjectAcl acl, CandyPrecondition precondition) {
         Validation.checkCandyKey(key, config.sizeLimits());
+        CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
@@ -559,6 +575,7 @@ public final class BoxEngine implements AutoCloseable {
                 return replay;
             }
             rejectIfStalled();
+            checkPreconditionLocked(key, condition);
             SyrupWriteResult written = syrupManager.writeCandy(data);
             Validation.checkCandySize(written.contentLength(), config.sizeLimits());
 
@@ -702,6 +719,16 @@ public final class BoxEngine implements AutoCloseable {
     public PartUploadResult uploadPartCopy(String uploadId, int partNumber, CandyKey src,
                                            long firstByte, long lastByte, long minSourceBytesExclusive,
                                            Consumer<ObjectAcl> authorizeSource) {
+        return uploadPartCopy(uploadId, partNumber, src, firstByte, lastByte,
+                minSourceBytesExclusive, authorizeSource, CandyPrecondition.NONE);
+    }
+
+    /** Also checks a copy-source precondition against the source version that is read. */
+    public PartUploadResult uploadPartCopy(String uploadId, int partNumber, CandyKey src,
+                                           long firstByte, long lastByte, long minSourceBytesExclusive,
+                                           Consumer<ObjectAcl> authorizeSource,
+                                           CandyPrecondition sourcePrecondition) {
+        CandyPrecondition srcCondition = CandyPrecondition.orNone(sourcePrecondition);
         checkSourceSizeConstraint(minSourceBytesExclusive);
         Validation.checkCandyKey(src, config.sizeLimits());
         if (uploadId == null || uploadId.isEmpty()) {
@@ -721,6 +748,7 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator source = resolveLiveLocked(src)
                     .orElseThrow(() -> new CandyNotFoundException(box.value(), src.value()));
             authorizeSource.accept(source.acl());
+            srcCondition.check(source);
             long total = source.contentLength();
             checkSourceSize(total, minSourceBytesExclusive);
             long resolvedFirst = firstByte < 0 ? 0 : firstByte;
@@ -772,6 +800,19 @@ public final class BoxEngine implements AutoCloseable {
     /** {@link #completeMultipartUpload(String, java.util.List, String)} stamping owner/grants. */
     public CandyMetadata completeMultipartUpload(String uploadId, java.util.List<PartCompletion> expectedParts,
                                                  String idempotencyToken, ObjectAcl acl) {
+        return completeMultipartUpload(uploadId, expectedParts, idempotencyToken, acl,
+                CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional completion: {@code precondition} is evaluated against the target key's live
+     * version under the write lock, just before the assembled object is committed. On failure
+     * nothing is written and the upload stays in progress.
+     */
+    public CandyMetadata completeMultipartUpload(String uploadId, java.util.List<PartCompletion> expectedParts,
+                                                 String idempotencyToken, ObjectAcl acl,
+                                                 CandyPrecondition precondition) {
+        CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         if (uploadId == null || uploadId.isEmpty()) {
             throw new ValidationException("uploadId is required");
         }
@@ -818,8 +859,9 @@ public final class BoxEngine implements AutoCloseable {
                 }
                 ordered.add(recorded);
             }
-            Hlc stamp = hlc.tick();
             CandyKey targetKey = CandyKey.of(upload.key());
+            checkPreconditionLocked(targetKey, condition);
+            Hlc stamp = hlc.tick();
             CandyLocator locator = new CandyLocator(stamp, LocatorType.PUT, upload.contentType(),
                     upload.userMetadata(), clock.currentTimeMillis(), ordered, acl);
             Mutation mutation = new Mutation(targetKey, locator);
@@ -922,10 +964,22 @@ public final class BoxEngine implements AutoCloseable {
 
     /** Writes a DELETE tombstone for {@code key} under a fresh HLC. */
     public void deleteCandy(CandyKey key) {
+        deleteCandy(key, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional delete: {@code precondition} is evaluated against the live version under the
+     * write lock, so a stale {@code If-Match} never removes a newer write.
+     *
+     * @throws PreconditionFailedException if the precondition does not hold (nothing is written)
+     */
+    public void deleteCandy(CandyKey key, CandyPrecondition precondition) {
         Validation.checkCandyKey(key, config.sizeLimits());
+        CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         lock.writeLock().lock();
         try {
             rejectIfStalled();
+            checkPreconditionLocked(key, condition);
             Hlc stamp = hlc.tick();
             Mutation mutation = new Mutation(key, CandyLocator.tombstone(stamp, clock.currentTimeMillis()));
             wal.append(mutation);
@@ -961,7 +1015,23 @@ public final class BoxEngine implements AutoCloseable {
     /** Checks the resolved source ACL under the write lock, before copying that version. */
     public CandyMetadata copyCandy(CandyKey src, CandyKey dst, String idempotencyToken,
                                    ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource) {
-        return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource);
+        return copyCandy(src, dst, idempotencyToken, dstAcl, authorizeSource,
+                CandyPrecondition.NONE, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional copy: {@code sourcePrecondition} is evaluated against the source version that is
+     * copied and {@code precondition} against the destination's live version, both under the
+     * write lock that commits the copy.
+     *
+     * @throws PreconditionFailedException if either precondition does not hold (nothing is written)
+     */
+    public CandyMetadata copyCandy(CandyKey src, CandyKey dst, String idempotencyToken,
+                                   ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource,
+                                   CandyPrecondition precondition,
+                                   CandyPrecondition sourcePrecondition) {
+        return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource,
+                CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition));
     }
 
     /**
@@ -980,13 +1050,16 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata renameCandy(CandyKey src, CandyKey dst, String idempotencyToken,
                                      Consumer<ObjectAcl> authorizeSource) {
         // A rename is a move: the object keeps its identity, so owner + grants travel with it.
-        return copyOrRename(src, dst, idempotencyToken, true, null, authorizeSource);
+        return copyOrRename(src, dst, idempotencyToken, true, null, authorizeSource,
+                CandyPrecondition.NONE, CandyPrecondition.NONE);
     }
 
     /** {@code dstAcl == null} ⇒ keep the source's owner/grants (rename); else stamp it (copy). */
     private CandyMetadata copyOrRename(CandyKey src, CandyKey dst, String idempotencyToken,
                                        boolean tombstoneSource, ObjectAcl dstAcl,
-                                       Consumer<ObjectAcl> authorizeSource) {
+                                       Consumer<ObjectAcl> authorizeSource,
+                                       CandyPrecondition dstCondition,
+                                       CandyPrecondition srcCondition) {
         Validation.checkCandyKey(src, config.sizeLimits());
         Validation.checkCandyKey(dst, config.sizeLimits());
         if (src.equals(dst)) {
@@ -1006,6 +1079,8 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator source = resolveLiveLocked(src)
                     .orElseThrow(() -> new CandyNotFoundException(box.value(), src.value()));
             authorizeSource.accept(source.acl());
+            srcCondition.check(source);
+            checkPreconditionLocked(dst, dstCondition);
 
             // The destination locator reuses the source's parts verbatim — zero copy of the bytes
             // *and* zero rebuild of the part list, so a multipart source becomes a multipart-shaped
@@ -1062,6 +1137,18 @@ public final class BoxEngine implements AutoCloseable {
                 .orElseThrow(() -> new CandyNotFoundException(box.value(), key.value()));
     }
 
+    /**
+     * {@link #resolveLocator(CandyKey)} that also checks a copy-source precondition against the
+     * resolved version, the one a cross-partition copy relays.
+     */
+    public CandyLocator resolveLocator(CandyKey key, Consumer<ObjectAcl> authorizeSource,
+                                       CandyPrecondition sourcePrecondition) {
+        CandyLocator locator = resolveLocator(key);
+        authorizeSource.accept(locator.acl());
+        CandyPrecondition.orNone(sourcePrecondition).check(locator);
+        return locator;
+    }
+
     /** Pending destination decisions to publish or clean after source acknowledgement. */
     public List<RenameReceipt> listRenameReceipts() {
         lock.readLock().lock();
@@ -1091,7 +1178,8 @@ public final class BoxEngine implements AutoCloseable {
             String incarnation, String relayToken, int srcPartition, String srcKey, Runnable beforeCommit) {
         return zeroCopyPut(dst, source.parts(), source.contentType(), source.userMetadata(), 0,
                 source.acl(), null, result -> new RenameReceipt(token, incarnation, relayToken,
-                        srcPartition, srcKey, source.hlc(), dst.value(), result), token, beforeCommit);
+                        srcPartition, srcKey, source.hlc(), dst.value(), result), token, beforeCommit,
+                CandyPrecondition.NONE);
     }
 
     /**
@@ -1106,13 +1194,26 @@ public final class BoxEngine implements AutoCloseable {
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, String idempotencyToken) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl,
-                idempotencyToken, null, null, () -> { });
+                idempotencyToken, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Conditional {@link #zeroCopyPut(CandyKey, List, String, Map, long, ObjectAcl, String)}: the
+     * destination precondition of a cross-partition copy, evaluated on the destination owner under
+     * the write lock that commits the copy.
+     */
+    public CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
+                                     Map<String, String> userMetadata, long createdAtMillis,
+                                     ObjectAcl acl, String idempotencyToken,
+                                     CandyPrecondition precondition) {
+        return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl,
+                idempotencyToken, null, null, () -> { }, CandyPrecondition.orNone(precondition));
     }
 
     private CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
             Map<String, String> userMetadata, long createdAtMillis, ObjectAcl acl,
             String idempotencyToken, java.util.function.Function<CandyLocator, RenameReceipt> receiptFactory,
-            String renameToken, Runnable beforeCommit) {
+            String renameToken, Runnable beforeCommit, CandyPrecondition precondition) {
         Validation.checkCandyKey(dst, config.sizeLimits());
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         CandyMetadata cached = idempotentResult(idempotencyToken);
@@ -1134,6 +1235,7 @@ public final class BoxEngine implements AutoCloseable {
             }
             rejectIfStalled();
             beforeCommit.run();
+            checkPreconditionLocked(dst, precondition);
             Hlc stamp = hlc.tick();
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, contentType, metadata,
                     createdAtMillis > 0 ? createdAtMillis : clock.currentTimeMillis(),
@@ -1460,10 +1562,23 @@ public final class BoxEngine implements AutoCloseable {
     public RangeReadResult getCandyRange(CandyKey key, long firstByte, long lastByte,
                                          OutputStream out, long maxBytes, long minSourceBytesExclusive,
                                          Consumer<ObjectAcl> authorizeSource) {
+        return getCandyRange(key, firstByte, lastByte, out, maxBytes, minSourceBytesExclusive,
+                authorizeSource, CandyPrecondition.NONE);
+    }
+
+    /**
+     * Also checks {@code sourcePrecondition} against the resolved version before reading bytes:
+     * the client's cross-partition UploadPartCopy reads its source this way.
+     */
+    public RangeReadResult getCandyRange(CandyKey key, long firstByte, long lastByte,
+                                         OutputStream out, long maxBytes, long minSourceBytesExclusive,
+                                         Consumer<ObjectAcl> authorizeSource,
+                                         CandyPrecondition sourcePrecondition) {
         checkSourceSizeConstraint(minSourceBytesExclusive);
         CandyLocator locator = resolveLive(key)
                 .orElseThrow(() -> new CandyNotFoundException(box.value(), key.value()));
         authorizeSource.accept(locator.acl());
+        CandyPrecondition.orNone(sourcePrecondition).check(locator);
         long total = locator.contentLength();
         checkSourceSize(total, minSourceBytesExclusive);
         long resolvedFirst;
@@ -1882,6 +1997,16 @@ public final class BoxEngine implements AutoCloseable {
             return resolveLiveLocked(key);
         } finally {
             lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Evaluates a write precondition against {@code key}'s live version; caller holds the write
+     * lock, so nothing can change the key between this check and the caller's commit.
+     */
+    private void checkPreconditionLocked(CandyKey key, CandyPrecondition precondition) {
+        if (!precondition.isNone()) {
+            precondition.check(resolveLiveLocked(key).orElse(null));
         }
     }
 

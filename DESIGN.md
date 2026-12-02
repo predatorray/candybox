@@ -336,6 +336,34 @@ consults range tombstones across all tables rather than pruning by point range.
   `UPLOAD_PART_COPY` and `RANGE_GET_CANDY` use request body v2. Native requests without the
   predicate keep body v1 encoding. Older nodes reject body v2, so upgrade nodes before gateways
   that send the predicate.
+- **Conditional writes** (`CandyPrecondition`, S3 `If-Match` / `If-None-Match` and the
+  `x-amz-copy-source-if-*` headers): the precondition travels with the request and the key's
+  owner evaluates it against the live locator under the same engine write lock that commits the
+  write, before any Syrup bytes are written. Check and commit are therefore atomic per key; there
+  is no gateway-side read-then-write, so no check/commit race exists and the gateway never needs
+  `409 ConditionalRequestConflict`. A fenced owner whose stale view passes the check still cannot
+  commit (its WAL append fails). Entity tags are content tags: `(etagCrc32c, partCount)`, the
+  same value the gateway renders as the ETag, so an overwrite with identical bytes keeps the tag
+  (as MD5 ETags do on S3). That makes `If-Match` a 32-bit check: a different version with the
+  same CRC32C (unlikely by chance, but constructible, since CRC is linear) passes it. On the wire
+  every listed tag is preceded by a tag-kind byte (`0` = CRC32C content tag); a node rejects an
+  unknown kind, so a new ETag form (MD5, #253) adds a kind rather than a body version. Tombstoned or range-deleted keys are absent. `If-Match` takes
+  precedence over `If-Unmodified-Since` and `If-None-Match` over `If-Modified-Since`
+  (RFC 9110 §13.2.2); dates compare at whole seconds. PUT, DELETE and `CompleteMultipartUpload`
+  check the target key; a same-partition copy checks source and destination in one locked step;
+  a cross-partition copy checks the source on the source owner when it resolves the relayed
+  locator (the exact version copied) and the destination on the destination owner in
+  `zeroCopyPut`, which releases the claimed relay at once when the check fails because nothing
+  was appended. A rename relay is never claimed by a conditional put (renames commit
+  unconditionally), so such a request fails instead of dropping its condition. `UploadPartCopy` checks the source version it reads (the cross-partition
+  fallback sends the condition with its range read). A failure is `ErrorResponse` type
+  `PreconditionFailedException`, message prefixed `ABSENT:` (an `If-Match` on a missing key) or
+  `MISMATCH:`; nothing is written and an open multipart upload stays open. Requests carrying a
+  precondition use request body v3 (the v1 fields, then for `RANGE_GET_CANDY` /
+  `UPLOAD_PART_COPY` the source-size bound, then the encoded precondition(s)); unconditional
+  requests keep v1/v2. Older nodes reject v3 as an unsupported body version instead of ignoring
+  the condition, so upgrade nodes before gateways; rolling a node back breaks conditional
+  requests only (with an error), never silently.
 
 The merged read path spans **all levels** (L0 plus the compaction-produced L1+); within a level keys
 are non-overlapping, while L0 tables may overlap, so L0 is consulted table-by-table. Under
