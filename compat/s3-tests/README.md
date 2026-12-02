@@ -94,8 +94,9 @@ wins over a 304. Preconditions are evaluated before `Range`, so they apply to ra
 GETs and take precedence over `416 InvalidRange`. Dates compare at one-second
 precision; an invalid or repeated date header is ignored. A missing object is still
 `404 NoSuchKey`. A ranged GET whose body spans several node frames checks every
-frame against the content the preconditions passed on, and closes the connection
-rather than mix in bytes of a concurrent overwrite. The suite revision has no
+frame against the same content (CRC32C and length) the preconditions passed on,
+and closes the connection rather than mix in bytes of a concurrent overwrite. This is
+a content check, not a pin to one stored object version. The suite revision has no
 `test_head_object_if*` tests, so HEAD is covered by the gateway unit tests only.
 
 Conditional writes are evaluated by the key's partition owner against the live

@@ -612,8 +612,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
      * <p>The {@code If-*} preconditions ({@link S3Preconditions}) are evaluated against that same
      * HEAD, before the {@code Range} header is parsed or applied (RFC 9110 §13.2.2), so a 412/304
      * wins over a 416. Because every slice is checked against the HEAD the preconditions passed on,
-     * a satisfied {@code If-Match} pins the whole (ranged) body to that content; a change before the
-     * first byte is sent re-evaluates the preconditions on the retry.
+     * a satisfied {@code If-Match} keeps the whole (ranged) body to the same content, as far as its
+     * CRC32C and length can tell (not a locator-version check: a same-length overwrite with a
+     * colliding CRC32C would pass); a change before the first byte is sent re-evaluates the
+     * preconditions on the retry.
      */
     private void getObject(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
                            String requestId) {

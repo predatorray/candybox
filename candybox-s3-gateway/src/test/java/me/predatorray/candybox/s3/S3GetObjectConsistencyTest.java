@@ -95,7 +95,7 @@ class S3GetObjectConsistencyTest {
     }
 
     @Test
-    void ifMatchPinsAMultiSliceRangeToOneContentVersion() {
+    void ifMatchKeepsAMultiSliceRangeToTheSameContent() {
         String pinned = Etag.of(Crc32c.of(original));
         store.beforeRange = range -> {
             if (store.rangeCalls == 3) {

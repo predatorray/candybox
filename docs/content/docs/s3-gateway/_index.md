@@ -40,8 +40,9 @@ GET and HEAD honour the conditional request headers. `If-Match` (a list of ETags
 body, when the client's copy is current. They follow the RFC 9110 order: `If-Match` takes
 precedence over `If-Unmodified-Since`, `If-None-Match` over `If-Modified-Since`, and all of them are
 evaluated before `Range`. Dates compare at one-second precision, and an invalid date is ignored.
-A ranged GET with a matching `If-Match` is served from that one object version: if the object is
-overwritten while a multi-frame body streams, the connection is closed instead of mixing bytes.
+A ranged GET with a matching `If-Match` is checked frame by frame against the same content (its
+CRC32C and length): if the object is overwritten while a multi-frame body streams, the connection
+is closed instead of mixing bytes. This is a content check, not a pin to one stored object version.
 
 Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `UploadPart` /
 `CompleteMultipart` / `AbortMultipartUpload`, plus `UploadPartCopy` and `ListMultipartUploads` /
