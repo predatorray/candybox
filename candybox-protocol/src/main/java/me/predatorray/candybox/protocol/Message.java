@@ -194,16 +194,35 @@ public sealed interface Message {
     }
 
     /**
+     * The content type and user metadata a copy stamps instead of the source's (S3
+     * {@code x-amz-metadata-directive: REPLACE}). {@code userMetadata} is never null.
+     */
+    record MetadataReplacement(String contentType, Map<String, String> userMetadata) {
+        public MetadataReplacement {
+            userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+        }
+    }
+
+    /**
      * Owner/grants semantics as in {@link PutCandyRequest}: the copy belongs to the requester.
      * {@code precondition} applies to the destination, {@code sourcePrecondition} to the source
-     * version that is copied.
+     * version that is copied. A non-null {@code replacement} replaces the source's content type
+     * and user metadata; only such a copy may name its own source as {@code dstKey}.
      */
     record CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
                             String owner, List<String> grants, CandyPrecondition precondition,
-                            CandyPrecondition sourcePrecondition) implements Message {
+                            CandyPrecondition sourcePrecondition, MetadataReplacement replacement)
+            implements Message {
         public CopyCandyRequest {
             precondition = CandyPrecondition.orNone(precondition);
             sourcePrecondition = CandyPrecondition.orNone(sourcePrecondition);
+        }
+
+        public CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
+                                String owner, List<String> grants, CandyPrecondition precondition,
+                                CandyPrecondition sourcePrecondition) {
+            this(box, srcKey, dstKey, idempotencyToken, owner, grants, precondition,
+                    sourcePrecondition, null);
         }
 
         public Opcode opcode() {
@@ -279,16 +298,24 @@ public sealed interface Message {
      * A relay made by {@link PrepareRenameRequest} turns this into the rename's destination step
      * (the source's owner/grants are kept and the completion marker is written); otherwise it is a
      * copy owned by the requester, stamped with {@code owner}/{@code grants} as a plain put would
-     * be. A relay is deleted once its put succeeds, so retrying a put whose response was lost fails
-     * as an unknown relay; restart from the locator request. Answered with a
-     * {@link HeadCandyResponse}.
+     * be; a non-null {@code replacement} replaces the source's content type and user metadata
+     * (a copy only, never a rename). A relay is deleted once its put succeeds, so retrying a put
+     * whose response was lost fails as an unknown relay; restart from the locator request.
+     * Answered with a {@link HeadCandyResponse}.
      */
     record ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
                               String owner, List<String> grants, String idempotencyToken,
-                              CandyPrecondition precondition)
+                              CandyPrecondition precondition, MetadataReplacement replacement)
             implements Message {
         public ZeroCopyPutRequest {
             precondition = CandyPrecondition.orNone(precondition);
+        }
+
+        public ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
+                                  String owner, List<String> grants, String idempotencyToken,
+                                  CandyPrecondition precondition) {
+            this(box, dstKey, srcPartition, relayToken, owner, grants, idempotencyToken,
+                    precondition, null);
         }
 
         public ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,

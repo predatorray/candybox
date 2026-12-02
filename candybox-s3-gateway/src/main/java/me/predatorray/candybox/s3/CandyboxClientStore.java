@@ -151,6 +151,17 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
     }
 
     @Override
+    public CandyInfo copyCandyReplacingMetadata(String box, String srcKey, String dstKey,
+                                                String owner, List<String> grants,
+                                                CandyPrecondition precondition,
+                                                CandyPrecondition sourcePrecondition,
+                                                String contentType,
+                                                Map<String, String> userMetadata) {
+        return client.copyCandy(box, srcKey, dstKey, null, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata);
+    }
+
+    @Override
     public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
                                          String srcKey, long firstByte, long lastByte,
                                          long minSourceBytesExclusive,

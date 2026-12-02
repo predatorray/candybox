@@ -51,6 +51,19 @@ so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to th
 stored key. Objects are not versioned, so a source `?versionId=null` names the
 live object and any other source `?versionId=` returns `501 NotImplemented`.
 
+CopyObject keeps the source's `Content-Type` and `x-amz-meta-*` by default
+(`x-amz-metadata-directive: COPY`). With `REPLACE`, the copy takes the request's
+`Content-Type` (default `application/octet-stream`) and `x-amz-meta-*` instead,
+and still shares the source's bytes. A `REPLACE` copy onto its own source
+updates that object's metadata in place. As with every CopyObject (and as on
+AWS), the result belongs to the requester and gets the request's ACL (private
+unless `x-amz-acl` is sent), so an in-place update by another account takes
+ownership. A self-copy without `REPLACE` returns `400 InvalidRequest`, and any
+other directive value returns `400 InvalidArgument`. Other standard object
+headers (`Cache-Control`, `Content-Language`, ...) are not stored yet. Nodes
+must be upgraded before the gateway serves `REPLACE`; an older node rejects it
+rather than keeping the old metadata.
+
 ETags are MD5-based and stored with the object, as on AWS (without SSE): a
 single PUT returns the hex MD5 of the body, UploadPart and UploadPartCopy return
 the part's MD5, and a multipart upload of N parts (N = 1 included) is
@@ -266,14 +279,29 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-11-30T20:07:58Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19711` (the CI Compose stack with
+The checked-in header records **2026-12-02T12:28:47Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19747` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-192 passed, 552 failed, 94 skipped, with no collection or fixture errors. There
-are **192** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**22% (192/838)** (integer percentage rounded down).
+205 passed, 539 failed, 94 skipped, with no collection or fixture errors. There
+are **205** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**24% (205/838)** (integer percentage rounded down).
 
-**Changes from the 2026-11-30T06:00:45Z calibration (same suite revision).**
+**Changes from the 2026-11-30T20:07:58Z calibration (same suite revision).**
+Nothing was removed. Thirteen tests were added. This is the first calibration
+since conditional writes (#242), MD5 ETags (#253) and CopyObject metadata
+replacement (#247):
+- MD5 ETags: `test_object_write_check_etag`
+- Conditional writes: `test_put_object_if_match`,
+  `test_put_object_ifmatch_failed`, `test_put_object_ifmatch_nonexisted_failed`,
+  `test_put_object_ifnonmatch_failed`,
+  `test_put_object_ifnonmatch_overwrite_existed_failed`,
+  `test_multipart_put_object_if_match`, `test_delete_objects_if_match`,
+  `test_copy_object_ifmatch_failed`, `test_copy_object_ifnonematch_good`
+- `x-amz-metadata-directive`: `test_object_copy_replacing_metadata`,
+  `test_object_copy_to_itself`, `test_object_copy_to_itself_with_metadata`
+
+**Changes in the 2026-11-30T20:07:58Z calibration, compared with the
+2026-11-30T06:00:45Z one (same suite revision).**
 
 Removed: 14 SSE tests that passed only because the gateway ignored SSE request
 headers and stored plaintext. They now get `501 NotImplemented` (SSE-S3 / SSE-KMS)

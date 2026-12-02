@@ -27,6 +27,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.Validation;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -566,7 +567,9 @@ final class NodeRequestHandler implements RequestHandler {
                     .copyCandy(CandyKey.of(m.srcKey()), CandyKey.of(m.dstKey()),
                             m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()),
                             sourceReadCheck(principal, m.box(), m.srcKey()), m.precondition(),
-                            m.sourcePrecondition());
+                            m.sourcePrecondition(),
+                            m.replacement() == null ? null : m.replacement().contentType(),
+                            m.replacement() == null ? null : m.replacement().userMetadata());
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
                     meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
         } else if (message instanceof Message.RenameCandyRequest m) {
@@ -604,6 +607,12 @@ final class NodeRequestHandler implements RequestHandler {
         } else if (message instanceof Message.ZeroCopyPutRequest m) {
             BoxName box = BoxName.of(m.box());
             BoxEngine engine = node.engine(box, m.dstKey());
+            // S3 metadata directive REPLACE: the copy takes the request's metadata, not the
+            // source's. Size-check it like a PUT's before the relay is claimed.
+            Message.MetadataReplacement replacement = m.replacement();
+            if (replacement != null) {
+                Validation.checkUserMetadata(replacement.userMetadata(), node.config().sizeLimits());
+            }
             // The parts and a rename's ACL come from the source owner's relay, never from the client.
             LocatorRelay relay = consumableRelay(m, principal, engine);
             CandyLocator source = relay.locator();
@@ -623,8 +632,10 @@ final class NodeRequestHandler implements RequestHandler {
                     } else {
                         try {
                             meta = engine.zeroCopyPut(CandyKey.of(m.dstKey()), source.parts(),
-                                    source.contentType(), source.userMetadata(), 0L, acl, source.etag(),
-                                    source.extensions(), m.idempotencyToken(), m.precondition());
+                                    replacement == null ? source.contentType() : replacement.contentType(),
+                                    replacement == null ? source.userMetadata() : replacement.userMetadata(),
+                                    0L, acl, source.etag(), source.extensions(), m.idempotencyToken(),
+                                    m.precondition());
                         } catch (PreconditionFailedException notCopied) {
                             // Rejected before any append, so no locator references the relayed
                             // parts: release the claim and its pins now, not at the next handover.
