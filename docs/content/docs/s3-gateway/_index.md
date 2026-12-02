@@ -70,8 +70,8 @@ that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket
 and bad-auth checks).
 
 The remaining gaps the v1 gateway does not yet implement are **versioning, SSE, POST object,
-lifecycle, bucket policy, CORS, tagging, Object Lock, and conditional writes**
-(conditional GET and HEAD are supported). Requests for these
+lifecycle, bucket policy, CORS, tagging, and Object Lock** (conditional GET/HEAD and
+conditional writes are supported). Requests for these
 unimplemented subresources (for example `?tagging` or `?policy`) return `501 NotImplemented`
 rather than falling through to the plain object or bucket operation. Requests that ask for SSE
 fail (`501 NotImplemented` for SSE-S3 / SSE-KMS, `400 InvalidArgument` for SSE-C) instead of
