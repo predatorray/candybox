@@ -380,6 +380,10 @@ class NodeRequestHandlerTest {
             roundTrip(handler, new Message.PutCandyRequest("meta-box", src, "text/plain",
                     Map.of("old", "1"), null, bytes("payload")));
 
+            Message.HeadCandyResponse original = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("meta-box", src));
+            assertThat(original.etag()).isNotNull();
+
             // A plain self-copy is still refused; a replacing one updates the metadata in place.
             assertThat(roundTrip(handler, new Message.CopyCandyRequest("meta-box", src, src, null)))
                     .isInstanceOf(Message.ErrorResponse.class);
@@ -391,6 +395,7 @@ class NodeRequestHandlerTest {
                     new Message.HeadCandyRequest("meta-box", src));
             assertThat(head.contentType()).isEqualTo("text/html");
             assertThat(head.userMetadata()).isEqualTo(Map.of("new", "2"));
+            assertThat(head.etag()).isEqualTo(original.etag()); // same bytes, same stored ETag
             assertThat(((Message.CandyDataResponse) roundTrip(handler,
                     new Message.GetCandyRequest("meta-box", src))).data()).isEqualTo(bytes("payload"));
 
@@ -405,6 +410,7 @@ class NodeRequestHandlerTest {
                     new Message.HeadCandyRequest("meta-box", dst));
             assertThat(head.contentType()).isEqualTo("image/png");
             assertThat(head.userMetadata()).isEqualTo(Map.of("x", "y"));
+            assertThat(head.etag()).isEqualTo(original.etag());
             assertThat(((Message.CandyDataResponse) roundTrip(handler,
                     new Message.GetCandyRequest("meta-box", dst))).data()).isEqualTo(bytes("payload"));
         }

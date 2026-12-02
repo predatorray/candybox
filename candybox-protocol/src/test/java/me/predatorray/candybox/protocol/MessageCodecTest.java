@@ -211,6 +211,22 @@ class MessageCodecTest {
             }
         }
 
+        // #263's MD5 entity tags (kind 1) ride in the v4 precondition slots unchanged.
+        CandyPrecondition md5 = CandyPrecondition.ifMatch(CandyPrecondition.ContentTag.md5(
+                "5d41402abc4b2a76b9719d911017c592", 2));
+        Message.CopyCandyRequest md5Copy = new Message.CopyCandyRequest("box", "k", "k", null,
+                null, List.of(), md5, md5, replacement);
+        assertThat(codec.encode(md5Copy).payload()[0]).isEqualTo((byte) 4);
+        assertThat(roundTrip(md5Copy)).isEqualTo(md5Copy);
+        Message.ZeroCopyPutRequest md5Put = new Message.ZeroCopyPutRequest("box", "d", 1, "relay",
+                null, List.of(), null, md5, replacement);
+        assertThat(roundTrip(md5Put)).isEqualTo(md5Put);
+        // The response to a replacing copy carries the preserved stored ETag in its trailing block.
+        ObjectEtag etag = new ObjectEtag("5d41402abc4b2a76b9719d911017c592", 2);
+        Message.HeadCandyResponse copied = new Message.HeadCandyResponse(3, "text/html",
+                Map.of("a", "1"), 42, 1000L, 2, etag);
+        assertThat(roundTrip(copied)).isEqualTo(copied);
+
         // An empty replacement (REPLACE with no Content-Type and no x-amz-meta-*) is still one.
         Message.CopyCandyRequest empty = (Message.CopyCandyRequest) roundTrip(
                 new Message.CopyCandyRequest("box", "k", "k", null, null, List.of(), none, none,

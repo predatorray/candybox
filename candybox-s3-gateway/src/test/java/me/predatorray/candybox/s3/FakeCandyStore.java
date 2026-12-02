@@ -151,10 +151,11 @@ final class FakeCandyStore implements CandyStore {
                                                 String contentType,
                                                 Map<String, String> userMetadata) {
         Obj src = obj(box, srcKey);
-        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.created());
+        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.etag(), src.created());
         check(box, dstKey, precondition);
+        // Same bytes: the copy keeps the source's content tag, part count and stored ETag.
         box(box).put(dstKey, new Obj(src.data(), contentType, Map.copyOf(userMetadata),
-                src.crc32c(), System.currentTimeMillis(), src.partCount()));
+                src.crc32c(), System.currentTimeMillis(), src.partCount(), src.etag()));
         objectAcls.put(box + "/" + dstKey,
                 new ObjectAcl(owner, grants.stream().map(Grant::parse).toList()));
         return headCandy(box, dstKey);

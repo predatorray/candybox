@@ -167,6 +167,7 @@ class S3HandlerTest {
             h.set("Content-Type", "text/plain");
             h.set("x-amz-meta-color", "grey");
         });
+        String etagBefore = head("/photos/cat.txt").header("ETag");
         Response c = put("/photos/cat.txt", new byte[0], h -> {
             h.set("x-amz-copy-source", "/photos/cat.txt");
             h.set("x-amz-metadata-directive", "REPLACE");
@@ -175,6 +176,9 @@ class S3HandlerTest {
         assertThat(c.status).as(c.body).isEqualTo(200);
         assertThat(c.body).contains("<CopyObjectResult>");
         Response h = head("/photos/cat.txt");
+        // Same bytes, so the stored ETag (the MD5 of "meow") is kept.
+        assertThat(h.header("ETag")).isEqualTo(etagBefore);
+        assertThat(c.body).contains(etagBefore.replace("\"", ""));
         // REPLACE without a Content-Type falls back to the default, as a PUT would.
         assertThat(h.header("Content-Type")).isEqualTo("application/octet-stream");
         assertThat(h.header("x-amz-meta-color")).isEqualTo("orange");
