@@ -24,6 +24,14 @@ import me.predatorray.candybox.common.SegmentRef;
  * @param segments      the contiguous Syrup segments holding the bytes, in order
  * @param contentLength total bytes written
  * @param crc32c        whole-object end-to-end CRC32C, stored in the CandyLocator for read validation
+ * @param md5Hex        MD5 of the bytes (lowercase hex), the basis of the S3 ETag; {@code null} when
+ *                      not computed
  */
-public record SyrupWriteResult(List<SegmentRef> segments, long contentLength, int crc32c) {
+public record SyrupWriteResult(List<SegmentRef> segments, long contentLength, int crc32c,
+                               String md5Hex) {
+
+    /** A result without an MD5. */
+    public SyrupWriteResult(List<SegmentRef> segments, long contentLength, int crc32c) {
+        this(segments, contentLength, crc32c, null);
+    }
 }

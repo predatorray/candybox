@@ -102,16 +102,17 @@ Adds to [`candybox-s3-gateway`](candybox-s3-gateway):
 | `GET /b/k` + `Range: bytes=…` | Range GET → 206 + `Content-Range` |
 | `GET /b/k?partNumber=N` | Range GET sized to part N |
 | `POST /b/k?uploads` | CreateMultipartUpload → `InitiateMultipartUploadResult` XML |
-| `PUT  /b/k?partNumber=N&uploadId=…` | UploadPart → `ETag` header (CRC32C hex, like single PUT) |
+| `PUT  /b/k?partNumber=N&uploadId=…` | UploadPart → `ETag` header (the part's MD5, like single PUT) |
 | `PUT  /b/k?partNumber=N&uploadId=…` + `x-amz-copy-source` | UploadPartCopy (same-Box only) |
 | `POST /b/k?uploadId=…` (XML body) | CompleteMultipartUpload → `CompleteMultipartUploadResult` XML |
 | `DELETE /b/k?uploadId=…` | AbortMultipartUpload → 204 |
 | `GET /b/?uploads` | ListMultipartUploads → XML |
 | `GET /b/k?uploadId=…` | ListParts → XML |
 
-ETag for a multipart object is `crc32c-N` (suffix is the part count): the node derives a content tag
-from the part CRCs (CRC32C of the part CRCs, analog of S3's `MD5(MD5||MD5||…)-N`) and reports it with
-the part count, so Complete, HEAD, GET, List and CopyObject agree (see `S3_GATEWAY_PLAN.md` §8).
+ETag for a multipart object is AWS's `MD5(MD5||MD5||…)-N` (N = 1 included): each in-flight part
+records its MD5 in the manifest, and Complete stores the composite ETag in the locator, so Complete,
+HEAD, GET, List and CopyObject agree. Objects completed from parts without a recorded MD5 (uploaded
+before the upgrade) keep the CRC32C form `<crc32c of part crcs>-N` (see `S3_GATEWAY_PLAN.md` §8).
 
 ## 7. Garbage collection
 

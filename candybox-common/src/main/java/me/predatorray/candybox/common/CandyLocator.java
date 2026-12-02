@@ -40,7 +40,14 @@ import me.predatorray.candybox.common.checksum.Crc32c;
  * @param contentType     optional MIME-ish content type (nullable)
  * @param userMetadata    small user metadata map (never null; empty if none)
  * @param createdAtMillis wall-clock creation time, informational only
- * @param parts           the Candy's bytes as an ordered list of parts; empty for tombstone
+ * @param parts           the Candy's bytes as an ordered list of parts; empty for tombstone. Parts
+ *                        are stored without their {@link Part#md5Hex()}
+ * @param acl             the object's owner and grants
+ * @param etag            the stored S3 entity tag (locator format v4), or {@code null} for a Candy
+ *                        written before ETags were stored (and for tombstones); see
+ *                        {@link ObjectEtag}
+ * @param extensions      extension fields this reader does not understand, preserved unchanged
+ *                        (see {@link LocatorExtension}); never null
  */
 public record CandyLocator(
         Hlc hlc,
@@ -49,18 +56,48 @@ public record CandyLocator(
         Map<String, String> userMetadata,
         long createdAtMillis,
         List<Part> parts,
-        ObjectAcl acl) {
+        ObjectAcl acl,
+        ObjectEtag etag,
+        List<LocatorExtension> extensions) {
 
     public CandyLocator {
         if (hlc == null || type == null) {
             throw new IllegalArgumentException("hlc and type are required");
         }
         userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
-        parts = parts == null ? List.of() : List.copyOf(parts);
+        parts = parts == null ? List.of() : List.copyOf(parts.stream().map(Part::withoutMd5).toList());
         acl = acl == null ? ObjectAcl.NONE : acl;
         if (type == LocatorType.DELETE && !parts.isEmpty()) {
             throw new IllegalArgumentException("DELETE tombstone must carry no parts");
         }
+        if (type == LocatorType.DELETE && etag != null) {
+            throw new IllegalArgumentException("DELETE tombstone must carry no ETag");
+        }
+        if (etag != null && etag.isMultipart() && etag.multipartCount() != parts.size()) {
+            throw new IllegalArgumentException("a multipart ETag's part count ("
+                    + etag.multipartCount() + ") must equal the locator's (" + parts.size() + ")");
+        }
+        extensions = extensions == null ? List.of() : List.copyOf(extensions);
+        if (extensions.stream().map(LocatorExtension::tag).distinct().count() != extensions.size()) {
+            throw new IllegalArgumentException("duplicate extension field");
+        }
+        if (type == LocatorType.DELETE && !extensions.isEmpty()) {
+            throw new IllegalArgumentException("DELETE tombstone must carry no extension fields");
+        }
+    }
+
+    /** A locator with no preserved extension fields. */
+    public CandyLocator(Hlc hlc, LocatorType type, String contentType,
+                        Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
+                        ObjectAcl acl, ObjectEtag etag) {
+        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag, List.of());
+    }
+
+    /** v3-shaped constructor: no stored ETag. */
+    public CandyLocator(Hlc hlc, LocatorType type, String contentType,
+                        Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
+                        ObjectAcl acl) {
+        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, null);
     }
 
     /** v2-shaped constructor: no owner / object grants ({@link ObjectAcl#NONE}). */
@@ -73,7 +110,7 @@ public record CandyLocator(
      * parts verbatim, so no bytes move and GC's segment refcounts are undisturbed. */
     public CandyLocator withAcl(Hlc newHlc, ObjectAcl newAcl) {
         return new CandyLocator(newHlc, type, contentType, userMetadata, createdAtMillis, parts,
-                newAcl);
+                newAcl, etag, extensions);
     }
 
     public boolean isTombstone() {
@@ -182,8 +219,17 @@ public record CandyLocator(
                                           Map<String, String> userMetadata, int crc32c,
                                           long createdAtMillis, List<SegmentRef> segments,
                                           ObjectAcl acl) {
+        return singlePart(hlc, contentLength, chunkSize, contentType, userMetadata, crc32c,
+                createdAtMillis, segments, acl, null);
+    }
+
+    /** {@link #singlePart} also storing the object's S3 ETag (locator format v4). */
+    public static CandyLocator singlePart(Hlc hlc, long contentLength, int chunkSize, String contentType,
+                                          Map<String, String> userMetadata, int crc32c,
+                                          long createdAtMillis, List<SegmentRef> segments,
+                                          ObjectAcl acl, ObjectEtag etag) {
         Part part = new Part(contentLength, chunkSize, crc32c, segments);
         return new CandyLocator(hlc, LocatorType.PUT, contentType, userMetadata, createdAtMillis,
-                List.of(part), acl);
+                List.of(part), acl, etag);
     }
 }

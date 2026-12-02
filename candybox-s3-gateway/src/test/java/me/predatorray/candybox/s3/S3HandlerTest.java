@@ -73,7 +73,7 @@ class S3HandlerTest {
         byte[] data = "hello candybox".getBytes(StandardCharsets.UTF_8);
         Response p = put("/photos/hello.txt", data, h -> h.set(HttpHeaderNames.CONTENT_TYPE, "text/plain"));
         assertThat(p.status).isEqualTo(200);
-        String expectedEtag = Etag.of(Crc32c.of(data));
+        String expectedEtag = Etag.ofBody(data);
         assertThat(p.etag()).isEqualTo(expectedEtag);
 
         Response g = get("/photos/hello.txt");
@@ -663,10 +663,10 @@ class S3HandlerTest {
                         + "</CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8), null);
         assertThat(complete.status).isEqualTo(200);
         String etag = between(complete.body, "<ETag>", "</ETag>");
-        // S3's multipart shape: a tag over every part's CRC, suffixed with the part count.
-        java.nio.ByteBuffer crcs = java.nio.ByteBuffer.allocate(8)
-                .putInt(Etag.parseCrc32cHex(p1)).putInt(Etag.parseCrc32cHex(p2));
-        assertThat(etag).isEqualTo("\"" + Etag.unquoted(Crc32c.of(crcs.array())) + "-2\"");
+        // Each part ETag is the part's MD5, and the object's is AWS's MD5(part MD5s)-N.
+        assertThat(p1).isEqualTo(quotedMd5("hello ".getBytes(StandardCharsets.UTF_8)));
+        assertThat(p2).isEqualTo(quotedMd5("candy".getBytes(StandardCharsets.UTF_8)));
+        assertThat(etag).isEqualTo(awsMultipartEtag("hello ", "candy"));
 
         assertThat(head("/photos/mp.bin").etag()).isEqualTo(etag);
         assertThat(get("/photos/mp.bin").etag()).isEqualTo(etag);
@@ -686,8 +686,33 @@ class S3HandlerTest {
         assertThat(head("/photos/mp-copy.bin").etag()).isEqualTo(etag);
     }
 
+    /** The quoted hex MD5 of {@code data}, computed independently of {@link Etag}. */
+    private static String quotedMd5(byte[] data) {
+        try {
+            return "\"" + java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("MD5").digest(data)) + "\"";
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** AWS's multipart ETag: hex MD5 of the concatenated binary part MD5s, then "-N". */
+    private static String awsMultipartEtag(String... parts) {
+        try {
+            java.security.MessageDigest outer = java.security.MessageDigest.getInstance("MD5");
+            for (String part : parts) {
+                outer.update(java.security.MessageDigest.getInstance("MD5")
+                        .digest(part.getBytes(StandardCharsets.UTF_8)));
+            }
+            return "\"" + java.util.HexFormat.of().formatHex(outer.digest()) + "-" + parts.length
+                    + "\"";
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     @Test
-    void singlePartMultipartUploadAndPlainPutReportThePlainEtagEverywhere() {
+    void plainPutEtagIsTheBodyMd5AndAOnePartUploadKeepsTheMinusOneSuffix() {
         put("/photos");
         Response plain = put("/photos/plain.txt", "meow".getBytes(StandardCharsets.UTF_8), null);
         String uploadId = between(exchange(HttpMethod.POST, "/photos/one.bin?uploads", new byte[0],
@@ -698,12 +723,82 @@ class S3HandlerTest {
                 ("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + p1
                         + "</ETag></Part></CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8),
                 null);
-        // A one-part upload is stored like a single PUT, so it has no "-1" suffix anywhere.
-        assertThat(between(complete.body, "<ETag>", "</ETag>")).isEqualTo(p1);
-        assertThat(head("/photos/one.bin").etag()).isEqualTo(p1);
-        assertThat(head("/photos/plain.txt").etag()).isEqualTo(plain.etag()).isEqualTo(p1);
+        // A plain PUT's ETag is the body's MD5 (what AWS SDK v1 checks), and so is the part's.
+        String md5 = quotedMd5("meow".getBytes(StandardCharsets.UTF_8));
+        assertThat(plain.etag()).isEqualTo(md5);
+        assertThat(head("/photos/plain.txt").etag()).isEqualTo(md5);
+        assertThat(get("/photos/plain.txt").etag()).isEqualTo(md5);
+        assertThat(p1).isEqualTo(md5);
+        // As on AWS, a one-part multipart upload is MD5(part MD5)-1 everywhere, so clients that
+        // treat a "-" as "multipart, don't compare to the body MD5" skip the check.
+        String multi = awsMultipartEtag("meow");
+        assertThat(between(complete.body, "<ETag>", "</ETag>")).isEqualTo(multi);
+        assertThat(head("/photos/one.bin").etag()).isEqualTo(multi);
         String list = get("/photos?list-type=2").body;
-        assertThat(list).contains("<Key>one.bin</Key>").contains("<ETag>" + p1 + "</ETag>");
+        assertThat(list).contains("<Key>one.bin</Key>").contains("<ETag>" + multi + "</ETag>")
+                .contains("<ETag>" + md5 + "</ETag>");
+    }
+
+    @Test
+    void objectsAndPartsWrittenBeforeStoredEtagsKeepTheirCrcFormEtag() {
+        put("/photos");
+        store.legacyEtags = true; // written by a node that predates stored ETags
+        byte[] old = "legacy bytes".getBytes(StandardCharsets.UTF_8);
+        put("/photos/old.txt", old, null);
+        String uploadId = between(exchange(HttpMethod.POST, "/photos/mp-old.bin?uploads",
+                new byte[0], null).body, "<UploadId>", "</UploadId>");
+        String p1 = exchange(HttpMethod.PUT, "/photos/mp-old.bin?partNumber=1&uploadId=" + uploadId,
+                "hello ".getBytes(StandardCharsets.UTF_8), null).etag();
+        store.legacyEtags = false; // the node is upgraded; part 2 gets a recorded MD5
+        String p2 = exchange(HttpMethod.PUT, "/photos/mp-old.bin?partNumber=2&uploadId=" + uploadId,
+                "candy".getBytes(StandardCharsets.UTF_8), null).etag();
+
+        String crcForm = Etag.of(Crc32c.of(old));
+        assertThat(head("/photos/old.txt").etag()).isEqualTo(crcForm);
+        assertThat(get("/photos?list-type=2").body).contains("<ETag>" + crcForm + "</ETag>");
+        assertThat(p1).isEqualTo(Etag.of(Crc32c.of("hello ".getBytes(StandardCharsets.UTF_8))));
+        assertThat(p2).isEqualTo(quotedMd5("candy".getBytes(StandardCharsets.UTF_8)));
+        assertThat(get("/photos/mp-old.bin?uploadId=" + uploadId).body)
+                .contains("<ETag>" + p1 + "</ETag>").contains("<ETag>" + p2 + "</ETag>");
+
+        Response complete = exchange(HttpMethod.POST, "/photos/mp-old.bin?uploadId=" + uploadId,
+                ("<CompleteMultipartUpload>"
+                        + "<Part><PartNumber>1</PartNumber><ETag>" + p1 + "</ETag></Part>"
+                        + "<Part><PartNumber>2</PartNumber><ETag>" + p2 + "</ETag></Part>"
+                        + "</CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8), null);
+        assertThat(complete.status).isEqualTo(200);
+        // A part without a recorded MD5 leaves the object with the CRC-derived multipart ETag.
+        String etag = between(complete.body, "<ETag>", "</ETag>");
+        assertThat(etag).startsWith("\"000000000000000000000000").endsWith("-2\"");
+        assertThat(head("/photos/mp-old.bin").etag()).isEqualTo(etag);
+    }
+
+    @Test
+    void completionAcceptsACrcFormPartEtagFromAnOlderGatewayButNotAWrongMd5() {
+        put("/photos");
+        String uploadId = between(exchange(HttpMethod.POST, "/photos/roll.bin?uploads",
+                new byte[0], null).body, "<UploadId>", "</UploadId>");
+        byte[] data = "rolling".getBytes(StandardCharsets.UTF_8);
+        Response part = exchange(HttpMethod.PUT, "/photos/roll.bin?partNumber=1&uploadId=" + uploadId,
+                data, null);
+        assertThat(part.etag()).isEqualTo(quotedMd5(data));
+
+        String wrongMd5 = quotedMd5("other".getBytes(StandardCharsets.UTF_8));
+        Response rejected = exchange(HttpMethod.POST, "/photos/roll.bin?uploadId=" + uploadId,
+                ("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + wrongMd5
+                        + "</ETag></Part></CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8),
+                null);
+        assertThat(rejected.status).isEqualTo(400);
+        assertThat(get("/photos/roll.bin").status).isEqualTo(404);
+
+        // An older gateway returned the CRC-form ETag for the same part; it still completes.
+        Response complete = exchange(HttpMethod.POST, "/photos/roll.bin?uploadId=" + uploadId,
+                ("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"
+                        + Etag.of(Crc32c.of(data))
+                        + "</ETag></Part></CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8),
+                null);
+        assertThat(complete.status).isEqualTo(200);
+        assertThat(between(complete.body, "<ETag>", "</ETag>")).isEqualTo(awsMultipartEtag("rolling"));
     }
 
     @ParameterizedTest

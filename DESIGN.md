@@ -115,9 +115,9 @@ Every persisted record begins with a **format version byte** for forward compati
 big-endian via `BinaryWriter`/`BinaryReader`; length prefixes and small counts use unsigned LEB128
 varints, and every decode is bounds-checked (a corrupt buffer cannot over-read or over-allocate).
 
-**CandyLocator** (`CandyLocatorSerializer`, **version 3**), the LSM value, capped at 256 KiB:
+**CandyLocator** (`CandyLocatorSerializer`, **version 4**), the LSM value, capped at 256 KiB:
 ```
-byte    formatVersion (=3)
+byte    formatVersion (=4)
 byte    type (1=PUT, 2=DELETE tombstone)
 long    hlc.physicalMillis
 varint  hlc.logicalCounter
@@ -133,6 +133,8 @@ varint  part count           [+ Part records]
     varint  segment count    [+ {varlong syrupId, varlong firstEntryId, varlong lastEntryId}]
 byte    owner present?   [+ string "Type:name"]
 varint  grant count      [+ string "grantee:OP[+OP...]"]
+varint  extension field count [+ {byte tag, bytes payload}]      (v4+)
+  tag 1 = ETag: bytes md5 (16), varint multipartCount (0 = single PUT)
 ```
 The locator is a list of *parts*. A single PUT produces a one-element list. Multipart completion
 assembles its parts in part-number order. Copy and rename preserve the source's parts. Each Part
@@ -140,6 +142,23 @@ has uniform chunk sizing and its own end-to-end CRC32C. Short-tail chunks occur 
 boundaries, where the read path knows to look (see `MULTIPART_RANGE_PLAN.md`). A DELETE tombstone
 carries an empty parts list. The 256 KiB cap accommodates a 10,000-part multipart Candy
 (~200 KiB).
+
+Version 4 appends tagged extension fields, written once each in ascending field-number order. A
+tag byte is the field number (1-127), with bit `0x80` set when readers must understand the field.
+A reader keeps an unknown non-critical field as an opaque `LocatorExtension` and writes it back
+unchanged whenever the locator is rewritten or its parts reused (ACL change, copy, rename, relay),
+so an additive field such as stored checksums (#261) can be introduced inside v4 without a
+coordinated upgrade: older v4 readers carry it along. A non-critical field must therefore stay
+valid whenever the parts are reused unchanged; a field older readers must not ignore is marked
+critical, and a reader rejects an unknown critical field (so it still needs every reader upgraded
+first). Every locator is written as v4, including tombstones and objects without an ETag (field
+count 0). Field 1 (non-critical) is the S3 ETag (`ObjectEtag`): the MD5 of a single PUT's bytes, or for a multipart upload of N
+parts the MD5 of the concatenated binary part MD5s with `multipartCount = N`. The owner computes the
+MD5 alongside the CRC32C while writing Syrups; it is metadata only, and integrity checks still use
+CRC32C. A multipart ETag's part count must equal the locator's part count. Copy and rename keep the
+source's ETag. A v3 locator reads back with no ETag, and the
+gateway then derives the older CRC32C-form ETag. Per-part MD5s are not stored in the locator,
+because 16 bytes per part would exceed the cap for a 10,000-part object.
 
 **Mutation** (`MutationSerializer`, version 1) — point WAL record and SSTable record: `version |
 bytes(key) | bytes(serialized CandyLocator)`.
@@ -163,7 +182,7 @@ See OPERATIONS.md for the required coordinated upgrade before writing kinds 3/4 
 
 **Syrup chunk entry**: `int crc32c | payload[<= chunkSize]`. The crc covers the payload only.
 
-**ManifestEdit** (`ManifestSerializer`, **version 7**): `version | addedTables[]
+**ManifestEdit** (`ManifestSerializer`, **version 8**): `version | addedTables[]
 | removedTableLedgerIds[] | addedSyrups[] | removedSyrups[] | (bool, varlong) newWalLedgerId
 | ownerFencingToken | addedUploads[] | upsertParts[] | removedUploads[] | addedRenameIntents[]
 | removedRenameIntents[] | (bool, hlc) maxHlc | addedPendingDeletes[(varlong id, varlong since)]
@@ -181,7 +200,9 @@ state they are replayed on handover, so a takeover finalizes (or abandons) a ren
 the prior owner left it. The v4 trailing `maxHlc` is the HLC high-water mark (see §3); v2/v3 records
 read back without one. The v6 trailing fields are the ledgers awaiting physical deletion by GC (§9);
 v2–v5 records read back with none. Version 7 adds destination rename receipts, retained until
-source acknowledgement; v2–v6 read with no receipts. WAL kind 4 uses version 1 and encodes the
+source acknowledgement; v2–v6 read with no receipts. Version 8 appends to every multipart `Part`
+record (in `addedUploads` and `upsertParts`) an optional MD5 (`bool present [+ bytes md5]`), the
+in-flight part's S3 ETag; v2–v7 parts read back without one. WAL kind 4 uses version 1 and encodes the
 mutation and receipt in the same BookKeeper entry. A receipt carries the rename token, Box
 incarnation, relay token, source partition/key/HLC, destination key, and full resulting locator.
 Flush and recovery checkpoint receipts in the same manifest edit that rotates away their WAL.

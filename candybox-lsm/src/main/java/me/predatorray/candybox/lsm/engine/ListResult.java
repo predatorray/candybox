@@ -17,6 +17,7 @@ package me.predatorray.candybox.lsm.engine;
 
 import java.util.List;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.ObjectEtag;
 
 /**
  * A page of {@code listCandies} results over the merged, tombstone-suppressed view.
@@ -49,8 +50,15 @@ public record ListResult(List<ListEntry> entries, String nextStartAfter, List<St
      * @param createdAtMillis creation time
      * @param crc32c          the content tag ({@link CandyMetadata#crc32c()})
      * @param partCount       the stored part count ({@link CandyMetadata#partCount()})
+     * @param etag            the stored S3 ETag ({@link CandyMetadata#etag()}), or {@code null}
      */
     public record ListEntry(CandyKey key, long contentLength, long createdAtMillis, int crc32c,
-                            int partCount) {
+                            int partCount, ObjectEtag etag) {
+
+        /** A row without a stored ETag. */
+        public ListEntry(CandyKey key, long contentLength, long createdAtMillis, int crc32c,
+                         int partCount) {
+            this(key, contentLength, createdAtMillis, crc32c, partCount, null);
+        }
     }
 }

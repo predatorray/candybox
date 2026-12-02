@@ -27,7 +27,7 @@ The gateway supports path-style addressing only.
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
-| `x-amz-meta-*` user metadata, CRC32C-based ETags | GetObjectAttributes, MD5-based ETags |
+| `x-amz-meta-*` user metadata, MD5-based ETags (see below) | GetObjectAttributes |
 | Upload integrity: `Content-MD5` verified on every request body; `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` verified and echoed on PutObject / UploadPart | Stored checksums on GET / HEAD (`x-amz-checksum-mode`), multipart `Checksum*` fields (see below) |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
@@ -49,11 +49,24 @@ Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
 stored key. Objects are not versioned, so a source `?versionId=null` names the
-live object and any other source `?versionId=` returns `501 NotImplemented`. ETags are CRC32C-based: an object stored as N > 1 parts
-reports the same `"<crc>-N"` ETag from CompleteMultipartUpload, HEAD, GET,
-ListObjects and CopyObject; a one-part multipart upload has a plain ETag (no
-`-1`), and a CopyObject of a multipart source keeps the source's `-N` ETag
-because the copy shares its parts.
+live object and any other source `?versionId=` returns `501 NotImplemented`.
+
+ETags are MD5-based and stored with the object, as on AWS (without SSE): a
+single PUT returns the hex MD5 of the body, UploadPart and UploadPartCopy return
+the part's MD5, and a multipart upload of N parts (N = 1 included) is
+`"<MD5 of the concatenated binary part MD5s>-N"`. CompleteMultipartUpload, HEAD,
+GET, ListObjects and CopyObject report the stored value. Two differences remain:
+CopyObject is zero-copy, so a copy of a multipart source keeps the source's `-N`
+ETag (AWS computes a fresh one); and an object or in-flight part written before
+MD5 ETags were stored keeps the older CRC32C form (`"<24 zeros><crc32c>"`, or
+`"<crc-of-part-crcs>-N"` for N > 1 parts), which is not an MD5. Such a
+single-part legacy object (including a one-part multipart object, shown without
+`-1`) still fails a client-side MD5 check such as AWS SDK v1's full `getObject`.
+CopyObject, even onto itself with `x-amz-metadata-directive: REPLACE`, keeps the
+legacy ETag because it does not reread the bytes; only a new PUT (or multipart
+upload) of the object gives it an MD5 ETag. A CompleteMultipartUpload part may be
+named by its MD5 ETag or, for a part uploaded through an older gateway, by its
+CRC32C-form ETag.
 
 Conditional writes are evaluated by the key's partition owner against the live
 object, atomically with the write, so concurrent writers through different
@@ -100,7 +113,7 @@ The gateway does not serve individual parts, so GET/HEAD `?partNumber=1`
 (without `uploadId`) returns the whole object without `x-amz-mp-parts-count`.
 Multipart downloaders that start with part 1, such as the AWS SDK for Java v2
 multipart client, treat it as a one-part object. For an object stored as N > 1
-parts, that response still carries the object's `"<crc>-N"` ETag.
+parts, that response still carries the object's `-N` multipart ETag.
 Stubs are not feature support: an isolated passing test does not establish it.
 
 Upload integrity checks run over the decoded body before anything is stored. A
@@ -113,7 +126,7 @@ malformed value, more than one checksum, an `x-amz-sdk-checksum-algorithm` that
 names a different algorithm than the checksum sent, and an algorithm declared by
 `x-amz-sdk-checksum-algorithm` or `x-amz-trailer` without the matching checksum
 value. A part's `<ChecksumCRC32C>` in a CompleteMultipartUpload body must match
-the CRC32C of the part's ETag (400 `InvalidPart` otherwise).
+the part's recorded CRC32C (400 `InvalidPart` otherwise).
 
 Checksum support is partial; the rest is tracked in
 [#261](https://github.com/predatorray/candybox/issues/261). Checksums are not stored with objects, so these are
