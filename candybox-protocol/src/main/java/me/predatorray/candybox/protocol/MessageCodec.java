@@ -541,6 +541,12 @@ public final class MessageCodec {
     private static final int TAGS_ABSENT = 0;
     private static final int TAGS_ANY = 1;
     private static final int TAGS_LIST = 2;
+    /**
+     * The kind byte ahead of each listed tag: what the tag compares against. Only the CRC32C
+     * content tag ({@code crc32c} int + part-count varint) exists today; a future kind (e.g. MD5
+     * ETags, #253) adds a value here instead of a new body version. Unknown kinds are rejected.
+     */
+    private static final int TAG_KIND_CRC32C = 0;
 
     /**
      * {@code ifMatch} and {@code ifNoneMatch} as entity-tag sets, then the two dates as raw longs
@@ -563,6 +569,7 @@ public final class MessageCodec {
             w.writeByte(TAGS_LIST);
             w.writeVarInt(tags.tags().size());
             for (CandyPrecondition.ContentTag t : tags.tags()) {
+                w.writeByte(TAG_KIND_CRC32C);
                 w.writeInt(t.crc32c());
                 w.writeVarInt(t.partCount());
             }
@@ -590,6 +597,10 @@ public final class MessageCodec {
                 }
                 List<CandyPrecondition.ContentTag> tags = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) {
+                    int tagKind = r.readByte();
+                    if (tagKind != TAG_KIND_CRC32C) {
+                        throw new ProtocolException("Unsupported entity-tag kind: " + tagKind);
+                    }
                     tags.add(new CandyPrecondition.ContentTag(r.readInt(), r.readVarInt()));
                 }
                 yield new CandyPrecondition.EntityTags(false, tags);

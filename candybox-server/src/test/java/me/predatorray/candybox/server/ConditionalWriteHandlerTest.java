@@ -185,4 +185,28 @@ class ConditionalWriteHandlerTest {
             assertThat(head(h, dst).crc32c()).isEqualTo(srcTag.crc32c());
         }
     }
+
+    @Test
+    void aRenameRelayIsNeverClaimedByAConditionalPut() {
+        try (CandyboxNode node = node(new InMemoryCoordinationService())) {
+            node.createBox(BoxName.of(BOX), PARTITIONS);
+            RequestHandler h = node.requestHandler();
+            String src = keyIn(0, "src");
+            String dst = keyIn(1, "dst");
+            put(h, src, "source", CandyPrecondition.NONE);
+            var prepared = (Message.CandyLocatorResponse) call(h,
+                    new Message.PrepareRenameRequest(BOX, src, dst, 1, "rename-token"));
+
+            Message rejected = call(h, new Message.ZeroCopyPutRequest(BOX, dst, 0,
+                    prepared.relayToken(), null, List.of(), "rename-token",
+                    CandyPrecondition.MUST_NOT_EXIST));
+            assertThat(rejected).isInstanceOf(Message.ErrorResponse.class);
+            assertThat(((Message.ErrorResponse) rejected).message())
+                    .contains("cannot carry a precondition");
+
+            // The relay was not claimed, so the unconditional rename step still completes.
+            assertThat(call(h, new Message.ZeroCopyPutRequest(BOX, dst, 0, prepared.relayToken(),
+                    null, List.of(), "rename-token"))).isInstanceOf(Message.HeadCandyResponse.class);
+        }
+    }
 }

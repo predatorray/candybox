@@ -49,5 +49,8 @@ class EtagTest {
                 "\"ffffffff00000000000000008f3a2b1c\"", "different-" + Etag.of(1)}) {
             assertThat(Etag.parseTag(bad)).as(String.valueOf(bad)).isEqualTo(unmatchable);
         }
+        // Weak comparison (If-None-Match) ignores the W/ prefix; strong comparison does not.
+        assertThat(Etag.parseTag("W/" + Etag.of(0x1234, 1), true)).isEqualTo(
+                new me.predatorray.candybox.common.CandyPrecondition.ContentTag(0x1234, 1));
     }
 }

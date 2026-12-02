@@ -59,17 +59,32 @@ Conditional writes are evaluated by the key's partition owner against the live
 object, atomically with the write, so concurrent writers through different
 gateways cannot both pass a check. A failed check returns `412 PreconditionFailed`
 ("At least one of the pre-conditions you specified did not hold") and writes
-nothing; a failed CompleteMultipartUpload leaves the upload open. As on AWS,
+nothing; a failed CompleteMultipartUpload leaves the upload open.
 `If-Match` (including `*`) against a missing key returns `404 NoSuchKey` on
-PutObject and CompleteMultipartUpload, `412` on CopyObject, and `204` on
-DeleteObject (and a `Deleted` entry in DeleteObjects). ETags compare in the
-CRC32C form described above; an entity tag the gateway could not have produced,
-including a weak `W/` tag, never matches. `x-amz-copy-source-if-modified-since`
-and `-if-unmodified-since` compare at whole seconds, and an unparseable date is
-ignored. Because the check and commit share the owner's write lock, the gateway
-never returns `409 ConditionalRequestConflict`. These claims rest on gateway, node
-and integration tests; the recorded calibration below predates them, so the
-allowlist does not yet include the suite's conditional-write tests.
+PutObject and CompleteMultipartUpload, as AWS documents and ceph s3-tests
+assert. On DeleteObject it returns `412 PreconditionFailed`, and DeleteObjects
+reports a per-key `PreconditionFailed` error. That follows AWS's documentation
+for general purpose buckets and the OpenDAL behavior tests. It deliberately
+diverges from Ceph RGW: ceph s3-tests `test_delete_object_if_match` and
+`test_delete_objects_if_match` (marked `fails_on_aws`) expect `204` there and are
+expected to fail. `412` for `If-Match` against a missing CopyObject destination is
+a chosen behavior (OpenDAL expects it), not verified against AWS. ETags compare
+in the CRC32C form described above, so `If-Match` is a 32-bit content check: a
+different object with the same CRC32C would match. An entity tag the gateway
+could not have produced never matches. `If-Match` uses strong comparison (a weak
+`W/` tag never matches) and `If-None-Match` weak comparison.
+`x-amz-copy-source-if-modified-since` and `-if-unmodified-since` compare at whole
+seconds, and an unparseable date is ignored. Unlike AWS, an ETag-valued
+condition does not additionally require read permission on the object, so a
+caller with only write access can learn whether a guessed ETag matches. Because
+the check and commit share the owner's write lock, the gateway never returns
+`409 ConditionalRequestConflict`. As on AWS, an ambiguous failure (a timeout or
+503 after the write may have committed) followed by an SDK retry of an
+`If-None-Match: *` write or completion can return `412` even though the first
+attempt won. Create-only commit protocols should re-read the object to resolve
+it. These claims rest on gateway, node and integration tests. The recorded
+calibration below predates them, so the allowlist does not yet include the
+suite's conditional-write tests.
 
 A request carrying an S3 subresource query parameter that the gateway does not
 implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,

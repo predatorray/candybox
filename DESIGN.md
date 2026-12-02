@@ -344,14 +344,18 @@ consults range tombstones across all tables rather than pruning by point range.
   `409 ConditionalRequestConflict`. A fenced owner whose stale view passes the check still cannot
   commit (its WAL append fails). Entity tags are content tags: `(etagCrc32c, partCount)`, the
   same value the gateway renders as the ETag, so an overwrite with identical bytes keeps the tag
-  (as MD5 ETags do on S3). Tombstoned or range-deleted keys are absent. `If-Match` takes
+  (as MD5 ETags do on S3). That makes `If-Match` a 32-bit check: a different version with the
+  same CRC32C (unlikely by chance, but constructible, since CRC is linear) passes it. On the wire
+  every listed tag is preceded by a tag-kind byte (`0` = CRC32C content tag); a node rejects an
+  unknown kind, so a new ETag form (MD5, #253) adds a kind rather than a body version. Tombstoned or range-deleted keys are absent. `If-Match` takes
   precedence over `If-Unmodified-Since` and `If-None-Match` over `If-Modified-Since`
   (RFC 9110 §13.2.2); dates compare at whole seconds. PUT, DELETE and `CompleteMultipartUpload`
   check the target key; a same-partition copy checks source and destination in one locked step;
   a cross-partition copy checks the source on the source owner when it resolves the relayed
   locator (the exact version copied) and the destination on the destination owner in
   `zeroCopyPut`, which releases the claimed relay at once when the check fails because nothing
-  was appended. `UploadPartCopy` checks the source version it reads (the cross-partition
+  was appended. A rename relay is never claimed by a conditional put (renames commit
+  unconditionally), so such a request fails instead of dropping its condition. `UploadPartCopy` checks the source version it reads (the cross-partition
   fallback sends the condition with its range read). A failure is `ErrorResponse` type
   `PreconditionFailedException`, message prefixed `ABSENT:` (an `If-Match` on a missing key) or
   `MISMATCH:`; nothing is written and an open multipart upload stays open. Requests carrying a

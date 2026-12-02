@@ -78,15 +78,28 @@ final class Etag {
      * Parses one entity tag from a conditional header ({@code If-Match}, {@code If-None-Match},
      * {@code x-amz-copy-source-if-match}, a DeleteObjects {@code <ETag>}) into the content tag the
      * node compares. Strict, unlike {@link #parseCrc32cHex}: only the exact form {@link #of(int, int)}
-     * produces (quotes optional) parses. Anything else, including a weak {@code W/} tag, is
-     * {@link CandyPrecondition.ContentTag#UNMATCHABLE}, so it fails {@code If-Match} (412) and never
-     * satisfies {@code If-None-Match}, rather than being rejected as a malformed request.
+     * produces (quotes optional) parses. Anything else, including a weak {@code W/} tag under this
+     * strong comparison, is {@link CandyPrecondition.ContentTag#UNMATCHABLE}, so it fails
+     * {@code If-Match} (412) and never matches in {@code If-None-Match}, rather than being rejected
+     * as a malformed request.
      */
     static CandyPrecondition.ContentTag parseTag(String etag) {
+        return parseTag(etag, false);
+    }
+
+    /**
+     * {@link #parseTag(String)}; with {@code weak} the RFC 9110 §8.8.3.2 weak comparison applies,
+     * so a {@code W/} prefix is ignored (used for {@code If-None-Match}, never for
+     * {@code If-Match}, which needs strong comparison).
+     */
+    static CandyPrecondition.ContentTag parseTag(String etag, boolean weak) {
         if (etag == null) {
             return CandyPrecondition.ContentTag.UNMATCHABLE;
         }
         String s = etag.trim();
+        if (weak && s.startsWith("W/")) {
+            s = s.substring(2);
+        }
         if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
             s = s.substring(1, s.length() - 1);
         }
@@ -103,7 +116,7 @@ final class Etag {
                 return CandyPrecondition.ContentTag.UNMATCHABLE; // "<crc>-1" is never produced
             }
         }
-        if (s.length() != 32 || !s.chars().allMatch(Etag::isLowerHex)
+        if (s.length() != 32 || !s.chars().allMatch(Etag::isHex)
                 || !s.startsWith("000000000000000000000000")) {
             return CandyPrecondition.ContentTag.UNMATCHABLE;
         }
@@ -114,7 +127,7 @@ final class Etag {
         return c >= '0' && c <= '9';
     }
 
-    private static boolean isLowerHex(int c) {
+    private static boolean isHex(int c) {
         return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 

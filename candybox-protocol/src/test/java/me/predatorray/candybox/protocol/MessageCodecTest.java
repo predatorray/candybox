@@ -99,6 +99,17 @@ class MessageCodecTest {
                 .writeByte(2).writeVarInt(CandyPrecondition.EntityTags.MAX_TAGS + 1);
         assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY,
                 oversized.toByteArray()))).isInstanceOf(ProtocolException.class);
+
+        // Each listed tag carries a kind byte; a kind this node does not know is rejected, so a
+        // newer ETag form can never be compared as if it were a CRC32C tag.
+        var unknownKind = new me.predatorray.candybox.common.serial.BinaryWriter(16);
+        unknownKind.writeByte(3).writeString("box").writeString("k")
+                .writeByte(2).writeVarInt(1).writeByte(1).writeInt(7).writeVarInt(1)
+                .writeByte(0).writeLong(CandyPrecondition.NO_DATE)
+                .writeLong(CandyPrecondition.NO_DATE);
+        assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY,
+                unknownKind.toByteArray()))).isInstanceOf(ProtocolException.class)
+                .hasMessageContaining("entity-tag kind");
     }
 
     @Test

@@ -628,6 +628,8 @@ final class NodeRequestHandler implements RequestHandler {
                         } catch (PreconditionFailedException notCopied) {
                             // Rejected before any append, so no locator references the relayed
                             // parts: release the claim and its pins now, not at the next handover.
+                            // A caller retrying after a lost 412 then gets "unknown relay" (400)
+                            // and must restart from the locator request.
                             node.completeLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), relay);
                             throw notCopied;
                         }
@@ -844,10 +846,14 @@ final class NodeRequestHandler implements RequestHandler {
                 && RELAY_TOKEN.matcher(m.relayToken()).matches()
                 ? node.claimLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), m.dstKey(), engine,
                         r -> r.requester().equals(principal.toString())
-                                && (!r.isRename() || r.dstKey().equals(m.dstKey())))
+                                && (!r.isRename() || r.dstKey().equals(m.dstKey()))
+                                // A rename commits unconditionally; never claim one for a
+                                // conditional put (the condition must not be dropped).
+                                && (!r.isRename() || m.precondition().isNone()))
                 : Optional.empty();
-        return relay.orElseThrow(
-                () -> new ValidationException("Unknown or expired locator relay"));
+        return relay.orElseThrow(() -> new ValidationException(m.precondition().isNone()
+                ? "Unknown or expired locator relay"
+                : "Unknown or expired locator relay (a rename relay cannot carry a precondition)"));
     }
 
     /**

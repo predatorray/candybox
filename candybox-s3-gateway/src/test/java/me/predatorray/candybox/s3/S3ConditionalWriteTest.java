@@ -135,6 +135,8 @@ class S3ConditionalWriteTest {
         assertThat(put("k", "v2", headers("If-Match", "*")).status()).isEqualTo(200);
         // If-None-Match with a tag (not only *) is honored: it fails only on a match.
         put("k", "v3", headers("If-None-Match", etag("k"))).assertPreconditionFailed();
+        // If-None-Match uses weak comparison (RFC 9110), so W/ on the current tag still matches.
+        put("k", "v3", headers("If-None-Match", "W/" + etag("k"))).assertPreconditionFailed();
         assertThat(put("k", "v3", headers("If-None-Match", "\"badetag\"")).status()).isEqualTo(200);
     }
 
@@ -239,11 +241,11 @@ class S3ConditionalWriteTest {
         assertThat(content("k")).isEqualTo("v2");
         assertThat(send(HttpMethod.DELETE, "/b/k", headers("If-Match", etag("k")), null).status())
                 .isEqualTo(204);
-        // As on AWS (ceph s3-tests test_delete_object_if_match), a missing key is still 204.
-        assertThat(send(HttpMethod.DELETE, "/b/k", headers("If-Match", v1), null).status())
-                .isEqualTo(204);
-        assertThat(send(HttpMethod.DELETE, "/b/k", headers("If-Match", "*"), null).status())
-                .isEqualTo(204);
+        // If-Match (including *) against a missing key fails: AWS documents 412 for general
+        // purpose buckets, and OpenDAL test_delete_with_if_match_missing expects it. (Ceph RGW
+        // answers 204; its test_delete_object_if_match is marked fails_on_aws.)
+        send(HttpMethod.DELETE, "/b/k", headers("If-Match", v1), null).assertPreconditionFailed();
+        send(HttpMethod.DELETE, "/b/k", headers("If-Match", "*"), null).assertPreconditionFailed();
         // An unconditional delete of a missing key stays idempotent.
         assertThat(send(HttpMethod.DELETE, "/b/k", Map.of(), null).status()).isEqualTo(204);
     }
@@ -267,9 +269,11 @@ class S3ConditionalWriteTest {
         assertThat(content("stale")).isEqualTo("s2");
         assertThat(store.listCandies("b", "match", null, null, 10).entries()).isEmpty();
 
-        // A per-object ETag against a key that no longer exists is reported as deleted.
+        // A per-object ETag against a key that no longer exists is a per-key error.
         Response again = send(HttpMethod.POST, "/b?delete", Map.of(),
                 "<Delete><Object><Key>match</Key><ETag>\"badetag\"</ETag></Object></Delete>");
-        assertThat(again.body()).contains("<Deleted><Key>match</Key></Deleted>");
+        assertThat(again.status()).isEqualTo(200);
+        assertThat(again.body()).contains("<Key>match</Key><Code>PreconditionFailed</Code>")
+                .doesNotContain("<Deleted>");
     }
 }

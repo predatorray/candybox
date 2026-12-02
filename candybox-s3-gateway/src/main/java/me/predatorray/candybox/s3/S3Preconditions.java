@@ -46,14 +46,14 @@ final class S3Preconditions {
 
     /** The destination precondition of a write, {@link CandyPrecondition#NONE} if unconditional. */
     static CandyPrecondition destination(HttpHeaders headers) {
-        return of(entityTags(headers.get("If-Match")), entityTags(headers.get("If-None-Match")),
+        return of(entityTags(headers.get("If-Match")), weakEntityTags(headers.get("If-None-Match")),
                 CandyPrecondition.NO_DATE, CandyPrecondition.NO_DATE);
     }
 
     /** The copy-source precondition, {@link CandyPrecondition#NONE} if unconditional. */
     static CandyPrecondition copySource(HttpHeaders headers) {
         return of(entityTags(headers.get("x-amz-copy-source-if-match")),
-                entityTags(headers.get("x-amz-copy-source-if-none-match")),
+                weakEntityTags(headers.get("x-amz-copy-source-if-none-match")),
                 httpDate(headers.get("x-amz-copy-source-if-modified-since")),
                 httpDate(headers.get("x-amz-copy-source-if-unmodified-since")));
     }
@@ -74,6 +74,15 @@ final class S3Preconditions {
 
     /** {@code *} or a comma-separated entity-tag list; {@code null} for an absent/blank header. */
     static CandyPrecondition.EntityTags entityTags(String header) {
+        return entityTags(header, false);
+    }
+
+    /** {@link #entityTags(String)} with weak comparison: the If-None-Match operand. */
+    static CandyPrecondition.EntityTags weakEntityTags(String header) {
+        return entityTags(header, true);
+    }
+
+    private static CandyPrecondition.EntityTags entityTags(String header, boolean weak) {
         if (header == null || header.isBlank()) {
             return null;
         }
@@ -91,7 +100,7 @@ final class S3Preconditions {
                         "At most " + CandyPrecondition.EntityTags.MAX_TAGS
                                 + " entity tags are supported in one condition");
             }
-            tags.add(Etag.parseTag(token));
+            tags.add(Etag.parseTag(token, weak));
         }
         return tags.isEmpty() ? null : new CandyPrecondition.EntityTags(false, tags);
     }

@@ -1072,11 +1072,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 store.deleteCandy(bucket, key, precondition);
             }
         } catch (PreconditionFailedException e) {
-            // As on AWS, an If-Match against a key that does not exist is still a 204: only a
-            // mismatch against a live object fails (412).
-            if (!e.targetAbsent()) {
-                throw e;
-            }
+            // Unlike an unconditional delete, an If-Match against a missing key is not a
+            // success: AWS documents 412 for general purpose buckets (and OpenDAL expects it).
+            // Ceph RGW answers 204 here (s3-tests test_delete_object(s)_if_match, fails_on_aws).
+            throw e;
         } catch (RuntimeException e) {
             // DeleteObject is idempotent in S3: a missing key is still a success.
             S3Exception mapped = ErrorMapper.toS3(e);
