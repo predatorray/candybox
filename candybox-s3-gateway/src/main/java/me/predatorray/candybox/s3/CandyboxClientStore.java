@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import me.predatorray.candybox.client.CandyboxClient;
 import me.predatorray.candybox.client.CandyboxClient.CandyInfo;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.client.CandyboxClient.Listing;
 import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
@@ -126,6 +127,44 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
     @Override
     public void deleteCandy(String box, String key) {
         client.deleteCandy(box, key);
+    }
+
+    @Override
+    public void deleteCandy(String box, String key, CandyPrecondition precondition) {
+        client.deleteCandy(box, key, precondition);
+    }
+
+    @Override
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, String owner, List<String> grants,
+                         CandyPrecondition precondition) {
+        client.putCandy(box, key, data, contentType, userMetadata, null, owner, grants,
+                precondition);
+    }
+
+    @Override
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String owner,
+                               List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition) {
+        return client.copyCandy(box, srcKey, dstKey, null, owner, grants, precondition,
+                sourcePrecondition);
+    }
+
+    @Override
+    public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
+                                         String srcKey, long firstByte, long lastByte,
+                                         long minSourceBytesExclusive,
+                                         CandyPrecondition sourcePrecondition) {
+        return client.uploadPartCopy(box, key, uploadId, partNumber, srcKey, firstByte, lastByte,
+                minSourceBytesExclusive, sourcePrecondition);
+    }
+
+    @Override
+    public CandyInfo completeMultipartUpload(String box, String key, String uploadId,
+                                             List<PartUploadInfo> parts, String owner,
+                                             List<String> grants, CandyPrecondition precondition) {
+        return client.completeMultipartUpload(box, key, uploadId, parts, null, owner, grants,
+                precondition);
     }
 
     @Override

@@ -20,6 +20,7 @@ import me.predatorray.candybox.common.namespace.NamespaceOperation;
 
 import java.util.List;
 import java.util.Map;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Hlc;
 
 /**
@@ -112,9 +113,21 @@ public sealed interface Message {
      */
     record PutCandyRequest(String box, String key, String contentType,
                            Map<String, String> userMetadata, String idempotencyToken,
-                           byte[] data, String owner, List<String> grants) implements Message {
+                           byte[] data, String owner, List<String> grants,
+                           CandyPrecondition precondition) implements Message {
+        public PutCandyRequest {
+            precondition = CandyPrecondition.orNone(precondition);
+        }
+
         public Opcode opcode() {
             return Opcode.PUT_CANDY;
+        }
+
+        public PutCandyRequest(String box, String key, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               byte[] data, String owner, List<String> grants) {
+            this(box, key, contentType, userMetadata, idempotencyToken, data, owner, grants,
+                    CandyPrecondition.NONE);
         }
 
         public PutCandyRequest(String box, String key, String contentType,
@@ -137,9 +150,19 @@ public sealed interface Message {
      * server resolves to {@code [contentLength - lastByte, contentLength - 1]}.
      */
     record RangeGetCandyRequest(String box, String key, long firstByte, long lastByte,
-                                long minSourceBytesExclusive) implements Message {
+                                long minSourceBytesExclusive, CandyPrecondition sourcePrecondition)
+            implements Message {
+        public RangeGetCandyRequest {
+            sourcePrecondition = CandyPrecondition.orNone(sourcePrecondition);
+        }
+
         public RangeGetCandyRequest(String box, String key, long firstByte, long lastByte) {
             this(box, key, firstByte, lastByte, 0);
+        }
+
+        public RangeGetCandyRequest(String box, String key, long firstByte, long lastByte,
+                                    long minSourceBytesExclusive) {
+            this(box, key, firstByte, lastByte, minSourceBytesExclusive, CandyPrecondition.NONE);
         }
 
         public Opcode opcode() {
@@ -153,17 +176,43 @@ public sealed interface Message {
         }
     }
 
-    record DeleteCandyRequest(String box, String key) implements Message {
+    /** {@code precondition} is evaluated by the owner against the live version (If-Match). */
+    record DeleteCandyRequest(String box, String key, CandyPrecondition precondition)
+            implements Message {
+        public DeleteCandyRequest {
+            precondition = CandyPrecondition.orNone(precondition);
+        }
+
+        public DeleteCandyRequest(String box, String key) {
+            this(box, key, CandyPrecondition.NONE);
+        }
+
         public Opcode opcode() {
             return Opcode.DELETE_CANDY;
         }
     }
 
-    /** Owner/grants semantics as in {@link PutCandyRequest}: the copy belongs to the requester. */
+    /**
+     * Owner/grants semantics as in {@link PutCandyRequest}: the copy belongs to the requester.
+     * {@code precondition} applies to the destination, {@code sourcePrecondition} to the source
+     * version that is copied.
+     */
     record CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
-                            String owner, List<String> grants) implements Message {
+                            String owner, List<String> grants, CandyPrecondition precondition,
+                            CandyPrecondition sourcePrecondition) implements Message {
+        public CopyCandyRequest {
+            precondition = CandyPrecondition.orNone(precondition);
+            sourcePrecondition = CandyPrecondition.orNone(sourcePrecondition);
+        }
+
         public Opcode opcode() {
             return Opcode.COPY_CANDY;
+        }
+
+        public CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
+                                String owner, List<String> grants) {
+            this(box, srcKey, dstKey, idempotencyToken, owner, grants, CandyPrecondition.NONE,
+                    CandyPrecondition.NONE);
         }
 
         public CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken) {
@@ -185,7 +234,16 @@ public sealed interface Message {
      * partition's owner and stashes it in coordination for a zero-copy {@link ZeroCopyPutRequest} on
      * the destination owner. Answered with a {@link CandyLocatorResponse} carrying the relay handle.
      */
-    record GetCandyLocatorRequest(String box, String key) implements Message {
+    record GetCandyLocatorRequest(String box, String key, CandyPrecondition sourcePrecondition)
+            implements Message {
+        public GetCandyLocatorRequest {
+            sourcePrecondition = CandyPrecondition.orNone(sourcePrecondition);
+        }
+
+        public GetCandyLocatorRequest(String box, String key) {
+            this(box, key, CandyPrecondition.NONE);
+        }
+
         public Opcode opcode() {
             return Opcode.GET_CANDY_LOCATOR;
         }
@@ -225,8 +283,19 @@ public sealed interface Message {
      * {@link HeadCandyResponse}.
      */
     record ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
-                              String owner, List<String> grants, String idempotencyToken)
+                              String owner, List<String> grants, String idempotencyToken,
+                              CandyPrecondition precondition)
             implements Message {
+        public ZeroCopyPutRequest {
+            precondition = CandyPrecondition.orNone(precondition);
+        }
+
+        public ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
+                                  String owner, List<String> grants, String idempotencyToken) {
+            this(box, dstKey, srcPartition, relayToken, owner, grants, idempotencyToken,
+                    CandyPrecondition.NONE);
+        }
+
         public Opcode opcode() {
             return Opcode.ZERO_COPY_PUT;
         }
@@ -280,9 +349,21 @@ public sealed interface Message {
     /** Owner/grants semantics as in {@link PutCandyRequest}. */
     record CompleteMultipartUploadRequest(String box, String key, String uploadId,
                                           List<CompletedPart> parts, String idempotencyToken,
-                                          String owner, List<String> grants) implements Message {
+                                          String owner, List<String> grants,
+                                          CandyPrecondition precondition) implements Message {
+        public CompleteMultipartUploadRequest {
+            precondition = CandyPrecondition.orNone(precondition);
+        }
+
         public Opcode opcode() {
             return Opcode.COMPLETE_MULTIPART_UPLOAD;
+        }
+
+        public CompleteMultipartUploadRequest(String box, String key, String uploadId,
+                                              List<CompletedPart> parts, String idempotencyToken,
+                                              String owner, List<String> grants) {
+            this(box, key, uploadId, parts, idempotencyToken, owner, grants,
+                    CandyPrecondition.NONE);
         }
 
         public CompleteMultipartUploadRequest(String box, String key, String uploadId,
@@ -323,10 +404,22 @@ public sealed interface Message {
      */
     record UploadPartCopyRequest(String box, String key, String uploadId, int partNumber,
                                  String srcKey, long firstByte, long lastByte,
-                                 long minSourceBytesExclusive) implements Message {
+                                 long minSourceBytesExclusive, CandyPrecondition sourcePrecondition)
+            implements Message {
+        public UploadPartCopyRequest {
+            sourcePrecondition = CandyPrecondition.orNone(sourcePrecondition);
+        }
+
         public UploadPartCopyRequest(String box, String key, String uploadId, int partNumber,
                                       String srcKey, long firstByte, long lastByte) {
             this(box, key, uploadId, partNumber, srcKey, firstByte, lastByte, 0);
+        }
+
+        public UploadPartCopyRequest(String box, String key, String uploadId, int partNumber,
+                                     String srcKey, long firstByte, long lastByte,
+                                     long minSourceBytesExclusive) {
+            this(box, key, uploadId, partNumber, srcKey, firstByte, lastByte,
+                    minSourceBytesExclusive, CandyPrecondition.NONE);
         }
 
         public Opcode opcode() {

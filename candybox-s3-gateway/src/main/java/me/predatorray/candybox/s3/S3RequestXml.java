@@ -34,13 +34,21 @@ import javax.xml.stream.XMLStreamReader;
 final class S3RequestXml {
 
     /** A {@code DeleteObjects} request: the keys to delete and whether the response should be quiet. */
-    record DeleteRequest(List<String> keys, boolean quiet) {
+    record DeleteRequest(List<DeleteObject> objects, boolean quiet) {
+        /** The keys to delete, in request order. */
+        List<String> keys() {
+            return objects.stream().map(DeleteObject::key).toList();
+        }
     }
 
     /**
      * One {@code <Part>} element of a {@code CompleteMultipartUpload} body; {@code checksumCrc32c}
      * is its optional base64 {@code <ChecksumCRC32C>}.
      */
+    /** One {@code <Object>}: its key and optional {@code <ETag>} (an If-Match for that key). */
+    record DeleteObject(String key, String etag) {
+    }
+
     record CompletePart(int partNumber, String etag, String checksumCrc32c) {
     }
 
@@ -66,22 +74,44 @@ final class S3RequestXml {
      * {@link S3Exception} with {@link S3ErrorCode#MALFORMED_XML} if the body is not well-formed.
      */
     static DeleteRequest parseDelete(byte[] body) {
-        List<String> keys = new ArrayList<>();
+        List<DeleteObject> objects = new ArrayList<>();
         boolean quiet = false;
         XMLStreamReader reader = null;
         try {
             reader = INPUT_FACTORY.createXMLStreamReader(new ByteArrayInputStream(body));
+            String key = null;
+            String etag = null;
             while (reader.hasNext()) {
-                if (reader.next() != XMLStreamConstants.START_ELEMENT) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.END_ELEMENT
+                        && "Object".equals(reader.getLocalName())) {
+                    if (key != null) {
+                        objects.add(new DeleteObject(key, etag));
+                    }
+                    key = null;
+                    etag = null;
+                    continue;
+                }
+                if (event != XMLStreamConstants.START_ELEMENT) {
                     continue;
                 }
                 switch (reader.getLocalName()) {
-                    case "Key" -> keys.add(reader.getElementText());
+                    case "Key" -> {
+                        if (key != null) {
+                            objects.add(new DeleteObject(key, etag)); // keys without <Object>
+                            etag = null;
+                        }
+                        key = reader.getElementText();
+                    }
+                    case "ETag" -> etag = reader.getElementText().trim();
                     case "Quiet" -> quiet = Boolean.parseBoolean(reader.getElementText().trim());
                     default -> { /* Delete, Object, and any unknown elements: descend/ignore. */ }
                 }
             }
-            return new DeleteRequest(keys, quiet);
+            if (key != null) {
+                objects.add(new DeleteObject(key, etag)); // a <Key> outside any <Object>
+            }
+            return new DeleteRequest(objects, quiet);
         } catch (XMLStreamException e) {
             throw new S3Exception(S3ErrorCode.MALFORMED_XML, "Malformed DeleteObjects body", e);
         } finally {

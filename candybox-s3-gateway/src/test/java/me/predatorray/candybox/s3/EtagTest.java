@@ -35,4 +35,22 @@ class EtagTest {
         assertThat(Etag.unquoted(0xffffffff)).isEqualTo("000000000000000000000000ffffffff");
         assertThat(Etag.unquoted(0)).isEqualTo("00000000000000000000000000000000");
     }
+
+    @Test
+    void parseTagAcceptsOnlyTheFormsEtagProduces() {
+        var single = Etag.parseTag(Etag.of(0x8f3a2b1c, 1));
+        assertThat(single).isEqualTo(new me.predatorray.candybox.common.CandyPrecondition.ContentTag(
+                0x8f3a2b1c, 1));
+        assertThat(Etag.parseTag(Etag.unquoted(0x1234, 3)))
+                .isEqualTo(new me.predatorray.candybox.common.CandyPrecondition.ContentTag(0x1234, 3));
+        var unmatchable = me.predatorray.candybox.common.CandyPrecondition.ContentTag.UNMATCHABLE;
+        for (String bad : new String[]{null, "", "\"missing-etag\"", "W/\"" + Etag.unquoted(1) + "\"",
+                "\"8f3a2b1c\"", "\"" + Etag.unquoted(1) + "-1\"", "\"" + Etag.unquoted(1) + "-x\"",
+                "\"ffffffff00000000000000008f3a2b1c\"", "different-" + Etag.of(1)}) {
+            assertThat(Etag.parseTag(bad)).as(String.valueOf(bad)).isEqualTo(unmatchable);
+        }
+        // Weak comparison (If-None-Match) ignores the W/ prefix; strong comparison does not.
+        assertThat(Etag.parseTag("W/" + Etag.of(0x1234, 1), true)).isEqualTo(
+                new me.predatorray.candybox.common.CandyPrecondition.ContentTag(0x1234, 1));
+    }
 }
