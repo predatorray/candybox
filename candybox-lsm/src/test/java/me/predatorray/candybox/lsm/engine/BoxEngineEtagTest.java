@@ -203,6 +203,32 @@ class BoxEngineEtagTest {
         assertThat(last.etag()).isEqualTo(put.etag());
     }
 
+    @Test
+    void metadataReplacingCopiesKeepTheStoredEtagAndExtensions() {
+        engine = BoxEngine.createNew(box, config, store, 1, new ManualClock(1000), 1L);
+        engine.putCandy(CandyKey.of("src"), bytes("abc"), "text/plain", Map.of("a", "1"), null);
+        LocatorExtension unknown = new LocatorExtension(9, new byte[] {7});
+        CandyLocator put = engine.resolveLocator(CandyKey.of("src"));
+        engine.zeroCopyPut(CandyKey.of("k"), put.parts(), "text/plain", Map.of("a", "1"), 0,
+                ObjectAcl.NONE, put.etag(), List.of(unknown), null, null);
+
+        // In place, then to another key: the content is unchanged, so are the ETag and extensions.
+        engine.copyCandy(CandyKey.of("k"), CandyKey.of("k"), null, ObjectAcl.NONE, acl -> { },
+                CandyPrecondition.NONE, CandyPrecondition.NONE, "text/html", Map.of("b", "2"));
+        engine.copyCandy(CandyKey.of("k"), CandyKey.of("other"), null, ObjectAcl.NONE, acl -> { },
+                CandyPrecondition.NONE, CandyPrecondition.NONE, "image/png", Map.of("c", "3"));
+        engine.flush();
+
+        for (String key : List.of("k", "other")) {
+            CandyLocator copied = engine.resolveLocator(CandyKey.of(key));
+            assertThat(copied.etag()).as(key).isEqualTo(put.etag());
+            assertThat(copied.extensions()).as(key).containsExactly(unknown);
+        }
+        assertThat(engine.headCandy(CandyKey.of("k")).contentType()).isEqualTo("text/html");
+        assertThat(engine.headCandy(CandyKey.of("other")).userMetadata()).isEqualTo(Map.of("c", "3"));
+        assertThat(engine.headCandy(CandyKey.of("k")).etag()).isEqualTo(put.etag());
+    }
+
     private static CandyPrecondition ifMatch(CandyPrecondition.ContentTag tag) {
         return CandyPrecondition.ifMatch(tag);
     }

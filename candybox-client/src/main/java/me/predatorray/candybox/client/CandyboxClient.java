@@ -671,11 +671,29 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
                                String owner, List<String> grants, CandyPrecondition precondition,
                                CandyPrecondition sourcePrecondition) {
+        return copyCandy(box, srcKey, dstKey, idempotencyToken, owner, grants, precondition,
+                sourcePrecondition, null, null);
+    }
+
+    /**
+     * Conditional copy whose destination takes {@code contentType}/{@code userMetadata} instead of
+     * the source's when {@code userMetadata} is non-null (S3 metadata directive {@code REPLACE}).
+     * Such a copy may also target {@code srcKey} itself, updating its metadata in place without
+     * rewriting the bytes. A null {@code userMetadata} keeps the source's metadata. A replacing
+     * copy uses a request body version that nodes predating replacement reject, so it fails
+     * rather than silently keeping the source's metadata.
+     */
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition, String contentType,
+                               Map<String, String> userMetadata) {
         List<String> g = grants == null ? List.of() : grants;
+        Message.MetadataReplacement replacement = userMetadata == null ? null
+                : new Message.MetadataReplacement(contentType, userMetadata);
         if (partitionFor(box, srcKey) == partitionFor(box, dstKey)) {
             return copyOrRename(box, srcKey, new Message.CopyCandyRequest(BoxName.of(box).value(),
                     CandyKey.of(srcKey).value(), CandyKey.of(dstKey).value(), idempotencyToken,
-                    owner, g, precondition, sourcePrecondition));
+                    owner, g, precondition, sourcePrecondition, replacement));
         }
         // Cross-partition zero-copy: the source owner stashes its locator, the destination owner
         // points the new key at the same segments.
@@ -684,7 +702,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                         CandyKey.of(srcKey).value(), sourcePrecondition));
         return zeroCopyPut(box, dstKey, new Message.ZeroCopyPutRequest(BoxName.of(box).value(),
                 CandyKey.of(dstKey).value(), partitionFor(box, srcKey), loc.relayToken(), owner, g,
-                idempotencyToken, precondition));
+                idempotencyToken, precondition, replacement));
     }
 
     /**

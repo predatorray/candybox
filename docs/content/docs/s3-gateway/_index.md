@@ -54,7 +54,7 @@ headers or fields.
 
 The gateway's S3 compatibility is verified against the industry-standard
 [`ceph/s3-tests`](https://github.com/ceph/s3-tests) suite. The latest calibration runs the gateway
-with **SigV4 auth + S3 ACLs enabled**: **192 / 838** boto3 functional tests pass, zero suite errors.
+with **SigV4 auth + S3 ACLs enabled**: **205 / 838** boto3 functional tests pass, zero suite errors.
 The extra passes over an unauthenticated gateway are the multi-user / ACL / cross-account-access tests
 that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket_*`, anonymous-access
 and bad-auth checks).

@@ -23,11 +23,14 @@ import java.util.Map;
 import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ManualClock;
+import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.config.CandyboxConfig;
 import me.predatorray.candybox.common.exception.BusyException;
 import me.predatorray.candybox.common.exception.CandyNotFoundException;
 import me.predatorray.candybox.common.exception.FencedException;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.lsm.manifest.ManifestState;
 import org.junit.jupiter.api.AfterEach;
@@ -294,6 +297,57 @@ class BoxEngineTest {
         // Zero-copy: no new Syrup ledger was written for the copy.
         engine.flush();
         assertThat(engine.manifestState().referencedSyrups()).hasSize(syrupsBefore);
+    }
+
+    @Test
+    void copyWithMetadataReplacementStampsNewMetadataOverSharedParts() {
+        engine = BoxEngine.createNew(box, CandyboxConfig.defaults(), store, 1, new ManualClock(1000), 1L);
+        engine.putCandy(CandyKey.of("src"), bytes("payload"), "text/plain", Map.of("k", "v"), null);
+
+        CandyMetadata copy = engine.copyCandy(CandyKey.of("src"), CandyKey.of("dst"), null,
+                ObjectAcl.NONE, acl -> { }, CandyPrecondition.NONE, CandyPrecondition.NONE, "image/png",
+                Map.of("n", "w"));
+
+        assertThat(copy.contentType()).isEqualTo("image/png");
+        assertThat(copy.userMetadata()).isEqualTo(Map.of("n", "w"));
+        assertThat(engine.getCandy(CandyKey.of("dst"))).isEqualTo(bytes("payload"));
+        // The source keeps its own metadata.
+        assertThat(engine.headCandy(CandyKey.of("src")).contentType()).isEqualTo("text/plain");
+        assertThat(engine.headCandy(CandyKey.of("src")).userMetadata()).isEqualTo(Map.of("k", "v"));
+    }
+
+    @Test
+    void selfCopyIsAllowedOnlyAsMetadataReplacement() {
+        engine = BoxEngine.createNew(box, CandyboxConfig.defaults(), store, 1, new ManualClock(1000), 1L);
+        CandyMetadata original = engine.putCandy(CandyKey.of("k"), bytes("payload"), "text/plain",
+                Map.of("old", "1"), null);
+
+        CandyMetadata updated = engine.copyCandy(CandyKey.of("k"), CandyKey.of("k"), null,
+                ObjectAcl.NONE, acl -> { }, CandyPrecondition.NONE, CandyPrecondition.NONE, "text/html",
+                Map.of("new", "2"));
+
+        assertThat(updated.hlc()).isGreaterThan(original.hlc());
+        assertThat(updated.crc32c()).isEqualTo(original.crc32c());
+        assertThat(engine.getCandy(CandyKey.of("k"))).isEqualTo(bytes("payload"));
+        assertThat(engine.headCandy(CandyKey.of("k")).contentType()).isEqualTo("text/html");
+        assertThat(engine.headCandy(CandyKey.of("k")).userMetadata()).isEqualTo(Map.of("new", "2"));
+        assertThatThrownBy(() -> engine.copyCandy(CandyKey.of("k"), CandyKey.of("k"), null,
+                ObjectAcl.NONE, acl -> { }, CandyPrecondition.NONE, CandyPrecondition.NONE, null, null))
+                .isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> engine.renameCandy(CandyKey.of("k"), CandyKey.of("k"), null))
+                .isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void metadataReplacingCopyStillEvaluatesPreconditions() {
+        engine = BoxEngine.createNew(box, CandyboxConfig.defaults(), store, 1, new ManualClock(1000), 1L);
+        engine.putCandy(CandyKey.of("k"), bytes("payload"), "text/plain", Map.of("old", "1"), null);
+
+        assertThatThrownBy(() -> engine.copyCandy(CandyKey.of("k"), CandyKey.of("k"), null,
+                ObjectAcl.NONE, acl -> { }, CandyPrecondition.MUST_NOT_EXIST, CandyPrecondition.NONE,
+                "text/html", Map.of("new", "2")))
+                .isInstanceOf(PreconditionFailedException.class);
+        assertThat(engine.headCandy(CandyKey.of("k")).userMetadata()).isEqualTo(Map.of("old", "1"));
     }
 
     @Test
