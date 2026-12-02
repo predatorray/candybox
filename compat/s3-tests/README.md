@@ -279,14 +279,27 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-11-30T20:07:58Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19711` (the CI Compose stack with
+The checked-in header records **2026-12-02T07:17:33Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19747` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-192 passed, 552 failed, 94 skipped, with no collection or fixture errors. There
-are **192** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**22% (192/838)** (integer percentage rounded down).
+204 passed, 540 failed, 94 skipped, with no collection or fixture errors. There
+are **204** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**24% (204/838)** (integer percentage rounded down).
 
-**Changes from the 2026-11-30T06:00:45Z calibration (same suite revision).**
+**Changes from the 2026-11-30T20:07:58Z calibration (same suite revision).**
+Nothing was removed. Twelve tests were added. This is the first calibration
+since conditional writes (#242) and CopyObject metadata replacement (#247):
+- Conditional writes: `test_put_object_if_match`,
+  `test_put_object_ifmatch_failed`, `test_put_object_ifmatch_nonexisted_failed`,
+  `test_put_object_ifnonmatch_failed`,
+  `test_put_object_ifnonmatch_overwrite_existed_failed`,
+  `test_multipart_put_object_if_match`, `test_delete_objects_if_match`,
+  `test_copy_object_ifmatch_failed`, `test_copy_object_ifnonematch_good`
+- `x-amz-metadata-directive`: `test_object_copy_replacing_metadata`,
+  `test_object_copy_to_itself`, `test_object_copy_to_itself_with_metadata`
+
+**Changes in the 2026-11-30T20:07:58Z calibration, compared with the
+2026-11-30T06:00:45Z one (same suite revision).**
 
 Removed: 14 SSE tests that passed only because the gateway ignored SSE request
 headers and stored plaintext. They now get `501 NotImplemented` (SSE-S3 / SSE-KMS)

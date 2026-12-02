@@ -93,7 +93,7 @@ LSM internals and time-series charts. The same process serves a JSON API under `
 ### S3 compatibility
 
 The gateway is tested against the [`ceph/s3-tests`](https://github.com/ceph/s3-tests) suite. With
-SigV4 auth and ACLs enabled, 192 of 838 boto3 functional tests pass. Versioning, SSE, POST object,
+SigV4 auth and ACLs enabled, 204 of 838 boto3 functional tests pass. Versioning, SSE, POST object,
 lifecycle, bucket policy, CORS, tagging, Object Lock and conditional GET are not implemented yet;
 requests for unimplemented subresources return `501 NotImplemented`, and requests that ask for
 SSE are rejected rather than stored unencrypted. The per-family breakdown

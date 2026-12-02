@@ -6,8 +6,8 @@
 #     compat/s3-tests/run.sh
 #
 # suite ref : 5522d1c (5522d1c)
-# endpoint  : http://127.0.0.1:19711
-# calibrated: 2026-11-30T20:07:58Z
+# endpoint  : http://127.0.0.1:19747
+# calibrated: 2026-12-02T07:17:33Z
 #
 s3tests/functional/test_s3.py::test_100_continue_error_retry
 s3tests/functional/test_s3.py::test_abort_multipart_upload
@@ -122,8 +122,11 @@ s3tests/functional/test_s3.py::test_bucket_listv2_startafter_unreadable
 s3tests/functional/test_s3.py::test_bucket_notexist
 s3tests/functional/test_s3.py::test_buckets_create_then_list
 s3tests/functional/test_s3.py::test_bucketv2_notexist
+s3tests/functional/test_s3.py::test_copy_object_ifmatch_failed
 s3tests/functional/test_s3.py::test_copy_object_ifmatch_good
 s3tests/functional/test_s3.py::test_copy_object_ifnonematch_failed
+s3tests/functional/test_s3.py::test_copy_object_ifnonematch_good
+s3tests/functional/test_s3.py::test_delete_objects_if_match
 s3tests/functional/test_s3.py::test_encryption_key_no_sse_c
 s3tests/functional/test_s3.py::test_encryption_sse_c_invalid_md5
 s3tests/functional/test_s3.py::test_encryption_sse_c_multipart_invalid_chunks_1
@@ -140,6 +143,7 @@ s3tests/functional/test_s3.py::test_list_buckets_invalid_auth
 s3tests/functional/test_s3.py::test_list_multipart_upload
 s3tests/functional/test_s3.py::test_multi_object_delete
 s3tests/functional/test_s3.py::test_multi_objectv2_delete
+s3tests/functional/test_s3.py::test_multipart_put_object_if_match
 s3tests/functional/test_s3.py::test_multipart_upload_contents
 s3tests/functional/test_s3.py::test_multipart_upload_empty
 s3tests/functional/test_s3.py::test_multipart_upload_multiple_sizes
@@ -156,8 +160,11 @@ s3tests/functional/test_s3.py::test_object_copy_canned_acl
 s3tests/functional/test_s3.py::test_object_copy_key_not_found
 s3tests/functional/test_s3.py::test_object_copy_not_owned_bucket
 s3tests/functional/test_s3.py::test_object_copy_not_owned_object_bucket
+s3tests/functional/test_s3.py::test_object_copy_replacing_metadata
 s3tests/functional/test_s3.py::test_object_copy_retaining_metadata
 s3tests/functional/test_s3.py::test_object_copy_same_bucket
+s3tests/functional/test_s3.py::test_object_copy_to_itself
+s3tests/functional/test_s3.py::test_object_copy_to_itself_with_metadata
 s3tests/functional/test_s3.py::test_object_copy_verify_contenttype
 s3tests/functional/test_s3.py::test_object_copy_zero_size
 s3tests/functional/test_s3.py::test_object_delete_key_bucket_gone
@@ -188,10 +195,15 @@ s3tests/functional/test_s3.py::test_put_obj_enc_conflict_bad_enc_kms
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_c_kms
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_c_s3
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_s3_kms
+s3tests/functional/test_s3.py::test_put_object_if_match
+s3tests/functional/test_s3.py::test_put_object_ifmatch_failed
 s3tests/functional/test_s3.py::test_put_object_ifmatch_good
+s3tests/functional/test_s3.py::test_put_object_ifmatch_nonexisted_failed
 s3tests/functional/test_s3.py::test_put_object_ifmatch_overwrite_existed_good
+s3tests/functional/test_s3.py::test_put_object_ifnonmatch_failed
 s3tests/functional/test_s3.py::test_put_object_ifnonmatch_good
 s3tests/functional/test_s3.py::test_put_object_ifnonmatch_nonexisted_good
+s3tests/functional/test_s3.py::test_put_object_ifnonmatch_overwrite_existed_failed
 s3tests/functional/test_s3.py::test_ranged_big_request_response_code
 s3tests/functional/test_s3.py::test_ranged_request_empty_object
 s3tests/functional/test_s3.py::test_ranged_request_invalid_range
