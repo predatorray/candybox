@@ -164,6 +164,11 @@ buffer), so about 27 ms for a 16 MiB PUT, on top of the BookKeeper appends. The 
 hashes a single PUT once for its ETag, reusing the `Content-MD5` check's digest when the client sent
 one. There is no switch to disable MD5 ETags.
 
+S3 CopyObject with `x-amz-metadata-directive: REPLACE` sends copy requests with body version 4,
+which older nodes reject. Upgrade every node before the gateways (or native clients) that issue
+such copies. Do not roll nodes back while those gateways run. If you do, REPLACE copies fail
+with an error instead of succeeding, and plain copies keep working.
+
 Manifest records use format v8; upgraded readers still accept v2–v7. Binaries older than the
 receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
 records; neither can roll back a partition after an upgraded writer has owned it. Follow the

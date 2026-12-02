@@ -44,6 +44,18 @@ public final class MessageCodec {
      * rejects them as an unsupported version instead of silently ignoring the condition.
      */
     private static final byte CONDITIONAL_VERSION = 3;
+    /**
+     * Body version of a copy carrying a metadata replacement (S3 metadata directive REPLACE, #247):
+     * the v1 fields, then the precondition(s) exactly as in {@link #CONDITIONAL_VERSION} (written
+     * even when they are none), then the replacement content type and user metadata. Only
+     * {@code COPY_CANDY} and {@code ZERO_COPY_PUT} accept it and only replacing copies use it, so a
+     * node that predates replacement rejects the copy as an unsupported version instead of
+     * silently keeping the source's metadata.
+     */
+    private static final byte METADATA_REPLACE_VERSION = 4;
+    /** Opcodes that accept a {@link #METADATA_REPLACE_VERSION} body. */
+    private static final java.util.Set<Opcode> METADATA_REPLACE_OPCODES = java.util.EnumSet.of(
+            Opcode.COPY_CANDY, Opcode.ZERO_COPY_PUT);
     /** Opcodes that accept a {@link #CONDITIONAL_VERSION} body. */
     private static final java.util.Set<Opcode> CONDITIONAL_OPCODES = java.util.EnumSet.of(
             Opcode.PUT_CANDY, Opcode.DELETE_CANDY, Opcode.COPY_CANDY,
@@ -70,8 +82,11 @@ public final class MessageCodec {
                 && range.minSourceBytesExclusive() != 0
                 || message instanceof Message.UploadPartCopyRequest copy
                 && copy.minSourceBytesExclusive() != 0;
-        boolean conditional = isConditional(message);
-        w.writeByte(conditional ? CONDITIONAL_VERSION
+        Message.MetadataReplacement replacement = replacementOf(message);
+        // A replacing copy always writes the precondition slots, so its layout is one fixed shape.
+        boolean conditional = isConditional(message) || replacement != null;
+        w.writeByte(replacement != null ? METADATA_REPLACE_VERSION
+                : conditional ? CONDITIONAL_VERSION
                 : constrainedSource ? CONSTRAINED_SOURCE_VERSION : BODY_VERSION);
         if (message instanceof Message.CreateNamespaceBoxRequest m) {
             w.writeString(m.box()).writeVarInt(m.partitionCount());
@@ -141,6 +156,7 @@ public final class MessageCodec {
                 writePrecondition(w, m.precondition());
                 writePrecondition(w, m.sourcePrecondition());
             }
+            if (replacement != null) { writeReplacement(w, replacement); }
         } else if (message instanceof Message.RenameCandyRequest m) {
             w.writeString(m.box());
             w.writeString(m.srcKey());
@@ -167,6 +183,7 @@ public final class MessageCodec {
             writeStrings(w, m.grants());
             writeNullable(w, m.idempotencyToken());
             if (conditional) { writePrecondition(w, m.precondition()); }
+            if (replacement != null) { writeReplacement(w, replacement); }
         } else if (message instanceof Message.CompleteRenameRequest m) {
             w.writeString(m.box());
             w.writeString(m.srcKey());
@@ -390,11 +407,14 @@ public final class MessageCodec {
         boolean accepted = version == BODY_VERSION
                 || version == CONSTRAINED_SOURCE_VERSION && (frame.opcode() == Opcode.RANGE_GET_CANDY
                         || frame.opcode() == Opcode.UPLOAD_PART_COPY)
-                || version == CONDITIONAL_VERSION && CONDITIONAL_OPCODES.contains(frame.opcode());
+                || version == CONDITIONAL_VERSION && CONDITIONAL_OPCODES.contains(frame.opcode())
+                || version == METADATA_REPLACE_VERSION
+                        && METADATA_REPLACE_OPCODES.contains(frame.opcode());
         if (!accepted) {
             throw new ProtocolException("Unsupported message body version: " + version);
         }
-        boolean conditional = version == CONDITIONAL_VERSION;
+        boolean replacing = version == METADATA_REPLACE_VERSION;
+        boolean conditional = version == CONDITIONAL_VERSION || replacing;
         boolean sized = version == CONSTRAINED_SOURCE_VERSION || conditional;
         return switch (frame.opcode()) {
             case CREATE_NAMESPACE_BOX -> new Message.CreateNamespaceBoxRequest(r.readString(), r.readVarInt());
@@ -419,7 +439,8 @@ public final class MessageCodec {
                     readPrecondition(r, conditional));
             case COPY_CANDY -> new Message.CopyCandyRequest(r.readString(), r.readString(),
                     r.readString(), readNullable(r), readNullable(r), readStrings(r),
-                    readPrecondition(r, conditional), readPrecondition(r, conditional));
+                    readPrecondition(r, conditional), readPrecondition(r, conditional),
+                    readReplacement(r, replacing));
             case RENAME_CANDY -> new Message.RenameCandyRequest(r.readString(), r.readString(),
                     r.readString(), readNullable(r));
             case GET_CANDY_LOCATOR -> new Message.GetCandyLocatorRequest(r.readString(),
@@ -430,7 +451,8 @@ public final class MessageCodec {
                     readHlc(r));
             case ZERO_COPY_PUT -> new Message.ZeroCopyPutRequest(r.readString(), r.readString(),
                     r.readVarInt(), r.readString(), readNullable(r), readStrings(r),
-                    readNullable(r), readPrecondition(r, conditional));
+                    readNullable(r), readPrecondition(r, conditional),
+                    readReplacement(r, replacing));
             case COMPLETE_RENAME -> new Message.CompleteRenameRequest(r.readString(), r.readString(),
                     r.readVarInt(), r.readString(), readNullableHlc(r));
             case DELETE_RANGE -> new Message.DeleteRangeRequest(r.readString(), r.readVarInt(),
@@ -576,6 +598,24 @@ public final class MessageCodec {
             a = m.sourcePrecondition();
         }
         return a != null && !a.isNone() || b != null && !b.isNone();
+    }
+
+    private static Message.MetadataReplacement replacementOf(Message message) {
+        if (message instanceof Message.CopyCandyRequest m) {
+            return m.replacement();
+        } else if (message instanceof Message.ZeroCopyPutRequest m) {
+            return m.replacement();
+        }
+        return null;
+    }
+
+    private static void writeReplacement(BinaryWriter w, Message.MetadataReplacement replacement) {
+        writeNullable(w, replacement.contentType());
+        writeMetadata(w, replacement.userMetadata());
+    }
+
+    private static Message.MetadataReplacement readReplacement(BinaryReader r, boolean present) {
+        return present ? new Message.MetadataReplacement(readNullable(r), readMetadata(r)) : null;
     }
 
     private static final int TAGS_ABSENT = 0;

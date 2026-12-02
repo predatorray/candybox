@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.serial.BinaryWriter;
 import org.junit.jupiter.api.Test;
 
 class MessageCodecTest {
@@ -177,6 +178,77 @@ class MessageCodecTest {
         assertThat(out.contentType()).isNull();
         assertThat(out.idempotencyToken()).isNull();
         assertThat(out.userMetadata()).isEmpty();
+    }
+
+    @Test
+    void copyRequestsUseOneVersionPerPreconditionAndReplacementCombination() {
+        CandyPrecondition none = CandyPrecondition.NONE;
+        CandyPrecondition dst = CandyPrecondition.ifMatch(new CandyPrecondition.ContentTag(7, 1));
+        CandyPrecondition src = CandyPrecondition.MUST_NOT_EXIST;
+        var replacement = new Message.MetadataReplacement("text/html", Map.of("a", "1"));
+        record Case(CandyPrecondition dst, CandyPrecondition src,
+                    Message.MetadataReplacement replacement, int version) { }
+        for (Case c : List.of(
+                new Case(none, none, null, 1),
+                new Case(dst, none, null, 3),
+                new Case(none, src, null, 3),
+                new Case(dst, src, null, 3),
+                new Case(none, none, replacement, 4),
+                new Case(dst, none, replacement, 4),
+                new Case(none, src, replacement, 4),
+                new Case(dst, src, replacement, 4))) {
+            Message.CopyCandyRequest copy = new Message.CopyCandyRequest("box", "s", "d", "t",
+                    "User:alice", List.of("User:bob:READ"), c.dst(), c.src(), c.replacement());
+            assertThat(codec.encode(copy).payload()[0]).as("copy %s", c).isEqualTo((byte) c.version());
+            assertThat(roundTrip(copy)).as("copy %s", c).isEqualTo(copy);
+
+            if (c.src() == none) { // a zero-copy put carries only the destination precondition
+                Message.ZeroCopyPutRequest put = new Message.ZeroCopyPutRequest("box", "d", 2,
+                        "relay", "User:alice", List.of(), "t", c.dst(), c.replacement());
+                assertThat(codec.encode(put).payload()[0]).as("put %s", c)
+                        .isEqualTo((byte) c.version());
+                assertThat(roundTrip(put)).as("put %s", c).isEqualTo(put);
+            }
+        }
+
+        // #263's MD5 entity tags (kind 1) ride in the v4 precondition slots unchanged.
+        CandyPrecondition md5 = CandyPrecondition.ifMatch(CandyPrecondition.ContentTag.md5(
+                "5d41402abc4b2a76b9719d911017c592", 2));
+        Message.CopyCandyRequest md5Copy = new Message.CopyCandyRequest("box", "k", "k", null,
+                null, List.of(), md5, md5, replacement);
+        assertThat(codec.encode(md5Copy).payload()[0]).isEqualTo((byte) 4);
+        assertThat(roundTrip(md5Copy)).isEqualTo(md5Copy);
+        Message.ZeroCopyPutRequest md5Put = new Message.ZeroCopyPutRequest("box", "d", 1, "relay",
+                null, List.of(), null, md5, replacement);
+        assertThat(roundTrip(md5Put)).isEqualTo(md5Put);
+        // The response to a replacing copy carries the preserved stored ETag in its trailing block.
+        ObjectEtag etag = new ObjectEtag("5d41402abc4b2a76b9719d911017c592", 2);
+        Message.HeadCandyResponse copied = new Message.HeadCandyResponse(3, "text/html",
+                Map.of("a", "1"), 42, 1000L, 2, etag);
+        assertThat(roundTrip(copied)).isEqualTo(copied);
+
+        // An empty replacement (REPLACE with no Content-Type and no x-amz-meta-*) is still one.
+        Message.CopyCandyRequest empty = (Message.CopyCandyRequest) roundTrip(
+                new Message.CopyCandyRequest("box", "k", "k", null, null, List.of(), none, none,
+                        new Message.MetadataReplacement(null, null)));
+        assertThat(empty.replacement()).isEqualTo(new Message.MetadataReplacement(null, Map.of()));
+
+        // Replacement-free requests stay byte-identical to the pre-replacement v1 encoding.
+        assertThat(codec.encode(new Message.CopyCandyRequest("box", "a", "b", "t")).payload())
+                .isEqualTo(new BinaryWriter(16).writeByte(1).writeString("box").writeString("a")
+                        .writeString("b").writeBoolean(true).writeString("t").writeBoolean(false)
+                        .writeVarInt(0).toByteArray());
+    }
+
+    @Test
+    void metadataReplaceVersionIsRejectedForOtherOpcodes() {
+        // A v4 body is only defined for COPY_CANDY / ZERO_COPY_PUT; anywhere else it fails closed,
+        // which is also what a node predating replacement does for every opcode.
+        byte[] payload = codec.encode(new Message.DeleteCandyRequest("box", "k")).payload().clone();
+        payload[0] = 4;
+        assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY, payload)))
+                .isInstanceOf(ProtocolException.class)
+                .hasMessageContaining("Unsupported message body version: 4");
     }
 
     @Test

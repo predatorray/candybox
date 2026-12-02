@@ -25,6 +25,7 @@ import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.auth.Principal;
 import me.predatorray.candybox.common.auth.StandardAuthorizer;
 import me.predatorray.candybox.common.exception.CandyboxException;
@@ -365,6 +366,53 @@ class NodeRequestHandlerTest {
                 assertThat(((Message.ErrorResponse) response).message())
                         .contains("Cross-partition");
             }
+        }
+    }
+
+    @Test
+    void copyWithMetadataReplacementUpdatesInPlaceAndAcrossPartitions() {
+        try (CandyboxNode node = new CandyboxNode(1, config(), new InMemoryLedgerStore(),
+                new InMemoryCoordinationService(), new ManualClock(1000))) {
+            RequestHandler handler = node.requestHandler();
+            roundTrip(handler, new Message.CreateBoxRequest("meta-box", 4));
+            String src = keyInPartition(0, 4);
+            String dst = keyInPartition(3, 4);
+            roundTrip(handler, new Message.PutCandyRequest("meta-box", src, "text/plain",
+                    Map.of("old", "1"), null, bytes("payload")));
+
+            Message.HeadCandyResponse original = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("meta-box", src));
+            assertThat(original.etag()).isNotNull();
+
+            // A plain self-copy is still refused; a replacing one updates the metadata in place.
+            assertThat(roundTrip(handler, new Message.CopyCandyRequest("meta-box", src, src, null)))
+                    .isInstanceOf(Message.ErrorResponse.class);
+            Message inPlace = roundTrip(handler, new Message.CopyCandyRequest("meta-box", src, src,
+                    null, null, List.of(), CandyPrecondition.NONE, CandyPrecondition.NONE,
+                    new Message.MetadataReplacement("text/html", Map.of("new", "2"))));
+            assertThat(inPlace).isInstanceOf(Message.HeadCandyResponse.class);
+            Message.HeadCandyResponse head = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("meta-box", src));
+            assertThat(head.contentType()).isEqualTo("text/html");
+            assertThat(head.userMetadata()).isEqualTo(Map.of("new", "2"));
+            assertThat(head.etag()).isEqualTo(original.etag()); // same bytes, same stored ETag
+            assertThat(((Message.CandyDataResponse) roundTrip(handler,
+                    new Message.GetCandyRequest("meta-box", src))).data()).isEqualTo(bytes("payload"));
+
+            // Cross-partition copy: the replacement rides on the zero-copy put.
+            String relay = ((Message.CandyLocatorResponse) roundTrip(handler,
+                    new Message.GetCandyLocatorRequest("meta-box", src))).relayToken();
+            Message copied = roundTrip(handler, new Message.ZeroCopyPutRequest("meta-box", dst, 0,
+                    relay, null, List.of(), null, CandyPrecondition.NONE,
+                    new Message.MetadataReplacement("image/png", Map.of("x", "y"))));
+            assertThat(copied).isInstanceOf(Message.HeadCandyResponse.class);
+            head = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("meta-box", dst));
+            assertThat(head.contentType()).isEqualTo("image/png");
+            assertThat(head.userMetadata()).isEqualTo(Map.of("x", "y"));
+            assertThat(head.etag()).isEqualTo(original.etag());
+            assertThat(((Message.CandyDataResponse) roundTrip(handler,
+                    new Message.GetCandyRequest("meta-box", dst))).data()).isEqualTo(bytes("payload"));
         }
     }
 

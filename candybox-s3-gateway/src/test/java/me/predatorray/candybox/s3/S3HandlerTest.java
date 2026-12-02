@@ -119,6 +119,104 @@ class S3HandlerTest {
         assertThat(get("/photos/copy.txt").body).isEqualTo("meow");
     }
 
+    @Test
+    void copyObjectDefaultDirectiveKeepsSourceMetadata() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8), h -> {
+            h.set("Content-Type", "text/plain");
+            h.set("x-amz-meta-color", "grey");
+        });
+        Response c = put("/photos/copy.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/cat.txt");
+            h.set("Content-Type", "image/png");
+            h.set("x-amz-meta-color", "black");
+        });
+        assertThat(c.status).as(c.body).isEqualTo(200);
+        Response h = head("/photos/copy.txt");
+        assertThat(h.header("Content-Type")).isEqualTo("text/plain");
+        assertThat(h.header("x-amz-meta-color")).isEqualTo("grey");
+    }
+
+    @Test
+    void copyObjectReplaceDirectiveAppliesRequestMetadata() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8), h -> {
+            h.set("Content-Type", "text/plain");
+            h.set("x-amz-meta-color", "grey");
+        });
+        Response c = put("/photos/copy.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/cat.txt");
+            h.set("x-amz-metadata-directive", "REPLACE");
+            h.set("Content-Type", "image/png");
+            h.set("x-amz-meta-size", "small");
+        });
+        assertThat(c.status).as(c.body).isEqualTo(200);
+        Response h = head("/photos/copy.txt");
+        assertThat(h.header("Content-Type")).isEqualTo("image/png");
+        assertThat(h.header("x-amz-meta-size")).isEqualTo("small");
+        assertThat(h.header("x-amz-meta-color")).isNull();
+        assertThat(get("/photos/copy.txt").body).isEqualTo("meow");
+        // The source is untouched.
+        assertThat(head("/photos/cat.txt").header("x-amz-meta-color")).isEqualTo("grey");
+    }
+
+    @Test
+    void copyObjectOntoItselfWithReplaceUpdatesMetadataInPlace() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8), h -> {
+            h.set("Content-Type", "text/plain");
+            h.set("x-amz-meta-color", "grey");
+        });
+        String etagBefore = head("/photos/cat.txt").header("ETag");
+        Response c = put("/photos/cat.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/cat.txt");
+            h.set("x-amz-metadata-directive", "REPLACE");
+            h.set("x-amz-meta-color", "orange");
+        });
+        assertThat(c.status).as(c.body).isEqualTo(200);
+        assertThat(c.body).contains("<CopyObjectResult>");
+        Response h = head("/photos/cat.txt");
+        // Same bytes, so the stored ETag (the MD5 of "meow") is kept.
+        assertThat(h.header("ETag")).isEqualTo(etagBefore);
+        assertThat(c.body).contains(etagBefore.replace("\"", ""));
+        // REPLACE without a Content-Type falls back to the default, as a PUT would.
+        assertThat(h.header("Content-Type")).isEqualTo("application/octet-stream");
+        assertThat(h.header("x-amz-meta-color")).isEqualTo("orange");
+        assertThat(get("/photos/cat.txt").body).isEqualTo("meow");
+    }
+
+    @Test
+    void copyObjectOntoItselfWithoutChangesIsInvalidRequest() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8),
+                h -> h.set("x-amz-meta-color", "grey"));
+        for (String directive : new String[] {null, "COPY"}) {
+            Response c = put("/photos/cat.txt", new byte[0], h -> {
+                h.set("x-amz-copy-source", "/photos/cat.txt");
+                if (directive != null) {
+                    h.set("x-amz-metadata-directive", directive);
+                }
+            });
+            assertThat(c.status).isEqualTo(400);
+            assertThat(c.body).contains("<Code>InvalidRequest</Code>")
+                    .contains("trying to copy an object to itself without changing");
+        }
+        assertThat(head("/photos/cat.txt").header("x-amz-meta-color")).isEqualTo("grey");
+    }
+
+    @Test
+    void copyObjectWithUnknownMetadataDirectiveIsInvalidArgument() {
+        put("/photos");
+        put("/photos/cat.txt", "meow".getBytes(StandardCharsets.UTF_8), null);
+        Response c = put("/photos/copy.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/cat.txt");
+            h.set("x-amz-metadata-directive", "MERGE");
+        });
+        assertThat(c.status).isEqualTo(400);
+        assertThat(c.body).contains("<Code>InvalidArgument</Code>");
+        assertThat(get("/photos/copy.txt").status).isEqualTo(404);
+    }
+
     /** Keys stored as given; the copy source carries each URL-encoded once, as SDKs send it. */
     @ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {

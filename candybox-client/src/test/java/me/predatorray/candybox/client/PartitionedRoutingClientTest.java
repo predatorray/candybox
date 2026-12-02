@@ -322,6 +322,28 @@ class PartitionedRoutingClientTest {
     }
 
     @Test
+    void metadataReplacingCopyForwardsTheNewMetadataOnBothPaths() {
+        String src = keyIn(0, "msrc");
+        String other = keyIn(1, "mdst");
+        StubNode node = new StubNode();
+        try (CandyboxClient client = new CandyboxClient(new LoopbackTransport(node), "x", 0)) {
+            // In place (same key, so same partition): one server-side copy request.
+            client.copyCandy("box", src, src, null, "User:alice", List.of(), CandyPrecondition.NONE, CandyPrecondition.NONE, "text/html",
+                    Map.of("a", "1"));
+            client.copyCandy("box", src, other, null, null, List.of(), CandyPrecondition.NONE, CandyPrecondition.NONE, "image/png",
+                    Map.of("b", "2"));
+        }
+        Message.CopyCandyRequest inPlace = node.recorded(Message.CopyCandyRequest.class).get(0);
+        assertThat(inPlace.dstKey()).isEqualTo(src);
+        assertThat(inPlace.replacement().contentType()).isEqualTo("text/html");
+        assertThat(inPlace.replacement().userMetadata()).isEqualTo(Map.of("a", "1"));
+        Message.ZeroCopyPutRequest put = node.recorded(Message.ZeroCopyPutRequest.class).get(0);
+        assertThat(put.dstKey()).isEqualTo(other);
+        assertThat(put.replacement().contentType()).isEqualTo("image/png");
+        assertThat(put.replacement().userMetadata()).isEqualTo(Map.of("b", "2"));
+    }
+
+    @Test
     void samePartitionCopyAndRenameStayServerSide() {
         String src = keyIn(0, "zsrc");
         String dst = keyIn(0, "zdst");

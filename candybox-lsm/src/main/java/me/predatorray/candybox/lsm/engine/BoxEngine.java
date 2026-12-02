@@ -1099,8 +1099,28 @@ public final class BoxEngine implements AutoCloseable {
                                    ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource,
                                    CandyPrecondition precondition,
                                    CandyPrecondition sourcePrecondition) {
+        return copyCandy(src, dst, idempotencyToken, dstAcl, authorizeSource, precondition,
+                sourcePrecondition, null, null);
+    }
+
+    /**
+     * Copy whose destination takes {@code contentType}/{@code userMetadata} instead of the source's
+     * (S3 {@code x-amz-metadata-directive: REPLACE}) when {@code userMetadata} is non-null; a null
+     * {@code userMetadata} keeps the source's. Only a replacing copy may target its own source key:
+     * it appends a new locator for the same key over the same parts, i.e. an in-place metadata
+     * update. Preconditions are evaluated as in the conditional copy.
+     */
+    public CandyMetadata copyCandy(CandyKey src, CandyKey dst, String idempotencyToken,
+                                   ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource,
+                                   CandyPrecondition precondition,
+                                   CandyPrecondition sourcePrecondition,
+                                   String contentType, Map<String, String> userMetadata) {
+        if (userMetadata != null) {
+            Validation.checkUserMetadata(userMetadata, config.sizeLimits());
+        }
         return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource,
-                CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition));
+                CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition),
+                contentType, userMetadata == null ? null : Map.copyOf(userMetadata));
     }
 
     /**
@@ -1120,18 +1140,23 @@ public final class BoxEngine implements AutoCloseable {
                                      Consumer<ObjectAcl> authorizeSource) {
         // A rename is a move: the object keeps its identity, so owner + grants travel with it.
         return copyOrRename(src, dst, idempotencyToken, true, null, authorizeSource,
-                CandyPrecondition.NONE, CandyPrecondition.NONE);
+                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null);
     }
 
-    /** {@code dstAcl == null} ⇒ keep the source's owner/grants (rename); else stamp it (copy). */
+    /**
+     * {@code dstAcl == null} ⇒ keep the source's owner/grants (rename); else stamp it (copy).
+     * {@code newMetadata == null} ⇒ keep the source's content type and user metadata.
+     */
     private CandyMetadata copyOrRename(CandyKey src, CandyKey dst, String idempotencyToken,
                                        boolean tombstoneSource, ObjectAcl dstAcl,
                                        Consumer<ObjectAcl> authorizeSource,
                                        CandyPrecondition dstCondition,
-                                       CandyPrecondition srcCondition) {
+                                       CandyPrecondition srcCondition,
+                                       String newContentType, Map<String, String> newMetadata) {
         Validation.checkCandyKey(src, config.sizeLimits());
         Validation.checkCandyKey(dst, config.sizeLimits());
-        if (src.equals(dst)) {
+        // A self-copy is meaningful only as a metadata replacement (an in-place update).
+        if (src.equals(dst) && (tombstoneSource || newMetadata == null)) {
             throw new ValidationException("source and destination keys must differ");
         }
         CandyMetadata cached = idempotentResult(idempotencyToken);
@@ -1155,10 +1180,13 @@ public final class BoxEngine implements AutoCloseable {
             // *and* zero rebuild of the part list, so a multipart source becomes a multipart-shaped
             // copy with identical Syrup references.
             Hlc stamp = hlc.tick();
-            // The bytes are identical, so the copy keeps the source's stored ETag (AWS gives a copy
-            // of a multipart object a fresh single-part MD5; Candybox does not reread the bytes).
-            CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, source.contentType(),
-                    source.userMetadata(), clock.currentTimeMillis(), source.parts(),
+            // The bytes are identical, so the copy keeps the source's stored ETag and locator
+            // extensions even when it replaces the metadata (AWS gives a copy of a multipart object
+            // a fresh single-part MD5; Candybox does not reread the bytes).
+            CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT,
+                    newMetadata == null ? source.contentType() : newContentType,
+                    newMetadata == null ? source.userMetadata() : newMetadata,
+                    clock.currentTimeMillis(), source.parts(),
                     dstAcl == null ? source.acl() : dstAcl, source.etag(), source.extensions());
             Mutation dstMutation = new Mutation(dst, dstLocator);
             // Reject oversized locators and serialize the complete batch before any append.

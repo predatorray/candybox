@@ -550,16 +550,52 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             // Candybox copyCandy is intra-Box only; cross-bucket copy is deferred (plan §16).
             throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED, "Cross-bucket copy is not supported");
         }
+        boolean replaceMetadata = metadataDirectiveIsReplace(request);
         // Per S3 the requester owns the copy; check READ on the source (Box ACL or object grant).
         if (access.enabled()) {
             access.authorize(S3Action.GET_OBJECT, new PathParts(src.bucket(), src.key()),
                     auth.principal());
         }
-        CandyInfo info = store.copyCandy(parts.bucket(), src.key(), parts.key(), ownerOf(auth),
-                cannedGrantTexts(request), S3Preconditions.destination(request.headers()),
-                S3Preconditions.copySource(request.headers()));
+        CandyInfo info;
+        if (replaceMetadata) {
+            // REPLACE: the copy takes this request's Content-Type and x-amz-meta-*, as a PUT would.
+            // It may target its own source: that is S3's way to update metadata in place.
+            info = store.copyCandyReplacingMetadata(parts.bucket(), src.key(), parts.key(),
+                    ownerOf(auth), cannedGrantTexts(request),
+                    S3Preconditions.destination(request.headers()),
+                    S3Preconditions.copySource(request.headers()), requestContentType(request),
+                    userMetadata(request));
+        } else {
+            if (src.key().equals(parts.key())) {
+                throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "This copy request is illegal "
+                        + "because it is trying to copy an object to itself without changing the "
+                        + "object's metadata, storage class, website redirect location or "
+                        + "encryption attributes.");
+            }
+            info = store.copyCandy(parts.bucket(), src.key(), parts.key(), ownerOf(auth),
+                    cannedGrantTexts(request), S3Preconditions.destination(request.headers()),
+                    S3Preconditions.copySource(request.headers()));
+        }
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.copyObjectResult(Etag.unquoted(info), info.createdAtMillis()), requestId);
+    }
+
+    /** {@code x-amz-metadata-directive}: {@code COPY} (the default) or {@code REPLACE}. */
+    private static boolean metadataDirectiveIsReplace(FullHttpRequest request) {
+        String directive = request.headers().get("x-amz-metadata-directive");
+        if (directive == null || directive.isBlank() || directive.trim().equals("COPY")) {
+            return false;
+        }
+        if (directive.trim().equals("REPLACE")) {
+            return true;
+        }
+        throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "Unknown metadata directive.");
+    }
+
+    /** The request's Content-Type, defaulting like S3 when absent. */
+    private static String requestContentType(FullHttpRequest request) {
+        String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
+        return contentType == null || contentType.isBlank() ? "application/octet-stream" : contentType;
     }
 
     /**

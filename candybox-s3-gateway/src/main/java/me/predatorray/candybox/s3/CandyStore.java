@@ -112,6 +112,22 @@ interface CandyStore {
     }
 
     /**
+     * Conditional copy whose destination takes {@code contentType}/{@code userMetadata} instead of
+     * the source's (S3 {@code x-amz-metadata-directive: REPLACE}); {@code dstKey} may equal
+     * {@code srcKey}, which updates that object's metadata in place without rewriting its bytes.
+     * A store that cannot replace metadata rejects it rather than silently keeping the source's.
+     */
+    default CandyInfo copyCandyReplacingMetadata(String box, String srcKey, String dstKey,
+                                                 String owner, List<String> grants,
+                                                 CandyPrecondition precondition,
+                                                 CandyPrecondition sourcePrecondition,
+                                                 String contentType,
+                                                 Map<String, String> userMetadata) {
+        throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                "Metadata replacement on copy is not supported by this store");
+    }
+
+    /**
      * Lists keys after {@code startAfter}; with a {@code delimiter} (nullable) keys roll up into
      * common prefixes that count toward {@code maxKeys}, and a {@code startAfter} equal to a common
      * prefix resumes past every key under it.
