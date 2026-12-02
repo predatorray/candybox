@@ -24,6 +24,7 @@ import java.util.Set;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.exception.SerializationException;
@@ -47,19 +48,27 @@ import me.predatorray.candybox.lsm.sstable.SSTableMeta;
  * read back with neither. <b>v7</b> appends destination rename receipts. <b>v8</b> appends each
  * multipart part's optional MD5 ({@code bool present [+ bytes md5]}) to its part record, in both
  * {@code addedUploads} and {@code upsertParts}; v2–v7 parts read back without one, so a part
- * uploaded before the upgrade keeps a CRC-derived ETag. Older v1 records cannot be read back; this is
+ * uploaded before the upgrade keeps a CRC-derived ETag. <b>v9</b> adds each added upload's standard
+ * object headers ({@link ObjectHeaders} encoding) after its user metadata; v2–v8 uploads read back
+ * without any. An edit is written as v9 only when one of its added uploads carries headers, and as
+ * v8 otherwise, so binaries that predate v9 keep reading every manifest that has no such upload
+ * (see {@link #versionFor}). Older v1 records cannot be read back; this is
  * acceptable because the project has no production data to migrate.
  */
 public final class ManifestSerializer {
 
-    public static final byte FORMAT_VERSION = 8;
+    public static final byte FORMAT_VERSION = 9;
+
+    /** The version written for an edit none of whose added uploads carries object headers. */
+    static final byte HEADERLESS_VERSION = 8;
 
     private ManifestSerializer() {
     }
 
     public static byte[] serialize(ManifestEdit edit) {
         BinaryWriter w = new BinaryWriter(128);
-        w.writeByte(FORMAT_VERSION);
+        int version = versionFor(edit);
+        w.writeByte(version);
 
         w.writeVarInt(edit.addedTables().size());
         for (SSTableMeta t : edit.addedTables()) {
@@ -80,7 +89,7 @@ public final class ManifestSerializer {
         // ---- multipart (v2) ------------------------------------------------------------------
         w.writeVarInt(edit.addedUploads().size());
         for (MultipartUploadState u : edit.addedUploads()) {
-            writeUpload(w, u);
+            writeUpload(w, u, version);
         }
         w.writeVarInt(edit.upsertParts().size());
         for (ManifestEdit.PartUpsert pu : edit.upsertParts()) {
@@ -284,7 +293,21 @@ public final class ManifestSerializer {
                 span, minPointHlc);
     }
 
-    private static void writeUpload(BinaryWriter w, MultipartUploadState u) {
+    /**
+     * The version {@link #serialize} writes: {@link #FORMAT_VERSION} if an added upload carries
+     * object headers, else {@link #HEADERLESS_VERSION}, byte-identical to what the previous release
+     * wrote for the same edit.
+     */
+    static int versionFor(ManifestEdit edit) {
+        for (MultipartUploadState u : edit.addedUploads()) {
+            if (!u.headers().isEmpty()) {
+                return FORMAT_VERSION;
+            }
+        }
+        return HEADERLESS_VERSION;
+    }
+
+    private static void writeUpload(BinaryWriter w, MultipartUploadState u, int version) {
         w.writeString(u.uploadId());
         w.writeString(u.key());
         if (u.contentType() == null) {
@@ -298,6 +321,9 @@ public final class ManifestSerializer {
         for (Map.Entry<String, String> e : md.entrySet()) {
             w.writeString(e.getKey());
             w.writeString(e.getValue());
+        }
+        if (version >= 9) {
+            u.headers().writeTo(w);
         }
         w.writeVarLong(Math.max(0, u.createdAtMillis()));
         // The recorded parts (so the upload survives handover with its already-uploaded parts intact).
@@ -320,6 +346,7 @@ public final class ManifestSerializer {
             String v = r.readString();
             md.put(k, v);
         }
+        ObjectHeaders headers = version >= 9 ? ObjectHeaders.readFrom(r) : ObjectHeaders.EMPTY;
         long createdAtMillis = r.readVarLong();
         int partCount = r.readVarInt();
         Map<Integer, Part> parts = new LinkedHashMap<>(Math.max(4, partCount * 2));
@@ -328,7 +355,8 @@ public final class ManifestSerializer {
             Part part = readPart(r, version);
             parts.put(partNumber, part);
         }
-        return new MultipartUploadState(uploadId, key, contentType, md, createdAtMillis, parts);
+        return new MultipartUploadState(uploadId, key, contentType, md, headers, createdAtMillis,
+                parts);
     }
 
     /** Encodes one {@link Part} in the same shape used inside the {@link CandyLocator} v2 record. */

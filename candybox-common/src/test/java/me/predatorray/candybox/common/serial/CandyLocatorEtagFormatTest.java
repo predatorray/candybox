@@ -26,6 +26,7 @@ import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.LocatorExtension;
 import me.predatorray.candybox.common.LocatorType;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -128,7 +129,8 @@ class CandyLocatorEtagFormatTest {
         LocatorExtension checksum = new LocatorExtension(9, new byte[] {1, 2, 3});
         CandyLocator newer = new CandyLocator(new Hlc(42, 7, 1), LocatorType.PUT, null, Map.of(),
                 1000L, List.of(new Part(5, 1024, 1, List.of(new SegmentRef(20, 0, 0)))),
-                ObjectAcl.NONE, new ObjectEtag(MD5, 0), List.of(checksum));
+                ObjectAcl.NONE, new ObjectEtag(MD5, 0), ObjectHeaders.EMPTY,
+                List.of(checksum));
         byte[] encoded = CandyLocatorSerializer.serialize(newer);
         CandyLocator decoded = CandyLocatorSerializer.deserialize(encoded);
         assertThat(decoded.extensions()).containsExactly(checksum);
