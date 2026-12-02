@@ -59,7 +59,6 @@ import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.auth.Principal;
-import me.predatorray.candybox.common.checksum.Crc32c;
 import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.protocol.Message;
 import me.predatorray.candybox.s3.S3Router.S3Action;
@@ -486,7 +485,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             copyObject(ctx, request, parts, copySource, requestId, auth);
             return;
         }
-        S3Authenticator.VerifiedPayload upload = verifiedPayload(request, auth);
+        VerifiedUpload verified = verifiedUpload(request, auth);
+        S3Authenticator.VerifiedPayload upload = verified.payload();
         byte[] body = upload.payload();
         if (body.length > config.maxRequestBodyBytes()) {
             throw new S3Exception(S3ErrorCode.ENTITY_TOO_LARGE, "Object exceeds the maximum of "
@@ -508,7 +508,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         });
 
         FullHttpResponse r = empty(HttpResponseStatus.OK);
-        r.headers().set(HttpHeaderNames.ETAG, Etag.of(Crc32c.of(body)));
+        // The MD5 of the body: the ETag the node stores for it (AWS SDK v1 checks it on PutObject).
+        // Reuse the digest of the Content-MD5 check when there was one.
+        r.headers().set(HttpHeaderNames.ETAG,
+                verified.md5() != null ? Etag.ofMd5(verified.md5()) : Etag.ofBody(body));
         echoChecksum(r, checksum);
         send(ctx, request, r, requestId);
     }
@@ -863,7 +866,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         PartUploadInfo info = store.uploadPart(parts.bucket(), parts.key(), uploadId, partNumber,
                 body);
         FullHttpResponse r = empty(HttpResponseStatus.OK);
-        r.headers().set(HttpHeaderNames.ETAG, Etag.of(info.crc32c()));
+        r.headers().set(HttpHeaderNames.ETAG, '"' + Etag.unquoted(info) + '"');
         echoChecksum(r, checksum);
         send(ctx, request, r, requestId);
     }
@@ -915,7 +918,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         // S3 returns a CopyPartResult XML body for UploadPartCopy.
         long lastModified = System.currentTimeMillis();
         sendXml(ctx, request, HttpResponseStatus.OK,
-                S3Xml.copyPartResult(Etag.unquoted(info.crc32c()), lastModified), requestId);
+                S3Xml.copyPartResult(Etag.unquoted(info), lastModified), requestId);
     }
 
     private void completeMultipartUpload(ChannelHandlerContext ctx, FullHttpRequest request,
@@ -927,9 +930,9 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         S3RequestXml.CompleteMultipartUploadBody parsed = S3RequestXml.parseCompleteMultipart(body);
         List<PartUploadInfo> partList = new ArrayList<>(parsed.parts().size());
         for (S3RequestXml.CompletePart p : parsed.parts()) {
-            int crc;
+            PartUploadInfo named;
             try {
-                crc = Etag.parseCrc32cHex(p.etag());
+                named = Etag.parsePartEtag(p.partNumber(), p.etag());
             } catch (S3Exception e) {
                 // A supplied ETag outside our format cannot match any uploaded part.
                 // Keep missing-field validation separate from part matching.
@@ -938,14 +941,21 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 }
                 throw new S3Exception(S3ErrorCode.INVALID_PART, e.getMessage(), e);
             }
-            verifyCompletePartCrc32c(p, crc);
-            partList.add(new PartUploadInfo(p.partNumber(), crc, 0)); // length is server-known
+            Integer stated = statedCompletePartCrc32c(p);
+            if (stated != null && Etag.isCrcForm(named) && stated != named.crc32c()) {
+                // A CRC-form part ETag encodes the CRC32C, so a mismatch is known right away.
+                throw new S3Exception(S3ErrorCode.INVALID_PART, "The ChecksumCRC32C of part "
+                        + p.partNumber() + " does not match the uploaded part.");
+            }
+            // The node checks the stated CRC32C against the recorded part under its lock, which
+            // also covers MD5 part ETags (they do not encode the CRC32C).
+            partList.add(named.withChecksumCrc32c(stated));
         }
         CandyInfo info = putIfAbsentAware(() -> store.completeMultipartUpload(parts.bucket(),
                 parts.key(), uploadId, partList, ownerOf(auth), cannedGrantTexts(request),
                 S3Preconditions.destination(request.headers())));
         String location = "/" + parts.bucket() + "/" + parts.key();
-        // The same ETag HEAD/GET/List derive from the stored locator (a 1-part upload is plain).
+        // The same ETag HEAD/GET/List report: the stored MD5(part MD5s)-N (N = 1 included).
         String etag = Etag.unquoted(info);
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.completeMultipartUploadResult(parts.bucket(), parts.key(), location, etag),
@@ -953,16 +963,14 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     }
 
     /**
-     * A {@code <ChecksumCRC32C>} on a completed part must match the CRC32C parsed from the
-     * client-supplied part ETag. That ETag is in turn matched against the recorded part CRC32C by
-     * the store's {@code completeMultipartUpload}, so together the two checks tie the checksum to
-     * the uploaded part. If part ETags ever stop encoding the CRC32C (see #253), this must compare
-     * against the stored part CRC32C instead. Other per-part checksum algorithms are not recorded,
-     * so they cannot be checked here.
+     * The decoded {@code <ChecksumCRC32C>} of a completed part, or {@code null} if none was given.
+     * The store's {@code completeMultipartUpload} checks it against the recorded part CRC32C
+     * atomically with the assembly. Other per-part checksum algorithms are not recorded, so they
+     * cannot be checked (#261).
      */
-    private static void verifyCompletePartCrc32c(S3RequestXml.CompletePart p, int partCrc32c) {
+    private static Integer statedCompletePartCrc32c(S3RequestXml.CompletePart p) {
         if (p.checksumCrc32c() == null) {
-            return;
+            return null;
         }
         byte[] supplied = S3Checksums.decodeChecksum(S3Checksums.Algorithm.CRC32C,
                 p.checksumCrc32c());
@@ -970,12 +978,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             throw new S3Exception(S3ErrorCode.INVALID_REQUEST,
                     "Value for ChecksumCRC32C of part " + p.partNumber() + " is invalid.");
         }
-        int value = ((supplied[0] & 0xff) << 24) | ((supplied[1] & 0xff) << 16)
+        return ((supplied[0] & 0xff) << 24) | ((supplied[1] & 0xff) << 16)
                 | ((supplied[2] & 0xff) << 8) | (supplied[3] & 0xff);
-        if (value != partCrc32c) {
-            throw new S3Exception(S3ErrorCode.INVALID_PART, "The ChecksumCRC32C of part "
-                    + p.partNumber() + " does not match the uploaded part.");
-        }
     }
 
     private void abortMultipartUpload(ChannelHandlerContext ctx, FullHttpRequest request,
@@ -1023,7 +1027,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 maxParts);
         List<S3Xml.PartRow> rows = new ArrayList<>(listing.parts().size());
         for (PartUploadInfo p : listing.parts()) {
-            rows.add(new S3Xml.PartRow(p.partNumber(), Etag.unquoted(p.crc32c()), p.partLength()));
+            rows.add(new S3Xml.PartRow(p.partNumber(), Etag.unquoted(p), p.partLength()));
         }
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.listPartsResult(parts.bucket(), parts.key(), uploadId, partNumberMarker,
@@ -1166,7 +1170,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 commonPrefixes.add(e.key().substring(0, idx + delimiter.length()));
             } else {
                 contents.add(new S3Xml.Content(e.key(), e.contentLength(), e.createdAtMillis(),
-                        e.partCount() > 0 ? Etag.unquoted(e.crc32c(), e.partCount()) : null));
+                        Etag.unquoted(e)));
             }
         }
         return new Page(contents, new ArrayList<>(commonPrefixes));
@@ -1207,12 +1211,21 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     /** {@link #bodyBytes}, plus the already-verified {@code aws-chunked} trailers. */
     private S3Authenticator.VerifiedPayload verifiedPayload(FullHttpRequest request,
                                                             S3Authenticator.S3Auth auth) {
+        return verifiedUpload(request, auth).payload();
+    }
+
+    /** A verified body and its MD5 (computed once: for {@code Content-MD5} and the PUT ETag). */
+    private record VerifiedUpload(S3Authenticator.VerifiedPayload payload, byte[] md5) {
+    }
+
+    /** {@link #verifiedPayload}, plus the body's MD5, reusing the {@code Content-MD5} check's digest. */
+    private VerifiedUpload verifiedUpload(FullHttpRequest request, S3Authenticator.S3Auth auth) {
         byte[] raw = new byte[request.content().readableBytes()];
         request.content().getBytes(request.content().readerIndex(), raw);
         String encoding = request.headers().get(HttpHeaderNames.CONTENT_ENCODING);
         S3Authenticator.VerifiedPayload body = authenticator.verifiedPayload(auth, raw, encoding);
-        S3Checksums.verifyContentMd5(request.headers(), body.payload());
-        return body;
+        byte[] md5 = S3Checksums.verifyContentMd5Digest(request.headers(), body.payload());
+        return new VerifiedUpload(body, md5);
     }
 
     private static Map<String, String> userMetadata(FullHttpRequest request) {

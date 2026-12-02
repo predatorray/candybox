@@ -43,7 +43,6 @@ import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartUploadInfo;
 import me.predatorray.candybox.client.CandyboxClient.RangeBytes;
-import me.predatorray.candybox.common.checksum.Crc32c;
 import me.predatorray.candybox.common.exception.LimitExceededException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.protocol.Message;
@@ -74,7 +73,7 @@ class S3GetObjectConsistencyTest {
         Response response = get(null);
         assertThat(response.status).isEqualTo(200);
         assertThat(response.length).isEqualTo(replacement.length);
-        assertThat(response.etag).isEqualTo(Etag.of(Crc32c.of(replacement)));
+        assertThat(response.etag).isEqualTo(Etag.ofBody(replacement));
         assertThat(response.complete).isTrue();
         assertThat(response.body).isEqualTo(replacement);
         assertThat(store.headCalls).isEqualTo(2);

@@ -263,6 +263,9 @@ public final class CandyboxCli {
                 out.println("contentLength: " + info.contentLength());
                 out.println("contentType:   " + info.contentType());
                 out.println("crc32c:        " + Integer.toHexString(info.crc32c()));
+                if (info.etag() != null) {
+                    out.println("etag:          " + info.etag().render());
+                }
                 out.println("createdAt:     " + info.createdAtMillis());
                 info.userMetadata().forEach((k, v) -> out.println("meta." + k + ": " + v));
                 return 0;

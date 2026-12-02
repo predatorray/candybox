@@ -139,8 +139,34 @@ Delimiter listings (S3 `CommonPrefixes`) are rolled up by the nodes as of 0.2. O
 still interoperate: a 0.2 gateway rolls up whatever a 0.1 node returns un-rolled, so until the nodes
 are upgraded, delimiter listings behave as in 0.1 (a prefix can repeat across pages).
 
-Manifest records use format v7; upgraded readers still accept v2–v6. Older binaries cannot
-recover v7 records or roll back a partition after an upgraded writer has owned it. Follow the
+MD5-based S3 ETags write `CandyLocator` format v4 (WAL, SSTables, rename receipts and locator
+relays) and manifest format v8 (multipart part MD5s). Upgraded readers still accept locator v3 and
+manifest v2–v7, so existing objects stay readable and keep their CRC32C-form ETags. Older binaries
+cannot read v4 locators or v8 manifests, so this upgrade follows the same coordinated, stopped-cluster
+procedure below, and rolling back after upgraded nodes have written requires the pre-upgrade backup.
+Within that procedure, start the upgraded nodes before the upgraded S3 gateways: an upgraded
+gateway sends MD5 entity tags (tag kind 1) in conditional requests, which older nodes reject. The new protocol
+fields are trailing and optional, so an older gateway keeps working against upgraded nodes (it
+renders the CRC32C form), and a newer gateway against an older node falls back to the CRC32C form
+everywhere except the PUT response, which is the MD5 of the request body. While old and new gateways
+serve the same objects behind one load balancer, the same new object reports its MD5 ETag through
+new gateways and the CRC32C form through old ones, which breaks ETag comparisons (`If-Match`, sync
+tools) until every gateway is upgraded; keep that window short.
+
+Objects written before the upgrade keep their CRC32C-form ETag, so a client-side MD5 check (AWS
+SDK v1 `getObject`, ETag-comparing sync tools) still fails for them. CopyObject, even onto the same
+key with `x-amz-metadata-directive: REPLACE`, keeps that ETag because it does not reread the bytes;
+rewrite such an object with a PUT (or a multipart upload) to give it an MD5 ETag.
+
+Computing the MD5 costs CPU on the partition owner while it writes object bytes, inside the
+partition's write lock: roughly 600 MiB/s per core (measured with the JDK `MessageDigest` on a 16 MiB
+buffer), so about 27 ms for a 16 MiB PUT, on top of the BookKeeper appends. The S3 gateway also
+hashes a single PUT once for its ETag, reusing the `Content-MD5` check's digest when the client sent
+one. There is no switch to disable MD5 ETags.
+
+Manifest records use format v8; upgraded readers still accept v2–v7. Binaries older than the
+receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
+records; neither can roll back a partition after an upgraded writer has owned it. Follow the
 coordinated upgrade below rather than assigning new-format partitions to older readers.
 
 Same-partition rename immediately writes WAL kind 3 (atomic batch v1); cross-partition rename

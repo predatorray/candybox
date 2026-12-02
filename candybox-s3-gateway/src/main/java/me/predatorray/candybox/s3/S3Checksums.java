@@ -125,19 +125,30 @@ final class S3Checksums {
      * request body S3 accepts it on (objects, parts, DeleteObjects, ACL documents, ...).
      */
     static void verifyContentMd5(HttpHeaders headers, byte[] body) {
+        verifyContentMd5Digest(headers, body);
+    }
+
+    /**
+     * {@link #verifyContentMd5}, returning the MD5 of {@code body} it computed, or {@code null} when
+     * there was no {@code Content-MD5} to verify, so a caller that also needs the digest (the
+     * PutObject ETag) does not hash the body twice.
+     */
+    static byte[] verifyContentMd5Digest(HttpHeaders headers, byte[] body) {
         String header = headers.get(CONTENT_MD5);
         if (header == null) {
-            return;
+            return null;
         }
         byte[] expected = decodeBase64(header);
         if (expected == null || expected.length != 16) {
             throw new S3Exception(S3ErrorCode.INVALID_DIGEST,
                     "The Content-MD5 you specified was invalid.");
         }
-        if (!MessageDigest.isEqual(expected, messageDigest("MD5", body))) {
+        byte[] actual = messageDigest("MD5", body);
+        if (!MessageDigest.isEqual(expected, actual)) {
             throw new S3Exception(S3ErrorCode.BAD_DIGEST,
                     "The Content-MD5 you specified did not match what we received.");
         }
+        return actual;
     }
 
     /**

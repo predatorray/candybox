@@ -62,8 +62,10 @@ class BoxEngineConditionalWriteTest {
         return s.getBytes(StandardCharsets.UTF_8);
     }
 
+    /** The tag an S3 client would send: the stored MD5 ETag (every write here stores one). */
     private static ContentTag tag(CandyMetadata meta) {
-        return new ContentTag(meta.crc32c(), meta.partCount());
+        return meta.etag() != null ? ContentTag.of(meta.etag())
+                : new ContentTag(meta.crc32c(), meta.partCount());
     }
 
     private void open() {

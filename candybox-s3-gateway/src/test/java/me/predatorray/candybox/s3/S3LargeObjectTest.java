@@ -47,7 +47,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Random;
-import me.predatorray.candybox.common.checksum.Crc32c;
 import me.predatorray.candybox.protocol.Message;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,7 +73,7 @@ class S3LargeObjectTest {
         assertThat(r.head.status().code()).isEqualTo(200);
         assertThat(r.head).isNotInstanceOf(FullHttpResponse.class);
         assertThat(r.head.headers().get(HttpHeaderNames.CONTENT_LENGTH)).isEqualTo("3500");
-        assertThat(r.head.headers().get(HttpHeaderNames.ETAG)).isEqualTo(Etag.of(Crc32c.of(object)));
+        assertThat(r.head.headers().get(HttpHeaderNames.ETAG)).isEqualTo(Etag.ofBody(object));
         assertThat(r.head.headers().get(HttpHeaderNames.CONTENT_TYPE)).isEqualTo("application/x-test");
         assertThat(r.head.headers().get("x-amz-meta-k")).isEqualTo("v");
         assertThat(r.complete).isTrue();
@@ -112,7 +111,7 @@ class S3LargeObjectTest {
         Streamed r = get("/big/obj", null);
         assertThat(r.head.status().code()).isEqualTo(200);
         assertThat(r.head.headers().get(HttpHeaderNames.ETAG))
-                .isEqualTo(Etag.of(Crc32c.of(replacement)));
+                .isEqualTo(Etag.ofBody(replacement));
         assertThat(r.body).isEqualTo(replacement);
     }
 

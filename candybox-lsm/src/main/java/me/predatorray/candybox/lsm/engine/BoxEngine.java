@@ -46,8 +46,10 @@ import me.predatorray.candybox.common.Clock;
 import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.HybridLogicalClock;
+import me.predatorray.candybox.common.LocatorExtension;
 import me.predatorray.candybox.common.LocatorType;
 import me.predatorray.candybox.common.Mutation;
+import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.RangeTombstone;
 import me.predatorray.candybox.common.SegmentRef;
@@ -582,7 +584,8 @@ public final class BoxEngine implements AutoCloseable {
             Hlc stamp = hlc.tick();
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
-                    clock.currentTimeMillis(), written.segments(), acl);
+                    clock.currentTimeMillis(), written.segments(), acl,
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())));
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);
@@ -661,7 +664,7 @@ public final class BoxEngine implements AutoCloseable {
             SyrupWriteResult written = syrupManager.writeCandy(data);
             Validation.checkCandySize(written.contentLength(), config.sizeLimits());
             Part newPart = new Part(written.contentLength(), config.sizeLimits().chunkSizeBytes(),
-                    written.crc32c(), written.segments());
+                    written.crc32c(), written.segments(), written.md5Hex());
             // Apply the manifest edit; on success the old part (if any) becomes a pending orphan.
             Part previous = upload.parts().get(partNumber);
             manifest.apply(ManifestEdit.builder()
@@ -676,7 +679,7 @@ public final class BoxEngine implements AutoCloseable {
                 LOG.debug("Superseded part {} of upload {} ({} bytes)", partNumber, uploadId,
                         previous.partLength());
             }
-            return new PartUploadResult(written.crc32c(), written.contentLength());
+            return new PartUploadResult(written.crc32c(), written.contentLength(), written.md5Hex());
         } finally {
             lock.writeLock().unlock();
         }
@@ -768,13 +771,13 @@ public final class BoxEngine implements AutoCloseable {
                     new java.io.ByteArrayInputStream(buffer.toByteArray()));
             Validation.checkCandySize(written.contentLength(), config.sizeLimits());
             Part newPart = new Part(written.contentLength(), config.sizeLimits().chunkSizeBytes(),
-                    written.crc32c(), written.segments());
+                    written.crc32c(), written.segments(), written.md5Hex());
             manifest.apply(ManifestEdit.builder()
                     .addPartUpsert(uploadId, partNumber, newPart)
                     .addedSyrups(syrupIds(newPart))
                     .build());
             recomputeOrphanSyrupsLocked(clock.currentTimeMillis());
-            return new PartUploadResult(written.crc32c(), written.contentLength());
+            return new PartUploadResult(written.crc32c(), written.contentLength(), written.md5Hex());
         } finally {
             lock.writeLock().unlock();
         }
@@ -847,9 +850,15 @@ public final class BoxEngine implements AutoCloseable {
                     throw new ValidationException("Unknown part " + completion.partNumber()
                             + " in upload " + uploadId);
                 }
-                if (recorded.crc32c() != completion.crc32c()) {
+                if (!completion.matches(recorded)) {
                     throw new ValidationException("Part " + completion.partNumber()
-                            + " CRC32C does not match the recorded part");
+                            + " ETag does not match the recorded part");
+                }
+                if (completion.checksumCrc32c() != null
+                        && completion.checksumCrc32c() != recorded.crc32c()) {
+                    // Checked here, under the lock, against the very part being assembled.
+                    throw new ValidationException("InvalidPart: the ChecksumCRC32C of part "
+                            + completion.partNumber() + " does not match the uploaded part");
                 }
                 boolean isLast = i == expectedParts.size() - 1;
                 if (!isLast && recorded.partLength() < config.multipartMinPartBytes()) {
@@ -863,7 +872,8 @@ public final class BoxEngine implements AutoCloseable {
             checkPreconditionLocked(targetKey, condition);
             Hlc stamp = hlc.tick();
             CandyLocator locator = new CandyLocator(stamp, LocatorType.PUT, upload.contentType(),
-                    upload.userMetadata(), clock.currentTimeMillis(), ordered, acl);
+                    upload.userMetadata(), clock.currentTimeMillis(), ordered, acl,
+                    multipartEtag(ordered));
             Mutation mutation = new Mutation(targetKey, locator);
             // Validate that the assembled locator stays within the configured cap before we write
             // anything irrevocable. (Re-serialized by SSTableWriter later anyway.)
@@ -923,18 +933,77 @@ public final class BoxEngine implements AutoCloseable {
     }
 
     /**
-     * Per-part result of an {@link #uploadPart} call: the CRC32C the gateway echoes back as the part
-     * ETag, and the exact byte count the server received.
+     * The AWS multipart ETag ({@code MD5(part MD5s)-N}) of a completed upload, or {@code null} when a
+     * part has no recorded MD5 (it was uploaded by a node that predates stored ETags), in which case
+     * the object keeps the CRC32C-derived ETag.
      */
-    public record PartUploadResult(int crc32c, long partLength) {
+    private static ObjectEtag multipartEtag(java.util.List<Part> parts) {
+        java.util.List<String> md5s = new java.util.ArrayList<>(parts.size());
+        for (Part p : parts) {
+            if (p.md5Hex() == null) {
+                return null;
+            }
+            md5s.add(p.md5Hex());
+        }
+        return ObjectEtag.multipart(md5s);
+    }
+
+    /**
+     * Per-part result of an {@link #uploadPart} call: the CRC32C and MD5 the gateway echoes back as
+     * the part ETag, and the exact byte count the server received.
+     *
+     * @param md5Hex the part's MD5 (lowercase hex); {@code null} only for results built by older code
+     */
+    public record PartUploadResult(int crc32c, long partLength, String md5Hex) {
+
+        /** A result without an MD5. */
+        public PartUploadResult(int crc32c, long partLength) {
+            this(crc32c, partLength, null);
+        }
     }
 
     /**
      * One element of the client-supplied {@code CompleteMultipartUpload} part list — the part number
-     * plus the CRC32C the client believes that part has (returned from the matching {@link #uploadPart}
-     * call). The server checks both against its recorded {@link Part}.
+     * plus the part ETag the client got from the matching {@link #uploadPart} call, as the CRC32C
+     * and/or MD5 it encodes. The server checks it against its recorded {@link Part}.
+     *
+     * @param crc32c the CRC32C the client believes the part has (the low 32 bits of a CRC-form ETag)
+     * @param md5Hex the 32 hex digits of the client's part ETag, or {@code null} when the caller only
+     *               knows the CRC32C (an older client)
+     * @param checksumCrc32c the part's CRC32C as the client states it separately (S3
+     *               {@code <ChecksumCRC32C>}), checked against the recorded part; {@code null} if
+     *               none was given
      */
-    public record PartCompletion(int partNumber, int crc32c) {
+    public record PartCompletion(int partNumber, int crc32c, String md5Hex, Integer checksumCrc32c) {
+
+        /** A completion that only carries the CRC32C. */
+        public PartCompletion(int partNumber, int crc32c) {
+            this(partNumber, crc32c, null);
+        }
+
+        /** A completion without a separately stated checksum. */
+        public PartCompletion(int partNumber, int crc32c, String md5Hex) {
+            this(partNumber, crc32c, md5Hex, null);
+        }
+
+        public PartCompletion {
+            md5Hex = md5Hex == null ? null : ObjectEtag.normalizeMd5Hex(md5Hex);
+        }
+
+        /**
+         * Whether this completion names {@code recorded}. A part with a recorded MD5 matches its MD5
+         * ETag. During a rolling upgrade a client may still hold a CRC-form part ETag (24 zero hex
+         * digits, then the CRC32C) from an older gateway, so a matching CRC32C in that form is also
+         * accepted, as is a bare CRC32C from an older client. A part recorded without an MD5 can only
+         * be matched by its CRC32C.
+         */
+        boolean matches(Part recorded) {
+            if (recorded.md5Hex() != null && recorded.md5Hex().equals(md5Hex)) {
+                return true;
+            }
+            boolean crcForm = md5Hex == null || md5Hex.startsWith("000000000000000000000000");
+            return crcForm && recorded.crc32c() == crc32c;
+        }
     }
 
     private static String generateUploadId() {
@@ -1086,9 +1155,11 @@ public final class BoxEngine implements AutoCloseable {
             // *and* zero rebuild of the part list, so a multipart source becomes a multipart-shaped
             // copy with identical Syrup references.
             Hlc stamp = hlc.tick();
+            // The bytes are identical, so the copy keeps the source's stored ETag (AWS gives a copy
+            // of a multipart object a fresh single-part MD5; Candybox does not reread the bytes).
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, source.contentType(),
                     source.userMetadata(), clock.currentTimeMillis(), source.parts(),
-                    dstAcl == null ? source.acl() : dstAcl);
+                    dstAcl == null ? source.acl() : dstAcl, source.etag(), source.extensions());
             Mutation dstMutation = new Mutation(dst, dstLocator);
             // Reject oversized locators and serialize the complete batch before any append.
             me.predatorray.candybox.common.serial.CandyLocatorSerializer.serialize(dstLocator,
@@ -1177,7 +1248,7 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata zeroCopyRename(CandyKey dst, CandyLocator source, String token,
             String incarnation, String relayToken, int srcPartition, String srcKey, Runnable beforeCommit) {
         return zeroCopyPut(dst, source.parts(), source.contentType(), source.userMetadata(), 0,
-                source.acl(), null, result -> new RenameReceipt(token, incarnation, relayToken,
+                source.acl(), source.etag(), source.extensions(), null, result -> new RenameReceipt(token, incarnation, relayToken,
                         srcPartition, srcKey, source.hlc(), dst.value(), result), token, beforeCommit,
                 CandyPrecondition.NONE);
     }
@@ -1193,8 +1264,8 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, String idempotencyToken) {
-        return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl,
-                idempotencyToken, CandyPrecondition.NONE);
+        return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
+                List.of(), idempotencyToken, CandyPrecondition.NONE);
     }
 
     /**
@@ -1206,13 +1277,29 @@ public final class BoxEngine implements AutoCloseable {
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, String idempotencyToken,
                                      CandyPrecondition precondition) {
-        return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl,
-                idempotencyToken, null, null, () -> { }, CandyPrecondition.orNone(precondition));
+        return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
+                List.of(), idempotencyToken, precondition);
+    }
+
+    /**
+     * {@link #zeroCopyPut(CandyKey, List, String, Map, long, ObjectAcl, String, CandyPrecondition)}
+     * also keeping the source's stored ETag ({@code null} when the source has none) and its
+     * preserved extension fields: the bytes are the same.
+     */
+    public CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
+                                     Map<String, String> userMetadata, long createdAtMillis,
+                                     ObjectAcl acl, ObjectEtag etag,
+                                     List<LocatorExtension> extensions, String idempotencyToken,
+                                     CandyPrecondition precondition) {
+        return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, etag,
+                extensions, idempotencyToken, null, null, () -> { },
+                CandyPrecondition.orNone(precondition));
     }
 
     private CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
-            Map<String, String> userMetadata, long createdAtMillis, ObjectAcl acl,
-            String idempotencyToken, java.util.function.Function<CandyLocator, RenameReceipt> receiptFactory,
+            Map<String, String> userMetadata, long createdAtMillis, ObjectAcl acl, ObjectEtag etag,
+            List<LocatorExtension> extensions, String idempotencyToken,
+            java.util.function.Function<CandyLocator, RenameReceipt> receiptFactory,
             String renameToken, Runnable beforeCommit, CandyPrecondition precondition) {
         Validation.checkCandyKey(dst, config.sizeLimits());
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
@@ -1239,7 +1326,7 @@ public final class BoxEngine implements AutoCloseable {
             Hlc stamp = hlc.tick();
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, contentType, metadata,
                     createdAtMillis > 0 ? createdAtMillis : clock.currentTimeMillis(),
-                    List.copyOf(parts), acl == null ? ObjectAcl.NONE : acl);
+                    List.copyOf(parts), acl == null ? ObjectAcl.NONE : acl, etag, extensions);
             Mutation mutation = new Mutation(dst, dstLocator);
             RenameReceipt receipt = receiptFactory == null ? null : receiptFactory.apply(dstLocator);
             if (receipt != null) {
@@ -1751,7 +1838,8 @@ public final class BoxEngine implements AutoCloseable {
                 if (rolled == null) {
                     CandyLocator loc = m.locator();
                     entries.add(new ListResult.ListEntry(key, loc.contentLength(),
-                            loc.createdAtMillis(), loc.etagCrc32c(), Math.max(1, loc.partCount())));
+                            loc.createdAtMillis(), loc.etagCrc32c(), Math.max(1, loc.partCount()),
+                            loc.etag()));
                     last = key.value();
                     continue;
                 }

@@ -36,6 +36,7 @@ import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.config.LedgerRole;
 import me.predatorray.candybox.common.exception.SerializationException;
+import me.predatorray.candybox.common.serial.BinaryWriter;
 import me.predatorray.candybox.lsm.manifest.ManifestEdit;
 import me.predatorray.candybox.lsm.manifest.ManifestSerializer;
 import me.predatorray.candybox.lsm.manifest.MultipartUploadState;
@@ -133,7 +134,8 @@ class FormatCompatibilityTest {
                 .addPartUpsert(upload.uploadId(), 2, part)
                 .removedUploads(Set.of("completed-upload"))
                 .build();
-        byte[] current = ManifestSerializer.serialize(edit);
+        // Drop each part's v8 MD5 flag, so the parts take their pre-v8 shape.
+        byte[] current = withoutPartMd5Flags(ManifestSerializer.serialize(edit), part);
         // Remove two v6 pending-delete counts, the v4 maxHlc flag, then two v3 intent counts.
         assertThat(Arrays.copyOfRange(current, current.length - 5, current.length))
                 .containsExactly(0, 0, 0, 0, 0);
@@ -151,6 +153,59 @@ class FormatCompatibilityTest {
         assertThat(decoded.maxHlc()).isEqualTo(Hlc.MIN);
         assertThat(decoded.addedPendingDeletes()).isEmpty();
         assertThat(decoded.removedPendingDeletes()).isEmpty();
+    }
+
+    @Test
+    void readsV7ManifestPartsWithoutMd5AndRoundTripsV8PartMd5() {
+        Part legacy = new Part(25, 1024, 1234, List.of(new SegmentRef(80, 0, 1)));
+        MultipartUploadState upload = new MultipartUploadState("upload-1", "object-key",
+                null, Map.of(), 12345, Map.of(1, legacy));
+        ManifestEdit edit = ManifestEdit.builder()
+                .addedUploads(List.of(upload))
+                .addPartUpsert(upload.uploadId(), 2, legacy)
+                .build();
+        byte[] v7 = withoutPartMd5Flags(ManifestSerializer.serialize(edit), legacy);
+        v7[0] = 7;
+        ManifestEdit decoded = ManifestSerializer.deserialize(v7);
+        assertThat(decoded.addedUploads()).containsExactly(upload);
+        assertThat(decoded.addedUploads().get(0).parts().get(1).md5Hex()).isNull();
+        assertThat(decoded.upsertParts().get(0).part()).isEqualTo(legacy);
+
+        Part withMd5 = new Part(25, 1024, 1234, List.of(new SegmentRef(80, 0, 1)),
+                "0123456789abcdef0123456789ABCDEF");
+        ManifestEdit current = ManifestEdit.builder()
+                .addedUploads(List.of(new MultipartUploadState("upload-2", "k", null, Map.of(), 1,
+                        Map.of(3, withMd5))))
+                .addPartUpsert("upload-2", 4, withMd5)
+                .build();
+        ManifestEdit roundTripped = ManifestSerializer.deserialize(ManifestSerializer.serialize(current));
+        assertThat(roundTripped.addedUploads().get(0).parts().get(3).md5Hex())
+                .isEqualTo("0123456789abcdef0123456789abcdef");
+        assertThat(roundTripped.upsertParts().get(0).part()).isEqualTo(withMd5);
+    }
+
+    /** Removes the v8 "no MD5" flag byte that follows each encoding of {@code part}. */
+    private static byte[] withoutPartMd5Flags(byte[] encoded, Part part) {
+        BinaryWriter w = new BinaryWriter();
+        w.writeVarLong(part.partLength()).writeVarInt(part.chunkSize()).writeInt(part.crc32c())
+                .writeVarInt(part.segments().size());
+        for (SegmentRef seg : part.segments()) {
+            w.writeVarLong(seg.syrupId()).writeVarLong(seg.firstEntryId()).writeVarLong(seg.lastEntryId());
+        }
+        byte[] pattern = w.toByteArray();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int removed = 0;
+        for (int i = 0; i < encoded.length; i++) {
+            out.write(encoded[i]);
+            int start = i + 1 - pattern.length;
+            if (start >= 0 && i + 1 < encoded.length && encoded[i + 1] == 0
+                    && Arrays.equals(encoded, start, i + 1, pattern, 0, pattern.length)) {
+                i++; // skip the flag
+                removed++;
+            }
+        }
+        assertThat(removed).as("part encodings found").isEqualTo(2);
+        return out.toByteArray();
     }
 
     static IntStream unsupportedManifestVersions() {
