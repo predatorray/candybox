@@ -279,16 +279,18 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-02T07:17:33Z**, suite ref
+The checked-in header records **2026-12-02T12:28:47Z**, suite ref
 `5522d1c`, and endpoint `http://127.0.0.1:19747` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-204 passed, 540 failed, 94 skipped, with no collection or fixture errors. There
-are **204** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**24% (204/838)** (integer percentage rounded down).
+205 passed, 539 failed, 94 skipped, with no collection or fixture errors. There
+are **205** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**24% (205/838)** (integer percentage rounded down).
 
 **Changes from the 2026-11-30T20:07:58Z calibration (same suite revision).**
-Nothing was removed. Twelve tests were added. This is the first calibration
-since conditional writes (#242) and CopyObject metadata replacement (#247):
+Nothing was removed. Thirteen tests were added. This is the first calibration
+since conditional writes (#242), MD5 ETags (#253) and CopyObject metadata
+replacement (#247):
+- MD5 ETags: `test_object_write_check_etag`
 - Conditional writes: `test_put_object_if_match`,
   `test_put_object_ifmatch_failed`, `test_put_object_ifmatch_nonexisted_failed`,
   `test_put_object_ifnonmatch_failed`,

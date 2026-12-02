@@ -7,7 +7,7 @@
 #
 # suite ref : 5522d1c (5522d1c)
 # endpoint  : http://127.0.0.1:19747
-# calibrated: 2026-12-02T07:17:33Z
+# calibrated: 2026-12-02T12:28:47Z
 #
 s3tests/functional/test_s3.py::test_100_continue_error_retry
 s3tests/functional/test_s3.py::test_abort_multipart_upload
@@ -187,6 +187,7 @@ s3tests/functional/test_s3.py::test_object_requestid_matches_header_on_error
 s3tests/functional/test_s3.py::test_object_set_get_metadata_none_to_empty
 s3tests/functional/test_s3.py::test_object_set_get_metadata_none_to_good
 s3tests/functional/test_s3.py::test_object_set_get_metadata_overwrite_to_empty
+s3tests/functional/test_s3.py::test_object_write_check_etag
 s3tests/functional/test_s3.py::test_object_write_file
 s3tests/functional/test_s3.py::test_object_write_read_update_read_delete
 s3tests/functional/test_s3.py::test_object_write_to_nonexist_bucket
