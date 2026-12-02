@@ -81,7 +81,7 @@ class S3GetObjectConsistencyTest {
 
     @Test
     void replacementBeforeFirstSliceReevaluatesIfMatchAndReturns412() {
-        String pinned = Etag.of(Crc32c.of(original));
+        String pinned = Etag.ofBody(original);
         store.beforeRange = range -> {
             if (store.rangeCalls == 1) {
                 replace(bytes(original.length, 2));
@@ -96,7 +96,7 @@ class S3GetObjectConsistencyTest {
 
     @Test
     void ifMatchKeepsAMultiSliceRangeToTheSameContent() {
-        String pinned = Etag.of(Crc32c.of(original));
+        String pinned = Etag.ofBody(original);
         store.beforeRange = range -> {
             if (store.rangeCalls == 3) {
                 replace(bytes(original.length, 2));

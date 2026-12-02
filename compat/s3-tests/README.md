@@ -109,9 +109,10 @@ PutObject and CompleteMultipartUpload, as AWS documents and ceph s3-tests
 assert. On DeleteObject it returns `412 PreconditionFailed`, and DeleteObjects
 reports a per-key `PreconditionFailed` error. That follows AWS's documentation
 for general purpose buckets and the OpenDAL behavior tests. It deliberately
-diverges from Ceph RGW: ceph s3-tests `test_delete_object_if_match` and
-`test_delete_objects_if_match` (marked `fails_on_aws`) expect `204` there and are
-expected to fail. `412` for `If-Match` against a missing CopyObject destination is
+diverges from Ceph RGW: ceph s3-tests `test_delete_object_if_match` expects `204`
+there and is expected to fail. `test_delete_objects_if_match` passes only because,
+for a missing key, it checks just the DeleteObjects HTTP status (`200`), not the
+per-key result. `412` for `If-Match` against a missing CopyObject destination is
 a chosen behavior (OpenDAL expects it), not verified against AWS. ETags compare
 in the form the object carries: its stored MD5 ETag (`"<md5>"`, or `"<md5>-N"`
 including `-1`), or, for an object written before MD5 ETags were stored, the
@@ -132,9 +133,8 @@ the check and commit share the owner's write lock, the gateway never returns
 503 after the write may have committed) followed by an SDK retry of an
 `If-None-Match: *` write or completion can return `412` even though the first
 attempt won. Create-only commit protocols should re-read the object to resolve
-it. These claims rest on gateway, node and integration tests. The recorded
-calibration below predates them, so the allowlist does not yet include the
-suite's conditional-write tests.
+it. These claims rest on gateway, node and integration tests, and on the
+conditional-write tests in the recorded calibration below.
 
 A request carrying an S3 subresource query parameter that the gateway does not
 implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
