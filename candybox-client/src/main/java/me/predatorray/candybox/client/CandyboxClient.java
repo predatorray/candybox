@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentMap;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.SystemClock;
 import me.predatorray.candybox.common.Validation;
@@ -358,7 +359,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                 CandyKey.of(key).value()));
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount());
+                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
         }
         throw mapUnexpected(response, box, key);
     }
@@ -475,7 +476,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Message response = callKey(box, key, new Message.UploadPartRequest(BoxName.of(box).value(),
                 candyKey.value(), uploadId, partNumber, data));
         if (response instanceof Message.UploadPartResponse up) {
-            return new PartUploadInfo(partNumber, up.crc32c(), up.partLength());
+            return new PartUploadInfo(partNumber, up.crc32c(), up.partLength(), up.md5Hex());
         }
         throw mapUnexpected(response, box, key);
     }
@@ -513,14 +514,15 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Validation.checkCandyKey(candyKey, limits);
         List<Message.CompletedPart> wire = new ArrayList<>(parts.size());
         for (PartUploadInfo p : parts) {
-            wire.add(new Message.CompletedPart(p.partNumber(), p.crc32c()));
+            wire.add(new Message.CompletedPart(p.partNumber(), p.crc32c(), p.md5Hex(),
+                    p.checksumCrc32c()));
         }
         Message response = callKey(box, key, new Message.CompleteMultipartUploadRequest(
                 BoxName.of(box).value(), candyKey.value(), uploadId, wire, idempotencyToken, owner,
                 grants == null ? List.of() : grants, precondition));
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount());
+                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
         }
         throw mapUnexpected(response, box, key);
     }
@@ -585,7 +587,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                 CandyKey.of(srcKey).value(), firstByte, lastByte, minSourceBytesExclusive,
                 srcCondition));
         if (response instanceof Message.UploadPartResponse up) {
-            return new PartUploadInfo(partNumber, up.crc32c(), up.partLength());
+            return new PartUploadInfo(partNumber, up.crc32c(), up.partLength(), up.md5Hex());
         }
         throw mapUnexpected(response, box, srcKey);
     }
@@ -628,7 +630,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         if (response instanceof Message.ListPartsResponse list) {
             List<PartUploadInfo> rows = new ArrayList<>();
             for (Message.UploadedPart p : list.parts()) {
-                rows.add(new PartUploadInfo(p.partNumber(), p.crc32c(), p.partLength()));
+                rows.add(new PartUploadInfo(p.partNumber(), p.crc32c(), p.partLength(), p.md5Hex()));
             }
             return new PartListing(rows, list.nextPartNumberMarker());
         }
@@ -722,7 +724,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Message response = callKey(box, srcKey, request);
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount());
+                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
         }
         throw mapUnexpected(response, box, srcKey);
     }
@@ -741,7 +743,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Message response = callPartition(box, partitionFor(box, dstKey), request);
         if (response instanceof Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount());
+                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
         }
         throw mapUnexpected(response, box, dstKey);
     }
@@ -815,7 +817,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
             for (Message.ListedCandy c : page.entries()) {
                 rows.put(CandyKey.of(c.key()),
                         new Listing.Entry(c.key(), c.contentLength(), c.createdAtMillis(),
-                                c.crc32c(), c.partCount()));
+                                c.crc32c(), c.partCount(), c.etag()));
             }
             for (String commonPrefix : page.commonPrefixes()) {
                 rows.putIfAbsent(CandyKey.of(commonPrefix), null);
@@ -909,19 +911,48 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      * Metadata returned by {@code headCandy} (and by copy, rename and multipart completion).
      * {@code crc32c} is the content tag: the whole-object CRC32C of a single-part Candy, or the
      * CRC32C of the part CRCs of a multipart one. {@code partCount} is the stored part count
-     * ({@code > 1} only for a multipart Candy or a zero-copy copy/rename of one).
+     * ({@code > 1} only for a multipart Candy or a zero-copy copy/rename of one). {@code etag} is
+     * the stored S3 ETag, or {@code null} for a Candy written before ETags were stored (or served
+     * by a node that predates them).
      */
     public record CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
-                            int crc32c, long createdAtMillis, int partCount) {
+                            int crc32c, long createdAtMillis, int partCount, ObjectEtag etag) {
         /** Single-part metadata (part count {@code 1}). */
         public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
                          int crc32c, long createdAtMillis) {
             this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, 1);
         }
+
+        /** Metadata without a stored ETag. */
+        public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, long createdAtMillis, int partCount) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, null);
+        }
     }
 
-    /** Per-part receipt returned by {@link #uploadPart}: the partNumber, server-side CRC, and length. */
-    public record PartUploadInfo(int partNumber, int crc32c, long partLength) {
+    /**
+     * Per-part receipt returned by {@link #uploadPart}: the partNumber, server-side CRC, length and
+     * MD5 ({@code md5Hex}, {@code null} from a node that predates stored ETags). Passed back to
+     * {@link #completeMultipartUpload}, which matches the MD5 when present, else the CRC32C.
+     * {@code checksumCrc32c} is only used on completion: a separately stated part CRC32C
+     * (nullable) that the node checks against the recorded part.
+     */
+    public record PartUploadInfo(int partNumber, int crc32c, long partLength, String md5Hex,
+                                 Integer checksumCrc32c) {
+        /** A receipt without an MD5. */
+        public PartUploadInfo(int partNumber, int crc32c, long partLength) {
+            this(partNumber, crc32c, partLength, null);
+        }
+
+        /** A receipt without a stated checksum. */
+        public PartUploadInfo(int partNumber, int crc32c, long partLength, String md5Hex) {
+            this(partNumber, crc32c, partLength, md5Hex, null);
+        }
+
+        /** This part, naming {@code checksum} as its stated CRC32C for completion. */
+        public PartUploadInfo withChecksumCrc32c(Integer checksum) {
+            return new PartUploadInfo(partNumber, crc32c, partLength, md5Hex, checksum);
+        }
     }
 
     /** A page of {@link #listMultipartUploads} results. */
@@ -976,14 +1007,21 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         }
 
         /**
-         * One listed Candy. {@code crc32c}/{@code partCount} are its content tag and part count, as
-         * in {@link CandyInfo}; {@code partCount == 0} means the node predates them (no tag known).
+         * One listed Candy. {@code crc32c}/{@code partCount}/{@code etag} are its content tag, part
+         * count and stored ETag, as in {@link CandyInfo}; {@code partCount == 0} means the node
+         * predates them (no tag known).
          */
         public record Entry(String key, long contentLength, long createdAtMillis, int crc32c,
-                            int partCount) {
+                            int partCount, ObjectEtag etag) {
             /** An entry without a content tag ({@code partCount == 0}). */
             public Entry(String key, long contentLength, long createdAtMillis) {
                 this(key, contentLength, createdAtMillis, 0, 0);
+            }
+
+            /** An entry without a stored ETag. */
+            public Entry(String key, long contentLength, long createdAtMillis, int crc32c,
+                         int partCount) {
+                this(key, contentLength, createdAtMillis, crc32c, partCount, null);
             }
         }
     }

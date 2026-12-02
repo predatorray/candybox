@@ -24,8 +24,11 @@ import me.predatorray.candybox.common.exception.PreconditionFailedException;
  * That makes a conditional write atomic per key: there is no window between the check and the
  * commit, and a fenced (stale) owner cannot commit a write that passed its check.
  *
- * <p>Entity tags are Candybox content tags: the {@link CandyLocator#etagCrc32c()} of the object and
- * its part count (the S3 gateway's {@code "<crc>"} / {@code "<crc>-N"} ETag). Evaluation follows
+ * <p>Entity tags are Candybox content tags of one of two kinds, matching what the object's locator
+ * carries: the stored MD5 ETag ({@link CandyLocator#etag()}: the MD5 and its multipart count, the S3
+ * gateway's {@code "<md5>"} / {@code "<md5>-N"}), or, for an object written before ETags were
+ * stored, the {@link CandyLocator#etagCrc32c()} and part count ({@code "<crc>"} / {@code "<crc>-N"}).
+ * A tag only matches an object of its own kind. Evaluation follows
  * RFC 9110 §13.2.2: {@code If-Match} takes precedence over {@code If-Unmodified-Since}, and
  * {@code If-None-Match} over {@code If-Modified-Since}. Dates compare at whole-second precision,
  * as HTTP dates do. A tombstoned or never-written key is absent.
@@ -70,8 +73,14 @@ public record CandyPrecondition(EntityTags ifMatch, EntityTags ifNoneMatch,
         if (live == null || live.type() == LocatorType.DELETE) {
             check(false, 0, 0, 0);
         } else {
-            check(true, live.etagCrc32c(), Math.max(1, live.partCount()), live.createdAtMillis());
+            check(true, live.etagCrc32c(), Math.max(1, live.partCount()), live.etag(),
+                    live.createdAtMillis());
         }
+    }
+
+    /** {@link #check(boolean, int, int, ObjectEtag, long)} for an object without a stored ETag. */
+    public void check(boolean exists, int crc32c, int partCount, long lastModifiedMillis) {
+        check(exists, crc32c, partCount, null, lastModifiedMillis);
     }
 
     /**
@@ -79,13 +88,14 @@ public record CandyPrecondition(EntityTags ifMatch, EntityTags ifNoneMatch,
      *
      * @throws PreconditionFailedException if the precondition does not hold
      */
-    public void check(boolean exists, int crc32c, int partCount, long lastModifiedMillis) {
+    public void check(boolean exists, int crc32c, int partCount, ObjectEtag etag,
+                      long lastModifiedMillis) {
         long lastModifiedSecond = Math.floorDiv(lastModifiedMillis, 1000L);
         if (ifMatch != null) {
             if (!exists) {
                 throw new PreconditionFailedException(true, "If-Match on a missing object");
             }
-            if (!ifMatch.matches(crc32c, partCount)) {
+            if (!ifMatch.matches(crc32c, partCount, etag)) {
                 throw new PreconditionFailedException(false, "If-Match did not match");
             }
         } else if (ifUnmodifiedSinceMillis != NO_DATE && exists
@@ -93,7 +103,7 @@ public record CandyPrecondition(EntityTags ifMatch, EntityTags ifNoneMatch,
             throw new PreconditionFailedException(false, "modified since If-Unmodified-Since");
         }
         if (ifNoneMatch != null) {
-            if (exists && ifNoneMatch.matches(crc32c, partCount)) {
+            if (exists && ifNoneMatch.matches(crc32c, partCount, etag)) {
                 throw new PreconditionFailedException(false, ifNoneMatch.any()
                         ? "If-None-Match: * on an existing object" : "If-None-Match matched");
             }
@@ -104,17 +114,68 @@ public record CandyPrecondition(EntityTags ifMatch, EntityTags ifNoneMatch,
     }
 
     /**
-     * A content tag: the object's {@link CandyLocator#etagCrc32c()} and part count. A tag whose
-     * {@code partCount} is below 1 never matches; it stands for an entity tag Candybox could not
-     * have produced (a weak tag, or another server's format).
+     * A content tag of one of two kinds.
+     * <ul>
+     *   <li>CRC32C kind ({@code md5Hex == null}): an object's {@link CandyLocator#etagCrc32c()} and
+     *   part count. It matches only an object without a stored ETag. A CRC tag whose
+     *   {@code partCount} is below 1 never matches; it stands for an entity tag Candybox could not
+     *   have produced (a weak tag, or another server's format).</li>
+     *   <li>MD5 kind ({@code md5Hex != null}, see {@link #md5}): a stored {@link ObjectEtag}'s MD5
+     *   and multipart count in {@code partCount} ({@code 0} for a single PUT). It matches only an
+     *   object whose stored ETag has the same MD5 and multipart count.</li>
+     * </ul>
      */
-    public record ContentTag(int crc32c, int partCount) {
+    public record ContentTag(int crc32c, int partCount, String md5Hex) {
 
         /** A tag that matches no object. */
         public static final ContentTag UNMATCHABLE = new ContentTag(0, 0);
 
+        public ContentTag {
+            if (md5Hex != null) {
+                md5Hex = ObjectEtag.normalizeMd5Hex(md5Hex);
+                if (crc32c != 0 || partCount < 0) {
+                    throw new IllegalArgumentException("an MD5 tag has no CRC32C and a"
+                            + " non-negative multipart count");
+                }
+            }
+        }
+
+        /** A CRC32C-kind tag. */
+        public ContentTag(int crc32c, int partCount) {
+            this(crc32c, partCount, null);
+        }
+
+        /** An MD5-kind tag: the stored ETag {@code <md5Hex>} ({@code 0}) or {@code <md5Hex>-N}. */
+        public static ContentTag md5(String md5Hex, int multipartCount) {
+            return new ContentTag(0, multipartCount, md5Hex);
+        }
+
+        /** The MD5-kind tag of a stored ETag. */
+        public static ContentTag of(ObjectEtag etag) {
+            return md5(etag.md5Hex(), etag.multipartCount());
+        }
+
+        /** Whether this is an MD5-kind tag. */
+        public boolean isMd5() {
+            return md5Hex != null;
+        }
+
+        /** Matches an object without a stored ETag (CRC32C kind only). */
         public boolean matches(int otherCrc32c, int otherPartCount) {
-            return partCount >= 1 && crc32c == otherCrc32c && partCount == otherPartCount;
+            return matches(otherCrc32c, otherPartCount, null);
+        }
+
+        /**
+         * Matches an object with this content tag: by its stored ETag when it has one, else by
+         * its CRC32C content tag and part count. A tag never matches an object of the other kind.
+         */
+        public boolean matches(int otherCrc32c, int otherPartCount, ObjectEtag otherEtag) {
+            if (otherEtag != null) {
+                return md5Hex != null && md5Hex.equals(otherEtag.md5Hex())
+                        && partCount == otherEtag.multipartCount();
+            }
+            return md5Hex == null && partCount >= 1 && crc32c == otherCrc32c
+                    && partCount == otherPartCount;
         }
     }
 
@@ -143,13 +204,18 @@ public record CandyPrecondition(EntityTags ifMatch, EntityTags ifNoneMatch,
             return new EntityTags(false, List.of(tags));
         }
 
-        /** Whether an existing object with this tag matches. */
+        /** Whether an existing object without a stored ETag, with this content tag, matches. */
         public boolean matches(int crc32c, int partCount) {
+            return matches(crc32c, partCount, null);
+        }
+
+        /** Whether an existing object with this content tag and stored ETag matches. */
+        public boolean matches(int crc32c, int partCount, ObjectEtag etag) {
             if (any) {
                 return true;
             }
             for (ContentTag t : tags) {
-                if (t.matches(crc32c, partCount)) {
+                if (t.matches(crc32c, partCount, etag)) {
                     return true;
                 }
             }

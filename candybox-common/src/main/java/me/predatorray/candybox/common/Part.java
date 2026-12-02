@@ -33,8 +33,13 @@ import java.util.List;
  * @param chunkSize  Syrup chunk size used when writing this part; uniform within the part
  * @param crc32c     end-to-end CRC32C of this part's payload bytes
  * @param segments   contiguous Syrup runs holding this part's chunks, in order; never empty for a Part
+ * @param md5Hex     the MD5 of this part's payload bytes (32 lowercase hex chars), recorded for an
+ *                   in-flight multipart upload part so its S3 ETag survives handover; {@code null}
+ *                   when unknown. A {@link CandyLocator} never stores it: a completed object carries
+ *                   its {@link ObjectEtag} instead
  */
-public record Part(long partLength, int chunkSize, int crc32c, List<SegmentRef> segments) {
+public record Part(long partLength, int chunkSize, int crc32c, List<SegmentRef> segments,
+                   String md5Hex) {
 
     public Part {
         if (partLength < 0) {
@@ -47,6 +52,17 @@ public record Part(long partLength, int chunkSize, int crc32c, List<SegmentRef> 
         if (partLength > 0 && segments.isEmpty()) {
             throw new IllegalArgumentException("a non-empty Part must carry at least one segment");
         }
+        md5Hex = md5Hex == null ? null : ObjectEtag.normalizeMd5Hex(md5Hex);
+    }
+
+    /** A part without a recorded MD5. */
+    public Part(long partLength, int chunkSize, int crc32c, List<SegmentRef> segments) {
+        this(partLength, chunkSize, crc32c, segments, null);
+    }
+
+    /** This part without its MD5 (what a {@link CandyLocator} stores). */
+    public Part withoutMd5() {
+        return md5Hex == null ? this : new Part(partLength, chunkSize, crc32c, segments, null);
     }
 
     /** Total entry count across this part's segments. */

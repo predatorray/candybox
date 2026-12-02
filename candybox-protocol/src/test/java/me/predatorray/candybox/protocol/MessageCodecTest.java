@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.List;
 import java.util.Map;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectEtag;
 import org.junit.jupiter.api.Test;
 
 class MessageCodecTest {
@@ -104,12 +105,28 @@ class MessageCodecTest {
         // newer ETag form can never be compared as if it were a CRC32C tag.
         var unknownKind = new me.predatorray.candybox.common.serial.BinaryWriter(16);
         unknownKind.writeByte(3).writeString("box").writeString("k")
-                .writeByte(2).writeVarInt(1).writeByte(1).writeInt(7).writeVarInt(1)
+                .writeByte(2).writeVarInt(1).writeByte(2).writeInt(7).writeVarInt(1)
                 .writeByte(0).writeLong(CandyPrecondition.NO_DATE)
                 .writeLong(CandyPrecondition.NO_DATE);
         assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY,
                 unknownKind.toByteArray()))).isInstanceOf(ProtocolException.class)
                 .hasMessageContaining("entity-tag kind");
+    }
+
+    @Test
+    void md5EntityTagsRoundTripAsTheirOwnKind() {
+        var tags = new CandyPrecondition.EntityTags(false, List.of(
+                CandyPrecondition.ContentTag.md5("900150983cd24fb0d6963f7d28e17f72", 0),
+                CandyPrecondition.ContentTag.md5("900150983cd24fb0d6963f7d28e17f72", 1),
+                new CandyPrecondition.ContentTag(0x1234, 3)));
+        var precondition = new CandyPrecondition(tags, tags, CandyPrecondition.NO_DATE,
+                CandyPrecondition.NO_DATE);
+        var delete = new Message.DeleteCandyRequest("box", "k", precondition);
+        assertThat(roundTrip(delete)).isEqualTo(delete);
+        var complete = new Message.CompleteMultipartUploadRequest("box", "k", "u",
+                List.of(new Message.CompletedPart(1, 7, "00112233445566778899aabbccddeeff", 9)),
+                null, null, List.of(), precondition);
+        assertThat(roundTrip(complete)).isEqualTo(complete);
     }
 
     @Test
@@ -288,7 +305,7 @@ class MessageCodecTest {
         // ...and a 0.1 list response also lacks the per-row content tags (count + crc + parts).
         Message.ListCandiesResponse resp = (Message.ListCandiesResponse) codec.decode(withoutLastBytes(
                 codec.encode(new Message.ListCandiesResponse(
-                        List.of(new Message.ListedCandy("a", 1, 1, 7, 1)), "a")), 1 + 6));
+                        List.of(new Message.ListedCandy("a", 1, 1, 7, 1)), "a")), 1 + 6 + 2));
         assertThat(resp.entries()).hasSize(1);
         assertThat(resp.nextStartAfter()).isEqualTo("a");
         assertThat(resp.commonPrefixes()).isEmpty();
@@ -300,13 +317,13 @@ class MessageCodecTest {
         // A list response with common prefixes but no trailing tag block: rows carry no tag.
         Message.ListCandiesResponse list = (Message.ListCandiesResponse) codec.decode(withoutLastBytes(
                 codec.encode(new Message.ListCandiesResponse(
-                        List.of(new Message.ListedCandy("a", 1, 1, 7, 3)), null, List.of("p/"))), 6));
+                        List.of(new Message.ListedCandy("a", 1, 1, 7, 3)), null, List.of("p/"))), 6 + 2));
         assertThat(list.commonPrefixes()).containsExactly("p/");
         assertThat(list.entries().get(0)).isEqualTo(new Message.ListedCandy("a", 1, 1));
 
         // A HEAD response without the trailing part count decodes as a single-part object.
         Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
-                codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 3)), 1));
+                codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 3)), 1 + 1));
         assertThat(head.crc32c()).isEqualTo(0x55);
         assertThat(head.partCount()).isEqualTo(1);
     }
@@ -326,8 +343,89 @@ class MessageCodecTest {
         Frame frame = codec.encode(new Message.ListCandiesResponse(
                 List.of(new Message.ListedCandy("a", 1, 1, 7, 1)), null));
         byte[] payload = frame.payload().clone();
-        payload[payload.length - 6] = 2; // the tag block's row count
+        payload[payload.length - 8] = 2; // the tag block's row count (before the 2-byte ETag block)
         assertThatThrownBy(() -> codec.decode(new Frame(frame.opcode(), payload)))
+                .isInstanceOf(ProtocolException.class);
+    }
+
+    private static final ObjectEtag SINGLE = new ObjectEtag("0123456789abcdef0123456789abcdef", 0);
+    private static final ObjectEtag MULTI = new ObjectEtag("fedcba9876543210fedcba9876543210", 1);
+    private static final String PART_MD5 = "00112233445566778899aabbccddeeff";
+
+    @Test
+    void storedEtagsAndPartMd5sRoundTrip() {
+        Message.HeadCandyResponse head = new Message.HeadCandyResponse(5, "t", Map.of(), 0x55, 9, 1,
+                MULTI);
+        assertThat(roundTrip(head)).isEqualTo(head);
+
+        Message.ListCandiesResponse list = new Message.ListCandiesResponse(List.of(
+                new Message.ListedCandy("a", 10, 100, 0xdeadbeef, 1, SINGLE),
+                new Message.ListedCandy("b", 20, 200, 0x11, 1)), null, List.of("c/"));
+        assertThat(((Message.ListCandiesResponse) roundTrip(list)).entries())
+                .isEqualTo(list.entries());
+
+        Message.UploadPartResponse part = new Message.UploadPartResponse(7, 5, PART_MD5);
+        assertThat(roundTrip(part)).isEqualTo(part);
+
+        Message.ListPartsResponse parts = new Message.ListPartsResponse(List.of(
+                new Message.UploadedPart(1, 5, 7, PART_MD5), new Message.UploadedPart(2, 3, 8)), 0);
+        assertThat(roundTrip(parts)).isEqualTo(parts);
+
+        Message.CompleteMultipartUploadRequest complete = new Message.CompleteMultipartUploadRequest(
+                "box", "key", "u", List.of(new Message.CompletedPart(1, 7, PART_MD5, 0xcafe),
+                        new Message.CompletedPart(2, 8)), "tok", "User:alice", List.of("g"));
+        assertThat(roundTrip(complete)).isEqualTo(complete);
+    }
+
+    @Test
+    void etagFieldsFromAPeerThatPredatesThemDecodeAsAbsent() {
+        // Each older body is the current one without its trailing ETag / MD5 bytes.
+        Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
+                codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 2, MULTI)),
+                1 + 1 + 16 + 1));
+        assertThat(head.partCount()).isEqualTo(2);
+        assertThat(head.etag()).isNull();
+
+        Message.ListCandiesResponse list = (Message.ListCandiesResponse) codec.decode(withoutLastBytes(
+                codec.encode(new Message.ListCandiesResponse(
+                        List.of(new Message.ListedCandy("a", 1, 1, 7, 3, SINGLE)), null)),
+                1 + 1 + 1 + 16 + 1));
+        assertThat(list.entries().get(0)).isEqualTo(new Message.ListedCandy("a", 1, 1, 7, 3));
+
+        Message.UploadPartResponse part = (Message.UploadPartResponse) codec.decode(withoutLastBytes(
+                codec.encode(new Message.UploadPartResponse(7, 5, PART_MD5)), 1 + 1 + 16));
+        assertThat(part).isEqualTo(new Message.UploadPartResponse(7, 5));
+
+        Message.ListPartsResponse parts = (Message.ListPartsResponse) codec.decode(withoutLastBytes(
+                codec.encode(new Message.ListPartsResponse(
+                        List.of(new Message.UploadedPart(1, 5, 7, PART_MD5)), 0)), 1 + 1 + 1 + 16));
+        assertThat(parts.parts()).containsExactly(new Message.UploadedPart(1, 5, 7));
+
+        Message.CompleteMultipartUploadRequest complete =
+                (Message.CompleteMultipartUploadRequest) codec.decode(withoutLastBytes(
+                        codec.encode(new Message.CompleteMultipartUploadRequest("box", "key", "u",
+                                List.of(new Message.CompletedPart(1, 7, PART_MD5)), null)),
+                        1 + 1 + 1 + 16 + 1));
+        assertThat(complete.parts()).containsExactly(new Message.CompletedPart(1, 7));
+    }
+
+    @Test
+    void mismatchedOrMalformedEtagBlocksAreRejected() {
+        Frame parts = codec.encode(new Message.ListPartsResponse(
+                List.of(new Message.UploadedPart(1, 5, 7)), 0));
+        byte[] payload = parts.payload().clone();
+        payload[payload.length - 2] = 3; // the MD5 block's row count
+        assertThatThrownBy(() -> codec.decode(new Frame(parts.opcode(), payload)))
+                .isInstanceOf(ProtocolException.class);
+
+        // A multipart ETag must name the reported part count.
+        Frame skewed = codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 1, 9, 2, MULTI));
+        assertThatThrownBy(() -> codec.decode(skewed)).isInstanceOf(ProtocolException.class);
+
+        Frame head = codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 1, 9, 1, SINGLE));
+        byte[] shortDigest = head.payload().clone();
+        shortDigest[shortDigest.length - 1 - 16 - 1] = 15; // the digest's length prefix
+        assertThatThrownBy(() -> codec.decode(new Frame(head.opcode(), shortDigest)))
                 .isInstanceOf(ProtocolException.class);
     }
 

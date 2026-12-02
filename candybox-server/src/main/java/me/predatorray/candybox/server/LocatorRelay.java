@@ -99,13 +99,14 @@ record LocatorRelay(String requester, String srcKey, String renameToken, String 
         if (version != 1 && r.readBoolean()) {
             relay = relay.claim(r.readVarInt(), r.readVarLong(), r.readString(), r.readString());
             if (r.readBoolean()) {
-                // The destination shares the relayed parts, so its content tag and part count are
-                // the relay locator's (an older writer recorded the first part's CRC, no count).
+                // The destination shares the relayed parts, so its content tag, part count and
+                // stored ETag are the relay locator's (an older writer recorded the first part's
+                // CRC, no count). The persisted crc32c is advisory and never trusted on read.
                 CandyMetadata m = readMetadata(r);
                 CandyLocator source = relay.locator();
                 relay = relay.committed(new CandyMetadata(m.contentLength(), m.contentType(),
                         m.userMetadata(), source.etagCrc32c(), m.hlc(), m.createdAtMillis(),
-                        Math.max(1, source.partCount())));
+                        Math.max(1, source.partCount()), source.etag()));
             }
         }
         return relay;

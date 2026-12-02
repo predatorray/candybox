@@ -104,6 +104,61 @@ class S3ConditionalWriteTest {
     }
 
     @Test
+    void theMd5EtagAPutReturnsWorksInIfMatchAndIfNoneMatch() {
+        Response v1 = put("k", "v1", Map.of());
+        assertThat(v1.etag()).isEqualTo(Etag.ofBody("v1".getBytes(StandardCharsets.UTF_8)));
+        put("k", "v2", headers("If-None-Match", v1.etag())).assertPreconditionFailed();
+        Response v2 = put("k", "v2", headers("If-Match", v1.etag()));
+        assertThat(v2.status()).isEqualTo(200);
+        put("k", "v3", headers("If-Match", v1.etag())).assertPreconditionFailed(); // stale
+        // The same digest as a multipart ETag ("-1") is a different entity.
+        put("k", "v3", headers("If-Match", v2.etag().replace("\"", "") + "-1"))
+                .assertPreconditionFailed();
+        assertThat(put("k", "v3", headers("If-None-Match", v1.etag())).status()).isEqualTo(200);
+        assertThat(content("k")).isEqualTo("v3");
+    }
+
+    @Test
+    void multipartEtagsIncludingMinusOneWorkInIfMatch() {
+        for (int parts : new int[] {1, 2}) {
+            String key = "mp" + parts;
+            String uploadId = store.createMultipartUpload("b", key, null, Map.of());
+            StringBuilder body = new StringBuilder("<CompleteMultipartUpload>");
+            for (int n = 1; n <= parts; n++) {
+                PartUploadInfo part = store.uploadPart("b", key, uploadId, n,
+                        ("part" + n).getBytes(StandardCharsets.UTF_8));
+                body.append("<Part><PartNumber>").append(n).append("</PartNumber><ETag>")
+                        .append(Etag.unquoted(part)).append("</ETag></Part>");
+            }
+            body.append("</CompleteMultipartUpload>");
+            Response done = send(HttpMethod.POST, "/b/" + key + "?uploadId=" + uploadId, Map.of(),
+                    body.toString());
+            assertThat(done.status()).isEqualTo(200);
+            String etag = etag(key);
+            assertThat(etag).endsWith("-" + parts + "\"");
+            put(key, "x", headers("If-Match", etag.substring(0, etag.lastIndexOf('-')) + "\""))
+                    .assertPreconditionFailed(); // without "-N"
+            put(key, "x", headers("If-None-Match", etag)).assertPreconditionFailed();
+            assertThat(put(key, "x", headers("If-Match", etag)).status()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void aLegacyObjectMatchesItsCrcFormEtagOnly() {
+        store.legacyEtags = true; // written before ETags were stored
+        put("old", "v1", Map.of());
+        store.legacyEtags = false;
+        String crcForm = etag("old");
+        assertThat(crcForm).isEqualTo(Etag.of(Crc32c.of("v1".getBytes(StandardCharsets.UTF_8))));
+        put("old", "v2", headers("If-Match", Etag.ofBody("v1".getBytes(StandardCharsets.UTF_8))))
+                .assertPreconditionFailed(); // its MD5 was never stored
+        put("old", "v2", headers("If-None-Match", crcForm)).assertPreconditionFailed();
+        assertThat(put("old", "v2", headers("If-Match", crcForm)).status()).isEqualTo(200);
+        // The rewrite stored an MD5 ETag, so the CRC form no longer names it.
+        put("old", "v3", headers("If-Match", crcForm)).assertPreconditionFailed();
+    }
+
+    @Test
     void putIfNoneMatchStarCreatesOnlyOnce() {
         assertThat(put("k", "v1", headers("If-None-Match", "*")).status()).isEqualTo(200);
         put("k", "v2", headers("If-None-Match", "*")).assertPreconditionFailed();

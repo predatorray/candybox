@@ -10,7 +10,7 @@ Status: **v1 implemented** (module `candybox-s3-gateway`) · Last updated: 2026-
 > `S3GatewayIT` drives it end-to-end over a real node. **Phase 5 additions:** Range GET (HTTP 206
 > with `Content-Range`), multipart upload (`CreateMultipartUpload`/`UploadPart`/`Complete`/`Abort`
 > plus `UploadPartCopy`, `ListMultipartUploads`, `ListParts`). **Still deferred** (per §16): real
-> MD5 ETags, virtual-host addressing, SigV4. See [`MULTIPART_RANGE_PLAN.md`](MULTIPART_RANGE_PLAN.md)
+> virtual-host addressing, SigV4. MD5 ETags have since landed (§8). See [`MULTIPART_RANGE_PLAN.md`](MULTIPART_RANGE_PLAN.md)
 > for the engine-level changes.
 
 This document is the concrete implementation plan for an **S3-compatible HTTP gateway** in front of
@@ -35,7 +35,7 @@ change either; it adds one new leaf module.
   `CopyObject`, `DeleteObjects` (batch).
 - `ListObjectsV2` (and V1 `marker` compatibility) with `prefix`, `delimiter`, `max-keys`,
   pagination, and synthesized `CommonPrefixes`.
-- **Deterministic ETag derived from the stored CRC32C** (see §8).
+- **Stored MD5 ETag** (CRC32C-derived for objects written before it was stored; see §8).
 - S3-shaped XML responses and error bodies (see §6, §9).
 - Canned responses for the handful of subresource requests SDKs probe on startup (see §10).
 - Health/metrics endpoints and `CANDYBOX_*` config parity with the node (see §11, §12).
@@ -46,8 +46,8 @@ change either; it adds one new leaf module.
   `UploadPartCopy`, `ListMultipartUploads`, `ListParts`) — **now implemented**. See
   [`MULTIPART_RANGE_PLAN.md`](MULTIPART_RANGE_PLAN.md). v1 limitation: each part is bounded by the
   16 MiB frame cap (until on-the-wire streaming lands; the data model is decoupled from streaming).
-- **Real MD5 ETag + `Content-MD5`/checksum verification** — requires a new object-metadata layer to
-  persist the MD5 alongside the object; deferred.
+- **Real MD5 ETag + `Content-MD5`/checksum verification** — **now implemented**: the locator
+  stores the MD5 ETag (§8), and uploads verify `Content-MD5`/`x-amz-checksum-*`.
 - **Range GET (HTTP 206)** — **now implemented**. Single range only (`bytes=A-B`/`A-`/`-N`);
   multi-range is rejected with 501 because it requires a `multipart/byteranges` response. See
   [`MULTIPART_RANGE_PLAN.md`](MULTIPART_RANGE_PLAN.md).
@@ -75,9 +75,9 @@ change either; it adds one new leaf module.
 | TLS | At the **load balancer** (out of scope) | Gateway stays plain-HTTP and simple; LB owns certs. |
 | Auth | **Anonymous** (ignore `Authorization`) | Trusted-network deployment; SigV4 deferred. |
 | Addressing | **Path-style only** | One hostname/cert at the LB; no wildcard DNS. |
-| ETag | **Deterministic from CRC32C** | Stable across PUT/GET/HEAD, zero extra storage; real MD5 deferred. |
+| ETag | **Stored MD5** (CRC32C form for legacy objects) | AWS-compatible single-part and `-N` multipart ETags; see §8. |
 | Range GET | **HTTP 206 with `Content-Range`** | Single range only (`bytes=A-B`/`A-`/`-N`); multi-range rejected as 501. |
-| Multipart | **Implemented** | `Create`/`UploadPart`/`Complete`/`Abort` + `UploadPartCopy` + `ListMultipartUploads`/`ListParts`. ETag is CRC32C-hex with `-N` suffix for multipart objects. |
+| Multipart | **Implemented** | `Create`/`UploadPart`/`Complete`/`Abort` + `UploadPartCopy` + `ListMultipartUploads`/`ListParts`. ETag is AWS's `MD5(part MD5s)-N`. |
 | Object size | PUT and per-part bounded by the frame cap (16 MiB until streaming lands) | Multipart enables larger objects by parts; each part still buffered. |
 
 ---
@@ -122,7 +122,7 @@ candybox-s3-gateway/
       S3XmlWriter.java          # streaming XML for list results, copy result, errors
       S3Error.java              # error code catalog + HTTP status
     ErrorMapper.java            # CandyboxException -> S3Error (§9)
-    Etag.java                   # crc32c -> ETag string (§8)
+    Etag.java                   # stored MD5 / legacy crc32c -> ETag string (§8)
   src/test/java/...             # unit tests (fakes / in-JVM)
 ```
 
@@ -253,45 +253,57 @@ client merges and de-duplicates prefixes across partitions. `max-keys` counts `C
 prefix resumes past it and never re-emits it.
 
 XML: `ListBucketResult` with `Name`, `Prefix`, `Delimiter`, `MaxKeys`, `KeyCount`, `IsTruncated`,
-`Contents[]` (`Key`, `LastModified` from `createdAtMillis`, `ETag` from crc32c, `Size`,
+`Contents[]` (`Key`, `LastModified` from `createdAtMillis`, `ETag` from the stored ETag (§8), `Size`,
 `StorageClass=STANDARD`), `CommonPrefixes[]`.
 
 ---
 
-## 8. ETag strategy (deterministic from CRC32C)
+## 8. ETag strategy (stored MD5; CRC32C form for legacy objects)
 
-S3 clients expect an `ETag` header on PUT/GET/HEAD and within list entries. v1 derives it from the
-CRC32C that Candybox already stores in `CandyMetadata`/`CandyInfo`:
+S3 clients expect an `ETag` header on PUT/GET/HEAD and within list entries, and many (AWS SDK for
+Java v1 on every PutObject and full GetObject, sync tools) compare a single-part ETag with the MD5
+they compute. The node computes the MD5 of the bytes while it writes them to Syrups, next to the
+CRC32C, and stores the S3 ETag in the locator (`ObjectEtag`, locator format v4):
+
+- single PUT: `"<md5>"`; UploadPart / UploadPartCopy: the part's MD5, recorded with the in-flight
+  part in the manifest (format v8) so it survives handover;
+- CompleteMultipartUpload of N parts (N = 1 included): AWS's `"<md5(concat(binary part md5s))>-N"`;
+- CopyObject / rename (zero-copy): the source's stored ETag. For a single-part source the bytes are
+  the same, so this matches AWS; for a multipart source AWS computes a fresh ETag, Candybox keeps
+  `-N` because it does not reread the bytes.
+
+The node reports the stored ETag on HEAD (and so on GET, Complete, Copy and Rename responses) and on
+list rows, and the gateway renders it through `Etag.of(info)` everywhere. PUT returns the MD5 the
+gateway computes over the same body. Complete accepts a part's MD5 ETag, and also its CRC32C-form
+ETag (a part uploaded through an older gateway); the node matches the MD5 against the recorded part
+MD5, else the CRC32C. Internal integrity still uses CRC32C only; the MD5 is metadata.
+Conditional requests (`If-Match`, `If-None-Match`, `x-amz-copy-source-if-*`) parse a client tag
+with `Etag.parseTag`: a non-CRC-form 32-hex value (optionally `-N`, N ≥ 1) is an MD5-kind tag, the
+legacy `<crc>` / `<crc>-N` (N ≥ 2) a CRC-kind tag; the node compares each only against an object of
+its kind (see DESIGN.md, conditional writes).
+
+**Legacy CRC32C form.** An object or in-flight part written before MD5 ETags were stored has none,
+so its ETag is still derived from the CRC32C that Candybox stores in `CandyMetadata`/`CandyInfo`:
 
 ```
 ETag = quote( leftPad( hex(crc32c & 0xffffffffL), 32, '0') )
 e.g. crc32c=0x8f3a2b1c  ->  ETag: "000000008f3a2b1c"
 ```
 
-Properties: deterministic and stable across PUT/GET/HEAD/List for the same bytes; needs no extra
-storage.
+A legacy Candy stored as `N > 1` parts gets `"<tag>-N"`, where `<tag>` is the CRC32C of the
+big-endian concatenation of every part's CRC32C, in part order. A legacy multipart upload completed
+from parts that lack a recorded MD5 also keeps this form. It is *not* an MD5, so clients that
+compare it with a locally computed MD5 reject these objects; rewriting the object (PUT, or a
+multipart upload) gives it an MD5 ETag.
 
-**Multipart objects.** A Candy stored as `N > 1` parts gets S3's multipart shape `"<tag>-N"`, where
-`<tag>` is the node's content tag: the CRC32C of the big-endian concatenation of every part's
-CRC32C, in part order (the CRC32C analog of S3's `MD5(MD5||…)-N`). The node reports the tag and the
-part count on HEAD (and so on GET, Complete, Copy and Rename responses) and on every list row, so
-CompleteMultipartUpload, HEAD, GET, ListObjects v1/v2, the ListObjectVersions stub and CopyObject
-all return the same value via `Etag.of(crc, partCount)`. Two deliberate differences from AWS:
+**Mixed versions.** The stored ETag and part MD5s are trailing protocol fields that older decoders
+ignore, and an older node sends none (the gateway then renders the CRC32C form). Locator v4 and
+manifest v8 cannot be read by older nodes, so nodes need the coordinated upgrade in `OPERATIONS.md`;
+upgrade nodes before gateways. An existing object's ETag does not change; objects written after the
+upgrade get MD5 ETags. A new gateway with an old node returns an MD5 ETag on PUT while HEAD still
+shows the CRC32C form until the node is upgraded.
 
-- A one-part multipart upload is stored exactly like a single PUT, so its ETag is the plain part
-  CRC (no `-1` suffix) everywhere, including in the Complete response.
-- CopyObject is zero-copy and shares the source's parts, so a copy of a multipart object keeps the
-  source's `"<tag>-N"` ETag (AWS returns a fresh single-part-style ETag for copies up to 5 GiB).
-
-Mixed versions: the part count and the list tags are trailing protocol fields that older decoders
-ignore. An older node reports no part count (decoded as 1; its tag is the first part's CRC) and no
-list tags (list rows then omit `ETag`), so a multipart object's ETag can change once when its
-partition moves to an upgraded node. Upgrade nodes before or with gateways; no rollback restriction
-beyond losing the `-N` form while an older node serves the partition. **Caveat:** it is *not* the MD5 S3 normally returns, so a client that independently computes
-MD5 and strictly compares may warn or reject. This is an accepted v1 limitation; real MD5 ETags are a
-deferred feature (§16) because they need a new metadata layer to persist the digest.
-
-`Etag.java` centralizes the formatting so the future swap to real MD5 touches one place.
+`Etag.java` centralizes the formatting.
 
 ---
 
@@ -464,11 +476,10 @@ gateway code:
    uploads must use single-shot PUT under `s3.max-object-bytes`. When this lands, the gateway gains the
    four MPU operations and the composite `-N` ETag form.
 
-2. **Real MD5 ETag + checksum verification.** Requires a *new object-metadata layer* to compute and
-   persist the MD5 digest (and optionally validate `Content-MD5` / `x-amz-checksum-*` on PUT).
-   Candybox currently stores only CRC32C, hence the deterministic-from-CRC32C interim ETag (§8). When
-   the metadata layer exists, `Etag.java` swaps to the stored MD5 and the gateway can enforce
-   `Content-MD5` and the SDK checksum headers. (MPU's composite ETag depends on this too.)
+2. **Real MD5 ETag + checksum verification.** **Implemented.** The node stores the MD5 ETag in the
+   locator (format v4, §8) and per in-flight part in the manifest (v8); the gateway verifies
+   `Content-MD5` and `x-amz-checksum-*` on upload. Storing those checksums for GET/HEAD
+   (`x-amz-checksum-mode`) is tracked in #261 and can add another locator extension field.
 
 3. **Range GET (HTTP 206).** Requires an *engine/protocol byte-window read* so the gateway can fetch
    `[offset, offset+len)` directly from the Syrup instead of streaming-and-discarding. Until then v1

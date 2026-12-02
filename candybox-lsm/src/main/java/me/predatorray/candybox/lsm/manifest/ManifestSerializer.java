@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.Hlc;
+import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.exception.SerializationException;
@@ -43,12 +44,15 @@ import me.predatorray.candybox.lsm.sstable.SSTableMeta;
  * {@link Hlc#MIN}. <b>v5 layout</b> adds each table's optional range-tombstone span and oldest point
  * HLC; v2–v4 tables read back without either. <b>v6 layout</b> appends the pending-delete ledgers
  * ({@code addedPendingDeletes} as id/since-millis pairs, {@code removedPendingDeletes}); v2–v5 records
- * read back with neither. Older v1 records cannot be read back; this is
+ * read back with neither. <b>v7</b> appends destination rename receipts. <b>v8</b> appends each
+ * multipart part's optional MD5 ({@code bool present [+ bytes md5]}) to its part record, in both
+ * {@code addedUploads} and {@code upsertParts}; v2–v7 parts read back without one, so a part
+ * uploaded before the upgrade keeps a CRC-derived ETag. Older v1 records cannot be read back; this is
  * acceptable because the project has no production data to migrate.
  */
 public final class ManifestSerializer {
 
-    public static final byte FORMAT_VERSION = 7;
+    public static final byte FORMAT_VERSION = 8;
 
     private ManifestSerializer() {
     }
@@ -141,14 +145,14 @@ public final class ManifestSerializer {
         int uploadCount = r.readVarInt();
         List<MultipartUploadState> addedUploads = new ArrayList<>(uploadCount);
         for (int i = 0; i < uploadCount; i++) {
-            addedUploads.add(readUpload(r));
+            addedUploads.add(readUpload(r, version));
         }
         int upsertCount = r.readVarInt();
         List<ManifestEdit.PartUpsert> upserts = new ArrayList<>(upsertCount);
         for (int i = 0; i < upsertCount; i++) {
             String uploadId = r.readString();
             int partNumber = r.readVarInt();
-            Part part = readPart(r);
+            Part part = readPart(r, version);
             upserts.add(new ManifestEdit.PartUpsert(uploadId, partNumber, part));
         }
         int removedUploadCount = r.readVarInt();
@@ -305,7 +309,7 @@ public final class ManifestSerializer {
         }
     }
 
-    private static MultipartUploadState readUpload(BinaryReader r) {
+    private static MultipartUploadState readUpload(BinaryReader r, int version) {
         String uploadId = r.readString();
         String key = r.readString();
         String contentType = r.readBoolean() ? r.readString() : null;
@@ -321,7 +325,7 @@ public final class ManifestSerializer {
         Map<Integer, Part> parts = new LinkedHashMap<>(Math.max(4, partCount * 2));
         for (int i = 0; i < partCount; i++) {
             int partNumber = r.readVarInt();
-            Part part = readPart(r);
+            Part part = readPart(r, version);
             parts.put(partNumber, part);
         }
         return new MultipartUploadState(uploadId, key, contentType, md, createdAtMillis, parts);
@@ -339,9 +343,14 @@ public final class ManifestSerializer {
             w.writeVarLong(s.firstEntryId());
             w.writeVarLong(s.lastEntryId());
         }
+        // v8: the part's MD5, the basis of its S3 ETag.
+        w.writeBoolean(p.md5Hex() != null);
+        if (p.md5Hex() != null) {
+            w.writeBytes(ObjectEtag.fromHex(p.md5Hex()));
+        }
     }
 
-    static Part readPart(BinaryReader r) {
+    static Part readPart(BinaryReader r, int version) {
         long partLength = r.readVarLong();
         int chunkSize = r.readVarInt();
         int crc32c = r.readInt();
@@ -350,7 +359,16 @@ public final class ManifestSerializer {
         for (int i = 0; i < segCount; i++) {
             segments.add(new SegmentRef(r.readVarLong(), r.readVarLong(), r.readVarLong()));
         }
-        return new Part(partLength, chunkSize, crc32c, segments);
+        String md5Hex = null;
+        if (version >= 8 && r.readBoolean()) {
+            byte[] md5 = r.readBytes();
+            if (md5.length != ObjectEtag.MD5_BYTES) {
+                throw new SerializationException("Part MD5 has " + md5.length + " bytes, expected "
+                        + ObjectEtag.MD5_BYTES);
+            }
+            md5Hex = ObjectEtag.toHex(md5);
+        }
+        return new Part(partLength, chunkSize, crc32c, segments, md5Hex);
     }
 
     private static void writeLongSet(BinaryWriter w, Set<Long> set) {

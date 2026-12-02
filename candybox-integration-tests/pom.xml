@@ -114,6 +114,14 @@
             <version>1.1.10.9</version>
             <scope>test</scope>
         </dependency>
+        <!-- AWS SDK for Java v1 as a real S3 client: it checks single-part ETags against the MD5 it
+             computes (AwsSdkV1EtagIT). Test scope only. -->
+        <dependency>
+            <groupId>com.amazonaws</groupId>
+            <artifactId>aws-java-sdk-s3</artifactId>
+            <version>1.12.797</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
