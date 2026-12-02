@@ -146,6 +146,37 @@ class S3PreconditionsTest {
     }
 
     @Test
+    void hexDigitsCompareCaseInsensitivelyLikeTheWritePath() {
+        assertThat(eval(h("If-Match", ETAG.toUpperCase(java.util.Locale.ROOT))))
+                .isEqualTo(S3Preconditions.Outcome.PROCEED);
+        assertThat(Etag.parseTag(ETAG.toUpperCase(java.util.Locale.ROOT)))
+                .isEqualTo(Etag.parseTag(ETAG));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "Sun, 06 Nov 1994 08:49:37 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Sun Nov  6 08:49:37 1994",
+        "Mon, 06 Nov 1994 08:49:37 GMT",
+    })
+    void writeSideCopySourceDatesUseTheSameParser(String value) {
+        assertThat(S3Preconditions.httpDate(value))
+                .isEqualTo(Instant.parse("1994-11-06T08:49:37Z").toEpochMilli());
+        assertThat(S3Preconditions.copySource(h("x-amz-copy-source-if-unmodified-since", value))
+                .ifUnmodifiedSinceMillis())
+                .isEqualTo(Instant.parse("1994-11-06T08:49:37Z").toEpochMilli());
+    }
+
+    @Test
+    void invalidWriteSideDateIsIgnored() {
+        assertThat(S3Preconditions.httpDate("not a date"))
+                .isEqualTo(me.predatorray.candybox.common.CandyPrecondition.NO_DATE);
+        assertThat(S3Preconditions.copySource(h("x-amz-copy-source-if-modified-since", "nope")))
+                .isEqualTo(me.predatorray.candybox.common.CandyPrecondition.NONE);
+    }
+
+    @Test
     void multipartEtagMatchesOnlyWithItsPartCount() {
         String multipart = Etag.of(0xdeadbeef, 3);
         assertThat(S3Preconditions.etagListMatches(multipart, multipart, false)).isTrue();

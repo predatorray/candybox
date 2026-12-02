@@ -121,7 +121,10 @@ legacy object and a CRC-form tag never matches an object with a stored MD5
 ETag. An entity tag the gateway could not have produced never matches. `If-Match` uses strong comparison (a weak
 `W/` tag never matches) and `If-None-Match` weak comparison.
 `x-amz-copy-source-if-modified-since` and `-if-unmodified-since` compare at whole
-seconds, and an unparseable date is ignored. Unlike AWS, an ETag-valued
+seconds, and an unparseable date is ignored. Reads and writes share one rule set
+(`S3Preconditions`): dates are accepted in all three RFC 9110 forms (IMF-fixdate,
+RFC 850 and asctime, without checking the weekday), and entity-tag hex digits
+compare case-insensitively. Unlike AWS, an ETag-valued
 condition does not additionally require read permission on the object, so a
 caller with only write access can learn whether a guessed ETag matches. Because
 the check and commit share the owner's write lock, the gateway never returns
