@@ -82,9 +82,12 @@ diverges from Ceph RGW: ceph s3-tests `test_delete_object_if_match` and
 `test_delete_objects_if_match` (marked `fails_on_aws`) expect `204` there and are
 expected to fail. `412` for `If-Match` against a missing CopyObject destination is
 a chosen behavior (OpenDAL expects it), not verified against AWS. ETags compare
-in the CRC32C form described above, so `If-Match` is a 32-bit content check: a
-different object with the same CRC32C would match. An entity tag the gateway
-could not have produced never matches. `If-Match` uses strong comparison (a weak
+in the form the object carries: its stored MD5 ETag (`"<md5>"`, or `"<md5>-N"`
+including `-1`), or, for an object written before MD5 ETags were stored, the
+CRC32C form described above, where `If-Match` is only a 32-bit content check (a
+different object with the same CRC32C would match). An MD5 tag never matches a
+legacy object and a CRC-form tag never matches an object with a stored MD5
+ETag. An entity tag the gateway could not have produced never matches. `If-Match` uses strong comparison (a weak
 `W/` tag never matches) and `If-None-Match` weak comparison.
 `x-amz-copy-source-if-modified-since` and `-if-unmodified-since` compare at whole
 seconds, and an unparseable date is ignored. Unlike AWS, an ETag-valued

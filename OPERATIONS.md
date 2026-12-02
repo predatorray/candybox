@@ -144,7 +144,8 @@ relays) and manifest format v8 (multipart part MD5s). Upgraded readers still acc
 manifest v2–v7, so existing objects stay readable and keep their CRC32C-form ETags. Older binaries
 cannot read v4 locators or v8 manifests, so this upgrade follows the same coordinated, stopped-cluster
 procedure below, and rolling back after upgraded nodes have written requires the pre-upgrade backup.
-Within that procedure, start the upgraded nodes before the upgraded S3 gateways. The new protocol
+Within that procedure, start the upgraded nodes before the upgraded S3 gateways: an upgraded
+gateway sends MD5 entity tags (tag kind 1) in conditional requests, which older nodes reject. The new protocol
 fields are trailing and optional, so an older gateway keeps working against upgraded nodes (it
 renders the CRC32C form), and a newer gateway against an older node falls back to the CRC32C form
 everywhere except the PUT response, which is the MD5 of the request body. While old and new gateways

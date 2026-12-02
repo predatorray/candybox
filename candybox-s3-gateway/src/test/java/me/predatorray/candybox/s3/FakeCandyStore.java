@@ -168,7 +168,7 @@ final class FakeCandyStore implements CandyStore {
     void setCreated(String box, String key, long createdAtMillis) {
         Obj o = obj(box, key);
         box(box).put(key, new Obj(o.data(), o.contentType(), o.meta(), o.crc32c(), createdAtMillis,
-                o.partCount()));
+                o.partCount(), o.etag()));
     }
 
     /** Per-Box in-flight uploads: box → uploadId → upload. */

@@ -105,12 +105,28 @@ class MessageCodecTest {
         // newer ETag form can never be compared as if it were a CRC32C tag.
         var unknownKind = new me.predatorray.candybox.common.serial.BinaryWriter(16);
         unknownKind.writeByte(3).writeString("box").writeString("k")
-                .writeByte(2).writeVarInt(1).writeByte(1).writeInt(7).writeVarInt(1)
+                .writeByte(2).writeVarInt(1).writeByte(2).writeInt(7).writeVarInt(1)
                 .writeByte(0).writeLong(CandyPrecondition.NO_DATE)
                 .writeLong(CandyPrecondition.NO_DATE);
         assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY,
                 unknownKind.toByteArray()))).isInstanceOf(ProtocolException.class)
                 .hasMessageContaining("entity-tag kind");
+    }
+
+    @Test
+    void md5EntityTagsRoundTripAsTheirOwnKind() {
+        var tags = new CandyPrecondition.EntityTags(false, List.of(
+                CandyPrecondition.ContentTag.md5("900150983cd24fb0d6963f7d28e17f72", 0),
+                CandyPrecondition.ContentTag.md5("900150983cd24fb0d6963f7d28e17f72", 1),
+                new CandyPrecondition.ContentTag(0x1234, 3)));
+        var precondition = new CandyPrecondition(tags, tags, CandyPrecondition.NO_DATE,
+                CandyPrecondition.NO_DATE);
+        var delete = new Message.DeleteCandyRequest("box", "k", precondition);
+        assertThat(roundTrip(delete)).isEqualTo(delete);
+        var complete = new Message.CompleteMultipartUploadRequest("box", "k", "u",
+                List.of(new Message.CompletedPart(1, 7, "00112233445566778899aabbccddeeff", 9)),
+                null, null, List.of(), precondition);
+        assertThat(roundTrip(complete)).isEqualTo(complete);
     }
 
     @Test

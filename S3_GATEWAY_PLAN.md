@@ -277,7 +277,10 @@ list rows, and the gateway renders it through `Etag.of(info)` everywhere. PUT re
 gateway computes over the same body. Complete accepts a part's MD5 ETag, and also its CRC32C-form
 ETag (a part uploaded through an older gateway); the node matches the MD5 against the recorded part
 MD5, else the CRC32C. Internal integrity still uses CRC32C only; the MD5 is metadata.
-`If-Match` and the other preconditions (#242/#243) must compare against `Etag.of(info)`.
+Conditional requests (`If-Match`, `If-None-Match`, `x-amz-copy-source-if-*`) parse a client tag
+with `Etag.parseTag`: a non-CRC-form 32-hex value (optionally `-N`, N ≥ 1) is an MD5-kind tag, the
+legacy `<crc>` / `<crc>-N` (N ≥ 2) a CRC-kind tag; the node compares each only against an object of
+its kind (see DESIGN.md, conditional writes).
 
 **Legacy CRC32C form.** An object or in-flight part written before MD5 ETags were stored has none,
 so its ETag is still derived from the CRC32C that Candybox stores in `CandyMetadata`/`CandyInfo`:

@@ -27,6 +27,10 @@ import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyLocator;
+import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.Hlc;
+import me.predatorray.candybox.common.SegmentRef;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.LocatorExtension;
 import me.predatorray.candybox.common.ManualClock;
 import me.predatorray.candybox.common.ObjectEtag;
@@ -124,7 +128,7 @@ class BoxEngineEtagTest {
         assertThat(engine.setCandyAcl(CandyKey.of("moved"), new ObjectAcl("User:alice", List.of()))
                 .etag()).isEqualTo(expected);
         assertThat(engine.zeroCopyPut(CandyKey.of("relayed"), engine.resolveLocator(CandyKey.of("mp"))
-                .parts(), null, Map.of(), 0, ObjectAcl.NONE, expected, List.of(), null).etag())
+                .parts(), null, Map.of(), 0, ObjectAcl.NONE, expected, List.of(), null, null).etag())
                 .isEqualTo(expected);
         engine.flush();
         assertThat(engine.headCandy(CandyKey.of("moved")).etag()).isEqualTo(expected);
@@ -189,7 +193,7 @@ class BoxEngineEtagTest {
         LocatorExtension unknown = new LocatorExtension(9, new byte[] {7});
         CandyLocator put = engine.resolveLocator(CandyKey.of("src"));
         engine.zeroCopyPut(CandyKey.of("a"), put.parts(), null, Map.of(), 0, ObjectAcl.NONE,
-                put.etag(), List.of(unknown), null);
+                put.etag(), List.of(unknown), null, null);
         engine.copyCandy(CandyKey.of("a"), CandyKey.of("b"), null);
         engine.renameCandy(CandyKey.of("b"), CandyKey.of("c"), null);
         engine.setCandyAcl(CandyKey.of("c"), new ObjectAcl("User:alice", List.of()));
@@ -197,6 +201,87 @@ class BoxEngineEtagTest {
         CandyLocator last = engine.resolveLocator(CandyKey.of("c"));
         assertThat(last.extensions()).containsExactly(unknown);
         assertThat(last.etag()).isEqualTo(put.etag());
+    }
+
+    private static CandyPrecondition ifMatch(CandyPrecondition.ContentTag tag) {
+        return CandyPrecondition.ifMatch(tag);
+    }
+
+    private static CandyPrecondition ifNoneMatch(CandyPrecondition.ContentTag tag) {
+        return new CandyPrecondition(null, CandyPrecondition.EntityTags.of(tag),
+                CandyPrecondition.NO_DATE, CandyPrecondition.NO_DATE);
+    }
+
+    private CandyMetadata conditionalPut(String key, String body, CandyPrecondition precondition) {
+        return engine.putCandy(CandyKey.of(key), new java.io.ByteArrayInputStream(bytes(body)), null,
+                Map.of(), null, ObjectAcl.NONE, precondition);
+    }
+
+    @Test
+    void conditionalWritesCompareMd5TagsAgainstTheStoredEtag() throws Exception {
+        engine = BoxEngine.createNew(box, config, store, 1, new ManualClock(1000), 1L);
+        CandyMetadata v1 = conditionalPut("k", "v1", CandyPrecondition.NONE);
+        CandyPrecondition.ContentTag v1Tag = CandyPrecondition.ContentTag.of(v1.etag());
+        assertThat(v1Tag).isEqualTo(CandyPrecondition.ContentTag.md5(md5(bytes("v1")), 0));
+
+        // If-Match with the PUT's MD5 ETag succeeds; a stale one or the CRC form of the same object
+        // (a different kind) fails.
+        CandyMetadata v2 = conditionalPut("k", "v2", ifMatch(v1Tag));
+        assertThatThrownBy(() -> conditionalPut("k", "v3", ifMatch(v1Tag)))
+                .isInstanceOf(PreconditionFailedException.class);
+        assertThatThrownBy(() -> conditionalPut("k", "v3", ifMatch(
+                new CandyPrecondition.ContentTag(v2.crc32c(), 1))))
+                .isInstanceOf(PreconditionFailedException.class);
+        // If-None-Match with the current ETag fails; with an older one it succeeds.
+        CandyPrecondition.ContentTag v2Tag = CandyPrecondition.ContentTag.of(v2.etag());
+        assertThatThrownBy(() -> conditionalPut("k", "v3", ifNoneMatch(v2Tag)))
+                .isInstanceOf(PreconditionFailedException.class);
+        conditionalPut("k", "v3", ifNoneMatch(v1Tag));
+        // A single-PUT MD5 never matches the "-1" multipart form of the same digest.
+        CandyMetadata v3 = engine.headCandy(CandyKey.of("k"));
+        assertThatThrownBy(() -> engine.deleteCandy(CandyKey.of("k"), ifMatch(
+                CandyPrecondition.ContentTag.md5(v3.etag().md5Hex(), 1))))
+                .isInstanceOf(PreconditionFailedException.class);
+        engine.deleteCandy(CandyKey.of("k"), ifMatch(CandyPrecondition.ContentTag.of(v3.etag())));
+    }
+
+    @Test
+    void conditionalWritesMatchMultipartEtagsIncludingMinusOne() throws Exception {
+        engine = BoxEngine.createNew(box, config, store, 1, new ManualClock(1000), 1L);
+        for (int parts : new int[] {1, 2}) {
+            String key = "mp" + parts;
+            String uploadId = engine.createMultipartUpload(CandyKey.of(key), null, Map.of());
+            List<BoxEngine.PartCompletion> done = new java.util.ArrayList<>();
+            for (int n = 1; n <= parts; n++) {
+                BoxEngine.PartUploadResult r = engine.uploadPart(uploadId, n, bytes("part" + n));
+                done.add(new BoxEngine.PartCompletion(n, r.crc32c(), r.md5Hex()));
+            }
+            ObjectEtag etag = engine.completeMultipartUpload(uploadId, done, null).etag();
+            assertThat(etag.multipartCount()).isEqualTo(parts);
+            // The same digest with another count, or without "-N", is a different ETag.
+            assertThatThrownBy(() -> engine.deleteCandy(CandyKey.of(key), ifMatch(
+                    CandyPrecondition.ContentTag.md5(etag.md5Hex(), 0))))
+                    .isInstanceOf(PreconditionFailedException.class);
+            assertThatThrownBy(() -> engine.deleteCandy(CandyKey.of(key), ifMatch(
+                    CandyPrecondition.ContentTag.md5(etag.md5Hex(), parts + 1))))
+                    .isInstanceOf(PreconditionFailedException.class);
+            engine.deleteCandy(CandyKey.of(key), ifMatch(CandyPrecondition.ContentTag.of(etag)));
+        }
+    }
+
+    @Test
+    void aLegacyObjectWithoutAStoredEtagMatchesOnlyItsCrcTag() {
+        // A locator written before ETags were stored (format v3) has no ETag.
+        CandyLocator legacy = CandyLocator.singlePart(new Hlc(1, 0, 1), 3, 1024, null, Map.of(),
+                0x1234, 1000L, List.of(new SegmentRef(1, 0, 0)));
+        CandyPrecondition.ifMatch(new CandyPrecondition.ContentTag(0x1234, 1)).check(legacy);
+        assertThatThrownBy(() -> CandyPrecondition.ifMatch(
+                CandyPrecondition.ContentTag.md5("00000000000000000000000000001234", 0)).check(legacy))
+                .isInstanceOf(PreconditionFailedException.class);
+        assertThatThrownBy(() -> ifNoneMatch(new CandyPrecondition.ContentTag(0x1234, 1))
+                .check(legacy)).isInstanceOf(PreconditionFailedException.class);
+        ifNoneMatch(CandyPrecondition.ContentTag.md5("900150983cd24fb0d6963f7d28e17f72", 0))
+                .check(legacy);
     }
 
     @Test

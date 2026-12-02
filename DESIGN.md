@@ -363,12 +363,18 @@ consults range tombstones across all tables rather than pruning by point range.
   write, before any Syrup bytes are written. Check and commit are therefore atomic per key; there
   is no gateway-side read-then-write, so no check/commit race exists and the gateway never needs
   `409 ConditionalRequestConflict`. A fenced owner whose stale view passes the check still cannot
-  commit (its WAL append fails). Entity tags are content tags: `(etagCrc32c, partCount)`, the
-  same value the gateway renders as the ETag, so an overwrite with identical bytes keeps the tag
-  (as MD5 ETags do on S3). That makes `If-Match` a 32-bit check: a different version with the
-  same CRC32C (unlikely by chance, but constructible, since CRC is linear) passes it. On the wire
-  every listed tag is preceded by a tag-kind byte (`0` = CRC32C content tag); a node rejects an
-  unknown kind, so a new ETag form (MD5, #253) adds a kind rather than a body version. Tombstoned or range-deleted keys are absent. `If-Match` takes
+  commit (its WAL append fails). Entity tags are content tags of the kind the object's locator
+  carries, the same value the gateway renders as the ETag: the stored MD5 ETag `(md5,
+  multipartCount)` (`multipartCount` is 0 for a single PUT, N ≥ 1 for a multipart upload), or, for
+  an object written before ETags were stored, `(etagCrc32c, partCount)`. A tag only matches an
+  object of its own kind, so an overwrite with identical bytes keeps its tag, while a legacy
+  object's CRC tag stops matching once it is rewritten with an MD5 ETag. For legacy objects
+  `If-Match` is a 32-bit check: a different version with the same CRC32C (unlikely by chance,
+  but constructible, since CRC is linear) passes it. On the wire every listed tag is preceded by
+  a tag-kind byte: `0` = CRC32C content tag (`int crc32c`, varint part count), `1` = MD5 ETag
+  (`bytes md5` of 16 bytes, varint multipart count). A node rejects an unknown kind, so a node
+  that predates kind 1 rejects a conditional request carrying an MD5 tag: start upgraded
+  gateways only after the nodes. Tombstoned or range-deleted keys are absent. `If-Match` takes
   precedence over `If-Unmodified-Since` and `If-None-Match` over `If-Modified-Since`
   (RFC 9110 §13.2.2); dates compare at whole seconds. PUT, DELETE and `CompleteMultipartUpload`
   check the target key; a same-partition copy checks source and destination in one locked step;
