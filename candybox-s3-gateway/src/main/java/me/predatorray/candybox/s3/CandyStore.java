@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import me.predatorray.candybox.client.CandyboxClient.CandyInfo;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.client.CandyboxClient.Listing;
 import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
@@ -55,6 +56,27 @@ interface CandyStore {
     }
 
     /**
+     * Conditional put: {@code precondition} is evaluated by the key's owner atomically with the
+     * write. A store that cannot enforce a precondition must fail rather than ignore it.
+     */
+    default void putCandy(String box, String key, byte[] data, String contentType,
+                          Map<String, String> userMetadata, String owner, List<String> grants,
+                          CandyPrecondition precondition) {
+        requireUnconditional(precondition);
+        putCandy(box, key, data, contentType, userMetadata, owner, grants);
+    }
+
+    /** Rejects a precondition a store cannot enforce atomically (never silently ignore one). */
+    private static void requireUnconditional(CandyPrecondition... preconditions) {
+        for (CandyPrecondition p : preconditions) {
+            if (p != null && !p.isNone()) {
+                throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                        "Conditional requests are not supported by this store");
+            }
+        }
+    }
+
+    /**
      * Range GET: returns a byte window of an object. {@code firstByte}/{@code lastByte} follow the
      * HTTP {@code Range:} convention (inclusive on both ends, {@code -1} sentinel for "unbounded").
      */
@@ -64,12 +86,29 @@ interface CandyStore {
 
     void deleteCandy(String box, String key);
 
+    /** Conditional delete, evaluated by the key's owner atomically with the tombstone. */
+    default void deleteCandy(String box, String key, CandyPrecondition precondition) {
+        requireUnconditional(precondition);
+        deleteCandy(box, key);
+    }
+
     /** Same-Box server-side copy; returns the destination's metadata. */
     CandyInfo copyCandy(String box, String srcKey, String dstKey);
 
     default CandyInfo copyCandy(String box, String srcKey, String dstKey, String owner,
                                 List<String> grants) {
         return copyCandy(box, srcKey, dstKey);
+    }
+
+    /**
+     * Conditional copy: {@code precondition} on the destination, {@code sourcePrecondition} on the
+     * source version that is copied, each evaluated by that key's owner.
+     */
+    default CandyInfo copyCandy(String box, String srcKey, String dstKey, String owner,
+                                List<String> grants, CandyPrecondition precondition,
+                                CandyPrecondition sourcePrecondition) {
+        requireUnconditional(precondition, sourcePrecondition);
+        return copyCandy(box, srcKey, dstKey, owner, grants);
     }
 
     /**
@@ -118,6 +157,16 @@ interface CandyStore {
         return uploadPartCopy(box, key, uploadId, partNumber, srcKey, firstByte, lastByte);
     }
 
+    /** Also requires {@code sourcePrecondition} to hold for the source version that is read. */
+    default PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
+                                          String srcKey, long firstByte, long lastByte,
+                                          long minSourceBytesExclusive,
+                                          CandyPrecondition sourcePrecondition) {
+        requireUnconditional(sourcePrecondition);
+        return uploadPartCopy(box, key, uploadId, partNumber, srcKey, firstByte, lastByte,
+                minSourceBytesExclusive);
+    }
+
     CandyInfo completeMultipartUpload(String box, String key, String uploadId,
                                       List<PartUploadInfo> parts);
 
@@ -125,6 +174,14 @@ interface CandyStore {
                                               List<PartUploadInfo> parts, String owner,
                                               List<String> grants) {
         return completeMultipartUpload(box, key, uploadId, parts);
+    }
+
+    /** Conditional completion, evaluated by the target key's owner atomically with publishing. */
+    default CandyInfo completeMultipartUpload(String box, String key, String uploadId,
+                                              List<PartUploadInfo> parts, String owner,
+                                              List<String> grants, CandyPrecondition precondition) {
+        requireUnconditional(precondition);
+        return completeMultipartUpload(box, key, uploadId, parts, owner, grants);
     }
 
     void abortMultipartUpload(String box, String key, String uploadId);

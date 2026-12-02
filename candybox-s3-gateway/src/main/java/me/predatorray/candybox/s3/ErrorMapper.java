@@ -25,6 +25,7 @@ import me.predatorray.candybox.common.exception.CandyboxException;
 import me.predatorray.candybox.common.exception.FencedException;
 import me.predatorray.candybox.common.exception.LimitExceededException;
 import me.predatorray.candybox.common.exception.NotOwnerException;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.common.exception.SourceTooSmallException;
 
@@ -51,6 +52,11 @@ final class ErrorMapper {
     static S3Exception toS3(Throwable t) {
         if (t instanceof S3Exception s3) {
             return s3;
+        }
+        if (t instanceof PreconditionFailedException e) {
+            // S3's fixed message: some SDKs (e.g. Iceberg's conditional-write probe) match on it.
+            return new S3Exception(S3ErrorCode.PRECONDITION_FAILED,
+                    S3ErrorCode.PRECONDITION_FAILED.defaultMessage(), e);
         }
         if (t instanceof SourceTooSmallException e) {
             return new S3Exception(S3ErrorCode.INVALID_REQUEST, e.getMessage(), e);

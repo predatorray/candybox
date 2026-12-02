@@ -42,6 +42,7 @@ import me.predatorray.candybox.common.exception.BusyException;
 import me.predatorray.candybox.common.exception.CandyNotFoundException;
 import me.predatorray.candybox.common.exception.CandyboxException;
 import me.predatorray.candybox.common.exception.NotOwnerException;
+import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.coordination.BoxDescriptor;
 import me.predatorray.candybox.lsm.engine.BoxEngine;
@@ -135,7 +136,8 @@ final class NodeRequestHandler implements RequestHandler {
         } catch (CandyboxException e) {
             String errorType = e.getClass().getSimpleName();
             if (e instanceof ValidationException || e instanceof BoxAlreadyExistsException
-                    || e instanceof BoxNotEmptyException || e instanceof AuthenticationException) {
+                    || e instanceof BoxNotEmptyException || e instanceof AuthenticationException
+                    || e instanceof PreconditionFailedException) {
                 return codec.encode(new Message.ErrorResponse(errorType, safe(e.getMessage())));
             }
             return codec.encode(internalError(errorType, e));
@@ -525,7 +527,7 @@ final class NodeRequestHandler implements RequestHandler {
             engine.putCandy(CandyKey.of(m.key()),
                     new java.io.ByteArrayInputStream(m.data() == null ? new byte[0] : m.data()),
                     m.contentType(), m.userMetadata(), m.idempotencyToken(),
-                    effectiveAcl(principal, m.owner(), m.grants()));
+                    effectiveAcl(principal, m.owner(), m.grants()), m.precondition());
             return new Message.OkResponse();
         } else if (message instanceof Message.GetCandyRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
@@ -541,7 +543,7 @@ final class NodeRequestHandler implements RequestHandler {
             try {
                 result = engine.getCandyRange(CandyKey.of(m.key()), m.firstByte(), m.lastByte(), out,
                         maxInlineDataBytes(), m.minSourceBytesExclusive(),
-                        sourceReadCheck(principal, m.box(), m.key()));
+                        sourceReadCheck(principal, m.box(), m.key()), m.sourcePrecondition());
             } catch (IllegalArgumentException e) {
                 // S3's InvalidRange — surface as a typed error the gateway can map to 416.
                 throw new ValidationException("InvalidRange: " + e.getMessage());
@@ -556,13 +558,15 @@ final class NodeRequestHandler implements RequestHandler {
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
                     meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.DeleteCandyRequest m) {
-            node.engine(BoxName.of(m.box()), m.key()).deleteCandy(CandyKey.of(m.key()));
+            node.engine(BoxName.of(m.box()), m.key()).deleteCandy(CandyKey.of(m.key()),
+                    m.precondition());
             return new Message.OkResponse();
         } else if (message instanceof Message.CopyCandyRequest m) {
             CandyMetadata meta = samePartitionEngine(m.box(), m.srcKey(), m.dstKey())
                     .copyCandy(CandyKey.of(m.srcKey()), CandyKey.of(m.dstKey()),
                             m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()),
-                            sourceReadCheck(principal, m.box(), m.srcKey()));
+                            sourceReadCheck(principal, m.box(), m.srcKey()), m.precondition(),
+                            m.sourcePrecondition());
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
                     meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.RenameCandyRequest m) {
@@ -573,8 +577,9 @@ final class NodeRequestHandler implements RequestHandler {
                     meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.GetCandyLocatorRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
-            CandyLocator locator = engine.resolveLocator(CandyKey.of(m.key()));
-            sourceReadCheck(principal, m.box(), m.key()).accept(locator.acl());
+            // The source precondition is checked on the very version the relay hands over.
+            CandyLocator locator = engine.resolveLocator(CandyKey.of(m.key()),
+                    sourceReadCheck(principal, m.box(), m.key()), m.sourcePrecondition());
             return relayLocator(engine, m.box(), m.key(), principal, null, null, locator);
         } else if (message instanceof Message.PrepareRenameRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.srcKey());
@@ -611,12 +616,24 @@ final class NodeRequestHandler implements RequestHandler {
             if (meta == null) {
                 // Share admission with fenced-claim retirement, including its receipt-absence check.
                 synchronized (engine) {
-                    meta = relay.isRename()
-                            ? engine.zeroCopyRename(CandyKey.of(m.dstKey()), source, relay.renameToken(),
-                                    relay.consumer().incarnation(), m.relayToken(), m.srcPartition(), relay.srcKey(),
-                                    () -> node.requirePendingRename(m.box(), m.srcPartition(), m.relayToken()))
-                            : engine.zeroCopyPut(CandyKey.of(m.dstKey()), source.parts(),
-                                    source.contentType(), source.userMetadata(), 0L, acl, m.idempotencyToken());
+                    if (relay.isRename()) {
+                        meta = engine.zeroCopyRename(CandyKey.of(m.dstKey()), source, relay.renameToken(),
+                                relay.consumer().incarnation(), m.relayToken(), m.srcPartition(), relay.srcKey(),
+                                () -> node.requirePendingRename(m.box(), m.srcPartition(), m.relayToken()));
+                    } else {
+                        try {
+                            meta = engine.zeroCopyPut(CandyKey.of(m.dstKey()), source.parts(),
+                                    source.contentType(), source.userMetadata(), 0L, acl,
+                                    m.idempotencyToken(), m.precondition());
+                        } catch (PreconditionFailedException notCopied) {
+                            // Rejected before any append, so no locator references the relayed
+                            // parts: release the claim and its pins now, not at the next handover.
+                            // A caller retrying after a lost 412 then gets "unknown relay" (400)
+                            // and must restart from the locator request.
+                            node.completeLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), relay);
+                            throw notCopied;
+                        }
+                    }
                 }
                 relay = node.recordCommittedLocatorRelay(m.box(), m.srcPartition(), m.relayToken(),
                         relay, meta);
@@ -688,7 +705,8 @@ final class NodeRequestHandler implements RequestHandler {
                 parts.add(new BoxEngine.PartCompletion(p.partNumber(), p.crc32c()));
             }
             CandyMetadata meta = engine.completeMultipartUpload(m.uploadId(), parts,
-                    m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()));
+                    m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()),
+                    m.precondition());
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
                     meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
@@ -765,7 +783,7 @@ final class NodeRequestHandler implements RequestHandler {
             try {
                 BoxEngine.PartUploadResult r = engine.uploadPartCopy(m.uploadId(), m.partNumber(),
                         CandyKey.of(m.srcKey()), m.firstByte(), m.lastByte(), m.minSourceBytesExclusive(),
-                        sourceReadCheck(principal, m.box(), m.srcKey()));
+                        sourceReadCheck(principal, m.box(), m.srcKey()), m.sourcePrecondition());
                 return new Message.UploadPartResponse(r.crc32c(), r.partLength());
             } catch (IllegalArgumentException e) {
                 throw new ValidationException("InvalidRange: " + e.getMessage());
@@ -828,10 +846,14 @@ final class NodeRequestHandler implements RequestHandler {
                 && RELAY_TOKEN.matcher(m.relayToken()).matches()
                 ? node.claimLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), m.dstKey(), engine,
                         r -> r.requester().equals(principal.toString())
-                                && (!r.isRename() || r.dstKey().equals(m.dstKey())))
+                                && (!r.isRename() || r.dstKey().equals(m.dstKey()))
+                                // A rename commits unconditionally; never claim one for a
+                                // conditional put (the condition must not be dropped).
+                                && (!r.isRename() || m.precondition().isNone()))
                 : Optional.empty();
-        return relay.orElseThrow(
-                () -> new ValidationException("Unknown or expired locator relay"));
+        return relay.orElseThrow(() -> new ValidationException(m.precondition().isNone()
+                ? "Unknown or expired locator relay"
+                : "Unknown or expired locator relay (a rename relay cannot carry a precondition)"));
     }
 
     /**

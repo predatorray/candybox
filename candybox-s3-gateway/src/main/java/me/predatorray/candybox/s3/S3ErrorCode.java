@@ -46,6 +46,8 @@ enum S3ErrorCode {
     INVALID_DIGEST(400, "InvalidDigest", "The Content-MD5 you specified was invalid."),
     KEY_TOO_LONG(400, "KeyTooLongError", "Your key is too long."),
     ENTITY_TOO_LARGE(400, "EntityTooLarge", "Your proposed upload exceeds the maximum allowed object size."),
+    PRECONDITION_FAILED(412, "PreconditionFailed",
+            "At least one of the pre-conditions you specified did not hold"),
     INVALID_RANGE(416, "InvalidRange", "The requested range is not satisfiable."),
     MALFORMED_XML(400, "MalformedXML", "The XML you provided was not well-formed or did not validate."),
     METHOD_NOT_ALLOWED(405, "MethodNotAllowed", "The specified method is not allowed against this resource."),
