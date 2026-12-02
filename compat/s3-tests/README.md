@@ -51,6 +51,19 @@ so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to th
 stored key. Objects are not versioned, so a source `?versionId=null` names the
 live object and any other source `?versionId=` returns `501 NotImplemented`.
 
+CopyObject keeps the source's `Content-Type` and `x-amz-meta-*` by default
+(`x-amz-metadata-directive: COPY`). With `REPLACE`, the copy takes the request's
+`Content-Type` (default `application/octet-stream`) and `x-amz-meta-*` instead,
+and still shares the source's bytes. A `REPLACE` copy onto its own source
+updates that object's metadata in place. As with every CopyObject (and as on
+AWS), the result belongs to the requester and gets the request's ACL (private
+unless `x-amz-acl` is sent), so an in-place update by another account takes
+ownership. A self-copy without `REPLACE` returns `400 InvalidRequest`, and any
+other directive value returns `400 InvalidArgument`. Other standard object
+headers (`Cache-Control`, `Content-Language`, ...) are not stored yet. Nodes
+must be upgraded before the gateway serves `REPLACE`; an older node rejects it
+rather than keeping the old metadata.
+
 ETags are MD5-based and stored with the object, as on AWS (without SSE): a
 single PUT returns the hex MD5 of the body, UploadPart and UploadPartCopy return
 the part's MD5, and a multipart upload of N parts (N = 1 included) is

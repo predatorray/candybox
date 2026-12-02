@@ -144,6 +144,23 @@ final class FakeCandyStore implements CandyStore {
     }
 
     @Override
+    public CandyInfo copyCandyReplacingMetadata(String box, String srcKey, String dstKey,
+                                                String owner, List<String> grants,
+                                                CandyPrecondition precondition,
+                                                CandyPrecondition sourcePrecondition,
+                                                String contentType,
+                                                Map<String, String> userMetadata) {
+        Obj src = obj(box, srcKey);
+        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.created());
+        check(box, dstKey, precondition);
+        box(box).put(dstKey, new Obj(src.data(), contentType, Map.copyOf(userMetadata),
+                src.crc32c(), System.currentTimeMillis(), src.partCount()));
+        objectAcls.put(box + "/" + dstKey,
+                new ObjectAcl(owner, grants.stream().map(Grant::parse).toList()));
+        return headCandy(box, dstKey);
+    }
+
+    @Override
     public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
                                          String srcKey, long firstByte, long lastByte,
                                          long minSourceBytesExclusive,

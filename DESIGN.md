@@ -391,6 +391,25 @@ consults range tombstones across all tables rather than pruning by point range.
   requests keep v1/v2. Older nodes reject v3 as an unsupported body version instead of ignoring
   the condition, so upgrade nodes before gateways; rolling a node back breaks conditional
   requests only (with an error), never silently.
+- **Metadata-replacing copy** (S3 `x-amz-metadata-directive: REPLACE`): a copy may carry a
+  replacement content type and user metadata, which the destination locator takes instead of the
+  source's. It still reuses the source's parts, so no bytes are rewritten, and preconditions are
+  evaluated as for any copy. Only such a copy may name its own source key: it appends a new PUT
+  locator over the same parts for that key, which is an in-place metadata update. The shadowed
+  version references exactly the same Syrups, so compaction dropping it orphans nothing (§9
+  recomputes references from the live tables). Like any copy, the result belongs to the requester
+  and gets the requester's ACL. A rename never takes a replacement. A cross-partition copy sends
+  the replacement with `ZERO_COPY_PUT`, and the destination owner size-checks it before claiming
+  the relay. Copies carrying a replacement use request body v4 for `COPY_CANDY` / `ZERO_COPY_PUT`
+  (accepted for no other opcode). That is the v3 layout, with both precondition slots always
+  written (as `NONE` when absent), followed by the nullable content type and the user metadata.
+  So one version fixes the layout for every combination of precondition and replacement. Copies
+  without a replacement keep v1/v3, byte-identical to before. Older nodes reject v4 as an
+  unsupported body version instead of silently keeping the source's metadata. **Upgrade order:**
+  upgrade every node before any gateway or client that sends a REPLACE copy. **Rollback:** do not
+  roll nodes back to a version without v4 while such gateways run. If you do, REPLACE copies fail
+  with an error response, never with a false success; plain copies are
+  unaffected.
 
 The merged read path spans **all levels** (L0 plus the compaction-produced L1+); within a level keys
 are non-overlapping, while L0 tables may overlap, so L0 is consulted table-by-table. Under
@@ -744,7 +763,9 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   share Syrup segments (§6). UploadPartCopy buffers the source slice and writes a fresh part.
   The S3 gateway decodes `x-amz-copy-source` once (bucket/key split on the raw value) and
   treats a source `versionId=null` as the live object (objects are unversioned); any other
-  source `versionId` is rejected as not implemented.
+  source `versionId` is rejected as not implemented. `x-amz-metadata-directive: REPLACE` takes
+  the request's `Content-Type` and `x-amz-meta-*` and may target the source itself; a self-copy
+  without it is `400 InvalidRequest`, as on S3. Other standard object headers are not stored.
 - **No server-side encryption.** Syrup data is stored as written. The S3 gateway rejects
   requests that ask for SSE before storing anything: SSE-S3 / SSE-KMS headers on PutObject,
   CopyObject and CreateMultipartUpload return `501 NotImplemented` (an unknown algorithm, or KMS

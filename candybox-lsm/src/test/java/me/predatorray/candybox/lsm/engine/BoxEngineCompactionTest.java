@@ -23,13 +23,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import me.predatorray.candybox.bookkeeper.LedgerConfig;
 import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Clock;
 import me.predatorray.candybox.common.ManualClock;
 import me.predatorray.candybox.common.Mutation;
+import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.config.CandyboxConfig;
 import me.predatorray.candybox.common.config.LedgerRole;
 import me.predatorray.candybox.common.exception.CandyNotFoundException;
@@ -152,6 +155,29 @@ class BoxEngineCompactionTest {
             String key = String.format(format, i);
             engine.putCandy(CandyKey.of(key), bytes("v-" + key), null, Map.of(), null);
         }
+    }
+
+    @Test
+    void inPlaceMetadataReplaceKeepsBytesThroughCompactionAndGc() {
+        engine = newEngine();
+        CandyKey key = CandyKey.of("k");
+        engine.putCandy(key, bytes("payload"), "text/plain", Map.of("a", "1"), null);
+        engine.flush();
+        long syrup = engine.manifestState().referencedSyrups().iterator().next();
+
+        // S3 CopyObject onto itself with metadata directive REPLACE: same parts, new metadata.
+        engine.copyCandy(key, key, null, ObjectAcl.NONE, acl -> { }, CandyPrecondition.NONE, CandyPrecondition.NONE, "application/json",
+                Map.of("b", "2"));
+        engine.flush();
+        compact(0, 1, true, 0L, 1_000_000L);
+
+        assertThat(keysAtLevel(1)).containsExactly("k");
+        assertThat(engine.claimReclaimableSyrups(Long.MAX_VALUE, Set.of())).isEmpty();
+        assertThat(engine.manifestState().referencedSyrups()).containsExactly(syrup);
+        assertThat(engine.getCandy(key)).isEqualTo(bytes("payload"));
+        CandyMetadata head = engine.headCandy(key);
+        assertThat(head.contentType()).isEqualTo("application/json");
+        assertThat(head.userMetadata()).isEqualTo(Map.of("b", "2"));
     }
 
     @Test
