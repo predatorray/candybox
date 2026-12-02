@@ -24,6 +24,7 @@ import java.util.List;
 import me.predatorray.candybox.common.CandyPrecondition;
 import java.util.Map;
 import me.predatorray.candybox.common.Hlc;
+import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.serial.BinaryReader;
 import me.predatorray.candybox.common.serial.BinaryWriter;
 
@@ -202,6 +203,16 @@ public final class MessageCodec {
             writeNullable(w, m.owner());
             writeStrings(w, m.grants());
             if (conditional) { writePrecondition(w, m.precondition()); }
+            // Trailing per-part ETag digest and stated CRC32C, after the (conditional-version)
+            // precondition: older decoders stop before them.
+            w.writeVarInt(m.parts().size());
+            for (Message.CompletedPart p : m.parts()) {
+                writeNullableMd5(w, p.md5Hex());
+                w.writeBoolean(p.checksumCrc32c() != null);
+                if (p.checksumCrc32c() != null) {
+                    w.writeInt(p.checksumCrc32c());
+                }
+            }
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
             w.writeString(m.box());
             w.writeString(m.key());
@@ -234,6 +245,7 @@ public final class MessageCodec {
         } else if (message instanceof Message.UploadPartResponse m) {
             w.writeInt(m.crc32c());
             w.writeVarLong(m.partLength());
+            writeNullableMd5(w, m.md5Hex()); // trailing: older decoders ignore it
         } else if (message instanceof Message.ListMultipartUploadsResponse m) {
             w.writeVarInt(m.uploads().size());
             for (Message.InProgressUpload u : m.uploads()) {
@@ -251,6 +263,11 @@ public final class MessageCodec {
                 w.writeInt(p.crc32c());
             }
             w.writeVarInt(m.nextPartNumberMarker());
+            // Trailing per-part MD5s: older decoders stop before them and ignore the rest.
+            w.writeVarInt(m.parts().size());
+            for (Message.UploadedPart p : m.parts()) {
+                writeNullableMd5(w, p.md5Hex());
+            }
         } else if (message instanceof Message.ListCandiesRequest m) {
             w.writeString(m.box());
             w.writeVarInt(m.partition());
@@ -292,6 +309,11 @@ public final class MessageCodec {
                 w.writeInt(e.crc32c());
                 w.writeVarInt(Math.max(0, e.partCount()));
             }
+            // A second trailing block of per-row stored ETags, after the content tags.
+            w.writeVarInt(m.entries().size());
+            for (Message.ListedCandy e : m.entries()) {
+                writeNullableEtag(w, e.etag());
+            }
         } else if (message instanceof Message.HeadCandyResponse m) {
             w.writeVarLong(m.contentLength());
             writeNullable(w, m.contentType());
@@ -300,6 +322,8 @@ public final class MessageCodec {
             w.writeVarLong(Math.max(0, m.createdAtMillis()));
             // Trailing part count: older decoders ignore it, and its absence decodes as 1.
             w.writeVarInt(Math.max(1, m.partCount()));
+            // Trailing stored ETag: older decoders ignore it, and its absence decodes as none.
+            writeNullableEtag(w, m.etag());
         } else if (message instanceof Message.MovedResponse m) {
             w.writeInt(m.ownerNodeId());
         } else if (message instanceof Message.UnavailableResponse m) {
@@ -429,7 +453,8 @@ public final class MessageCodec {
                     r.readString(), r.readVarInt(), r.readString(), r.readLong(), r.readLong(),
                     sized ? r.readLong() : 0, readPrecondition(r, conditional));
             case RESPONSE_CREATE_MULTIPART -> new Message.CreateMultipartUploadResponse(r.readString());
-            case RESPONSE_UPLOAD_PART -> new Message.UploadPartResponse(r.readInt(), r.readVarLong());
+            case RESPONSE_UPLOAD_PART -> new Message.UploadPartResponse(r.readInt(), r.readVarLong(),
+                    r.hasRemaining() ? readNullableMd5(r) : null); // older nodes send no MD5
             case RESPONSE_LIST_MULTIPART_UPLOADS -> decodeListMultipart(r);
             case RESPONSE_LIST_PARTS -> decodeListParts(r);
             case RESPONSE_OK -> new Message.OkResponse();
@@ -439,9 +464,14 @@ public final class MessageCodec {
             case RESPONSE_CANDY_DATA -> new Message.CandyDataResponse(r.readVarLong(), r.readVarLong(),
                     readNullable(r), readMetadata(r), r.readInt(), r.readBytes());
             case RESPONSE_LIST -> decodeList(r);
-            case RESPONSE_HEAD -> new Message.HeadCandyResponse(r.readVarLong(), readNullable(r),
-                    readMetadata(r), r.readInt(), r.readVarLong(),
-                    r.hasRemaining() ? r.readVarInt() : 1); // older nodes send no part count
+            case RESPONSE_HEAD -> {
+                Message.HeadCandyResponse head = new Message.HeadCandyResponse(r.readVarLong(),
+                        readNullable(r), readMetadata(r), r.readInt(), r.readVarLong(),
+                        r.hasRemaining() ? r.readVarInt() : 1, // older nodes send no part count
+                        r.hasRemaining() ? readNullableEtag(r) : null); // ... and no stored ETag
+                checkEtagParts(head.etag(), head.partCount());
+                yield head;
+            }
             case RESPONSE_MOVED -> new Message.MovedResponse(r.readInt());
             case RESPONSE_UNAVAILABLE -> new Message.UnavailableResponse(r.readVarLong());
             case RESPONSE_BOX_INFO -> new Message.BoxInfoResponse(r.readVarInt());
@@ -509,8 +539,18 @@ public final class MessageCodec {
         String idempotency = readNullable(r);
         String owner = readNullable(r);
         List<String> grants = readStrings(r);
+        CandyPrecondition precondition = readPrecondition(r, conditional);
+        if (r.hasRemaining()) { // older clients send no part ETag digests
+            readTrailingCount(r, count, "Complete part digests");
+            for (int i = 0; i < count; i++) {
+                Message.CompletedPart p = parts.get(i);
+                String md5 = readNullableMd5(r);
+                Integer checksum = r.readBoolean() ? r.readInt() : null;
+                parts.set(i, new Message.CompletedPart(p.partNumber(), p.crc32c(), md5, checksum));
+            }
+        }
         return new Message.CompleteMultipartUploadRequest(box, key, uploadId, parts, idempotency,
-                owner, grants, readPrecondition(r, conditional));
+                owner, grants, precondition);
     }
 
     /** Whether {@code message} carries a precondition, so it must use {@link #CONDITIONAL_VERSION}. */
@@ -542,11 +582,13 @@ public final class MessageCodec {
     private static final int TAGS_ANY = 1;
     private static final int TAGS_LIST = 2;
     /**
-     * The kind byte ahead of each listed tag: what the tag compares against. Only the CRC32C
-     * content tag ({@code crc32c} int + part-count varint) exists today; a future kind (e.g. MD5
-     * ETags, #253) adds a value here instead of a new body version. Unknown kinds are rejected.
+     * The kind byte ahead of each listed tag: what the tag compares against. Kind 0 is the CRC32C
+     * content tag ({@code crc32c} int + part-count varint); kind 1 is a stored MD5 ETag
+     * ({@code bytes md5} of 16 bytes + multipart-count varint, 0 for a single PUT). Unknown kinds are
+     * rejected, so a node that predates kind 1 rejects such a request (start gateways after nodes).
      */
     private static final int TAG_KIND_CRC32C = 0;
+    private static final int TAG_KIND_MD5 = 1;
 
     /**
      * {@code ifMatch} and {@code ifNoneMatch} as entity-tag sets, then the two dates as raw longs
@@ -569,8 +611,13 @@ public final class MessageCodec {
             w.writeByte(TAGS_LIST);
             w.writeVarInt(tags.tags().size());
             for (CandyPrecondition.ContentTag t : tags.tags()) {
-                w.writeByte(TAG_KIND_CRC32C);
-                w.writeInt(t.crc32c());
+                if (t.isMd5()) {
+                    w.writeByte(TAG_KIND_MD5);
+                    w.writeBytes(ObjectEtag.fromHex(t.md5Hex()));
+                } else {
+                    w.writeByte(TAG_KIND_CRC32C);
+                    w.writeInt(t.crc32c());
+                }
                 w.writeVarInt(t.partCount());
             }
         }
@@ -598,15 +645,83 @@ public final class MessageCodec {
                 List<CandyPrecondition.ContentTag> tags = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) {
                     int tagKind = r.readByte();
-                    if (tagKind != TAG_KIND_CRC32C) {
+                    if (tagKind == TAG_KIND_CRC32C) {
+                        tags.add(new CandyPrecondition.ContentTag(r.readInt(), r.readVarInt()));
+                    } else if (tagKind == TAG_KIND_MD5) {
+                        byte[] md5 = r.readBytes();
+                        if (md5.length != ObjectEtag.MD5_BYTES) {
+                            throw new ProtocolException("MD5 entity tag has " + md5.length
+                                    + " bytes, expected " + ObjectEtag.MD5_BYTES);
+                        }
+                        int multipartCount = r.readVarInt();
+                        if (multipartCount < 0) {
+                            throw new ProtocolException("Negative MD5 entity-tag part count");
+                        }
+                        tags.add(CandyPrecondition.ContentTag.md5(ObjectEtag.toHex(md5),
+                                multipartCount));
+                    } else {
                         throw new ProtocolException("Unsupported entity-tag kind: " + tagKind);
                     }
-                    tags.add(new CandyPrecondition.ContentTag(r.readInt(), r.readVarInt()));
                 }
                 yield new CandyPrecondition.EntityTags(false, tags);
             }
             default -> throw new ProtocolException("Unknown entity-tag kind: " + kind);
         };
+    }
+
+    /** Reads a trailing per-row block's count, which must match the rows it annotates. */
+    private static void readTrailingCount(BinaryReader r, int rows, String what) {
+        int tagged = r.readVarInt();
+        if (tagged != rows) {
+            throw new ProtocolException(what + " (" + tagged + ") do not match the row count ("
+                    + rows + ")");
+        }
+    }
+
+    private static void writeNullableMd5(BinaryWriter w, String md5Hex) {
+        w.writeBoolean(md5Hex != null);
+        if (md5Hex != null) {
+            w.writeBytes(ObjectEtag.fromHex(md5Hex));
+        }
+    }
+
+    private static String readNullableMd5(BinaryReader r) {
+        if (!r.readBoolean()) {
+            return null;
+        }
+        byte[] md5 = r.readBytes();
+        if (md5.length != ObjectEtag.MD5_BYTES) {
+            throw new ProtocolException("MD5 digest has " + md5.length + " bytes, expected "
+                    + ObjectEtag.MD5_BYTES);
+        }
+        return ObjectEtag.toHex(md5);
+    }
+
+    private static void writeNullableEtag(BinaryWriter w, ObjectEtag etag) {
+        writeNullableMd5(w, etag == null ? null : etag.md5Hex());
+        if (etag != null) {
+            w.writeVarInt(etag.multipartCount());
+        }
+    }
+
+    /** A multipart ETag names exactly the stored part count; anything else is a corrupt frame. */
+    private static void checkEtagParts(ObjectEtag etag, int partCount) {
+        if (etag != null && etag.isMultipart() && etag.multipartCount() != partCount) {
+            throw new ProtocolException("ETag part count (" + etag.multipartCount()
+                    + ") does not match the part count (" + partCount + ")");
+        }
+    }
+
+    private static ObjectEtag readNullableEtag(BinaryReader r) {
+        String md5 = readNullableMd5(r);
+        if (md5 == null) {
+            return null;
+        }
+        int multipartCount = r.readVarInt();
+        if (multipartCount < 0) {
+            throw new ProtocolException("Negative ETag part count");
+        }
+        return new ObjectEtag(md5, multipartCount);
     }
 
     private static void writeStrings(BinaryWriter w, List<String> strings) {
@@ -635,6 +750,14 @@ public final class MessageCodec {
             parts.add(new Message.UploadedPart(r.readVarInt(), r.readVarLong(), r.readInt()));
         }
         int nextMarker = r.readVarInt();
+        if (r.hasRemaining()) { // older nodes send no part MD5s
+            readTrailingCount(r, count, "Part MD5s");
+            for (int i = 0; i < count; i++) {
+                Message.UploadedPart p = parts.get(i);
+                parts.set(i, new Message.UploadedPart(p.partNumber(), p.partLength(), p.crc32c(),
+                        readNullableMd5(r)));
+            }
+        }
         return new Message.ListPartsResponse(parts, nextMarker);
     }
 
@@ -657,6 +780,16 @@ public final class MessageCodec {
                 Message.ListedCandy e = entries.get(i);
                 entries.set(i, new Message.ListedCandy(e.key(), e.contentLength(),
                         e.createdAtMillis(), r.readInt(), r.readVarInt()));
+            }
+        }
+        if (r.hasRemaining()) { // older nodes send no stored ETags
+            readTrailingCount(r, count, "List ETags");
+            for (int i = 0; i < count; i++) {
+                Message.ListedCandy e = entries.get(i);
+                ObjectEtag etag = readNullableEtag(r);
+                checkEtagParts(etag, e.partCount());
+                entries.set(i, new Message.ListedCandy(e.key(), e.contentLength(),
+                        e.createdAtMillis(), e.crc32c(), e.partCount(), etag));
             }
         }
         return new Message.ListCandiesResponse(entries, next, commonPrefixes);

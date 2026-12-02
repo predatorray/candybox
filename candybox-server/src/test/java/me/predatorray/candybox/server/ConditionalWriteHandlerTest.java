@@ -82,8 +82,10 @@ class ConditionalWriteHandlerTest {
         return (Message.HeadCandyResponse) call(h, new Message.HeadCandyRequest(BOX, key));
     }
 
+    /** The tag an S3 client would send: the stored MD5 ETag, else the CRC32C content tag. */
     private static ContentTag tag(Message.HeadCandyResponse head) {
-        return new ContentTag(head.crc32c(), head.partCount());
+        return head.etag() != null ? ContentTag.of(head.etag())
+                : new ContentTag(head.crc32c(), head.partCount());
     }
 
     private static CandyboxNode node(InMemoryCoordinationService coordination) {
@@ -134,6 +136,7 @@ class ConditionalWriteHandlerTest {
             put(h, src, "source", CandyPrecondition.NONE);
             put(h, dst, "target", CandyPrecondition.NONE);
             ContentTag srcTag = tag(head(h, src));
+            int srcCrc = head(h, src).crc32c();
 
             assertPreconditionFailed(call(h, new Message.CopyCandyRequest(BOX, src, dst, null, null,
                     List.of(), CandyPrecondition.MUST_NOT_EXIST, CandyPrecondition.NONE)), false);
@@ -141,12 +144,13 @@ class ConditionalWriteHandlerTest {
                     List.of(), CandyPrecondition.NONE, new CandyPrecondition(null,
                             CandyPrecondition.EntityTags.of(srcTag), CandyPrecondition.NO_DATE,
                             CandyPrecondition.NO_DATE))), false);
-            assertThat(head(h, dst).crc32c()).isNotEqualTo(srcTag.crc32c());
+            assertThat(head(h, dst).crc32c()).isNotEqualTo(srcCrc);
 
             assertThat(call(h, new Message.CopyCandyRequest(BOX, src, dst, null, null, List.of(),
                     CandyPrecondition.ifMatch(tag(head(h, dst))), CandyPrecondition.ifMatch(srcTag))))
                     .isInstanceOf(Message.HeadCandyResponse.class);
-            assertThat(head(h, dst).crc32c()).isEqualTo(srcTag.crc32c());
+            assertThat(head(h, dst).crc32c()).isEqualTo(srcCrc);
+            assertThat(tag(head(h, dst))).isEqualTo(srcTag);
         }
     }
 
@@ -161,10 +165,12 @@ class ConditionalWriteHandlerTest {
             put(h, src, "source", CandyPrecondition.NONE);
             put(h, dst, "target", CandyPrecondition.NONE);
             ContentTag srcTag = tag(head(h, src));
+            int srcCrc = head(h, src).crc32c();
 
             // Source precondition: checked by the source owner on the version it would relay.
             assertPreconditionFailed(call(h, new Message.GetCandyLocatorRequest(BOX, src,
-                    CandyPrecondition.ifMatch(new ContentTag(srcTag.crc32c() ^ 1, 1)))), false);
+                    CandyPrecondition.ifMatch(ContentTag.md5(
+                            "00112233445566778899aabbccddeeff", 0)))), false);
 
             // Destination precondition: checked by the destination owner at commit.
             var relay = (Message.CandyLocatorResponse) call(h,
@@ -173,7 +179,7 @@ class ConditionalWriteHandlerTest {
             assertThat(coordination.get(relayKey)).isPresent();
             assertPreconditionFailed(call(h, new Message.ZeroCopyPutRequest(BOX, dst, 0,
                     relay.relayToken(), null, List.of(), null, CandyPrecondition.MUST_NOT_EXIST)), false);
-            assertThat(head(h, dst).crc32c()).isNotEqualTo(srcTag.crc32c());
+            assertThat(head(h, dst).crc32c()).isNotEqualTo(srcCrc);
             // Nothing was appended, so the claimed relay (and its pins) is released at once.
             assertThat(coordination.get(relayKey)).isEmpty();
 
@@ -182,7 +188,8 @@ class ConditionalWriteHandlerTest {
             assertThat(call(h, new Message.ZeroCopyPutRequest(BOX, dst, 0, retry.relayToken(), null,
                     List.of(), null, CandyPrecondition.ifMatch(tag(head(h, dst))))))
                     .isInstanceOf(Message.HeadCandyResponse.class);
-            assertThat(head(h, dst).crc32c()).isEqualTo(srcTag.crc32c());
+            assertThat(head(h, dst).crc32c()).isEqualTo(srcCrc);
+            assertThat(tag(head(h, dst))).isEqualTo(srcTag);
         }
     }
 

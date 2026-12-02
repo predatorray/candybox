@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Hlc;
+import me.predatorray.candybox.common.ObjectEtag;
 
 /**
  * The typed protocol messages, mapped to/from {@link Frame}s by {@link MessageCodec}. A sealed
@@ -342,8 +343,21 @@ public sealed interface Message {
         }
     }
 
-    /** A {@code (partNumber, crc32c)} pair as supplied by the client in CompleteMultipartUpload. */
-    record CompletedPart(int partNumber, int crc32c) {
+    /**
+     * A part as named by the client in CompleteMultipartUpload: its number, the CRC32C its ETag
+     * encodes, and the 32 hex digits of that ETag ({@code md5Hex}, nullable: an older client sends
+     * only the CRC32C). The node matches an MD5 part ETag against the part's recorded MD5.
+     * {@code checksumCrc32c} is the client's separately stated part CRC32C (nullable), which the
+     * node checks against the recorded part.
+     */
+    record CompletedPart(int partNumber, int crc32c, String md5Hex, Integer checksumCrc32c) {
+        public CompletedPart(int partNumber, int crc32c) {
+            this(partNumber, crc32c, null);
+        }
+
+        public CompletedPart(int partNumber, int crc32c, String md5Hex) {
+            this(partNumber, crc32c, md5Hex, null);
+        }
     }
 
     /** Owner/grants semantics as in {@link PutCandyRequest}. */
@@ -605,15 +619,21 @@ public sealed interface Message {
     }
 
     /**
-     * One row in a {@link ListCandiesResponse}. {@code crc32c}/{@code partCount} are the row's
-     * content tag and part count, as in {@link HeadCandyResponse}; {@code partCount == 0} means the
-     * sending node predates them (no tag known).
+     * One row in a {@link ListCandiesResponse}. {@code crc32c}/{@code partCount}/{@code etag} are
+     * the row's content tag, part count and stored ETag, as in {@link HeadCandyResponse};
+     * {@code partCount == 0} means the sending node predates them (no tag known).
      */
     record ListedCandy(String key, long contentLength, long createdAtMillis, int crc32c,
-                       int partCount) {
+                       int partCount, ObjectEtag etag) {
         /** A row without a content tag ({@code partCount == 0}). */
         public ListedCandy(String key, long contentLength, long createdAtMillis) {
             this(key, contentLength, createdAtMillis, 0, 0);
+        }
+
+        /** A row without a stored ETag. */
+        public ListedCandy(String key, long contentLength, long createdAtMillis, int crc32c,
+                           int partCount) {
+            this(key, contentLength, createdAtMillis, crc32c, partCount, null);
         }
     }
 
@@ -621,15 +641,22 @@ public sealed interface Message {
      * Candy metadata only (the {@code headCandy} response). {@code crc32c} is the content tag (the
      * whole-object CRC32C of a single-part Candy, the CRC32C of the part CRCs of a multipart one)
      * and {@code partCount} the stored part count; a node that predates the count sends none and
-     * it decodes as {@code 1}.
+     * it decodes as {@code 1}. {@code etag} is the stored S3 ETag, {@code null} for a Candy written
+     * before ETags were stored or from a node that predates them.
      */
     record HeadCandyResponse(long contentLength, String contentType,
                              Map<String, String> userMetadata, int crc32c, long createdAtMillis,
-                             int partCount)
+                             int partCount, ObjectEtag etag)
             implements Message {
         public HeadCandyResponse(long contentLength, String contentType,
                                  Map<String, String> userMetadata, int crc32c, long createdAtMillis) {
             this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, 1);
+        }
+
+        public HeadCandyResponse(long contentLength, String contentType,
+                                 Map<String, String> userMetadata, int crc32c, long createdAtMillis,
+                                 int partCount) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, null);
         }
 
         public Opcode opcode() {
@@ -672,7 +699,12 @@ public sealed interface Message {
         }
     }
 
-    record UploadPartResponse(int crc32c, long partLength) implements Message {
+    /** {@code md5Hex} is the part's MD5, {@code null} from a node that predates stored ETags. */
+    record UploadPartResponse(int crc32c, long partLength, String md5Hex) implements Message {
+        public UploadPartResponse(int crc32c, long partLength) {
+            this(crc32c, partLength, null);
+        }
+
         public Opcode opcode() {
             return Opcode.RESPONSE_UPLOAD_PART;
         }
@@ -689,8 +721,11 @@ public sealed interface Message {
         }
     }
 
-    /** One row in a {@link ListPartsResponse}. */
-    record UploadedPart(int partNumber, long partLength, int crc32c) {
+    /** One row in a {@link ListPartsResponse}; {@code md5Hex} as in {@link UploadPartResponse}. */
+    record UploadedPart(int partNumber, long partLength, int crc32c, String md5Hex) {
+        public UploadedPart(int partNumber, long partLength, int crc32c) {
+            this(partNumber, partLength, crc32c, null);
+        }
     }
 
     record ListPartsResponse(List<UploadedPart> parts, int nextPartNumberMarker) implements Message {

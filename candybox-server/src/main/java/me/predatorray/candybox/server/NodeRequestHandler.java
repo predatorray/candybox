@@ -556,7 +556,7 @@ final class NodeRequestHandler implements RequestHandler {
             CandyMetadata meta = engine.headCandy(CandyKey.of(m.key()),
                     sourceReadCheck(principal, m.box(), m.key()));
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
         } else if (message instanceof Message.DeleteCandyRequest m) {
             node.engine(BoxName.of(m.box()), m.key()).deleteCandy(CandyKey.of(m.key()),
                     m.precondition());
@@ -568,13 +568,13 @@ final class NodeRequestHandler implements RequestHandler {
                             sourceReadCheck(principal, m.box(), m.srcKey()), m.precondition(),
                             m.sourcePrecondition());
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
         } else if (message instanceof Message.RenameCandyRequest m) {
             CandyMetadata meta = samePartitionEngine(m.box(), m.srcKey(), m.dstKey())
                     .renameCandy(CandyKey.of(m.srcKey()), CandyKey.of(m.dstKey()),
                             m.idempotencyToken(), sourceReadCheck(principal, m.box(), m.srcKey()));
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
         } else if (message instanceof Message.GetCandyLocatorRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             // The source precondition is checked on the very version the relay hands over.
@@ -623,8 +623,8 @@ final class NodeRequestHandler implements RequestHandler {
                     } else {
                         try {
                             meta = engine.zeroCopyPut(CandyKey.of(m.dstKey()), source.parts(),
-                                    source.contentType(), source.userMetadata(), 0L, acl,
-                                    m.idempotencyToken(), m.precondition());
+                                    source.contentType(), source.userMetadata(), 0L, acl, source.etag(),
+                                    source.extensions(), m.idempotencyToken(), m.precondition());
                         } catch (PreconditionFailedException notCopied) {
                             // Rejected before any append, so no locator references the relayed
                             // parts: release the claim and its pins now, not at the next handover.
@@ -651,7 +651,7 @@ final class NodeRequestHandler implements RequestHandler {
                 node.completeLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), relay);
             }
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
         } else if (message instanceof Message.CompleteRenameRequest m) {
             // The source partition's owner finalizes the rename (also reachable via the maintenance
             // sweep / after handover): LWW-conditioned delete of the source, then clear intent + marker.
@@ -674,7 +674,7 @@ final class NodeRequestHandler implements RequestHandler {
             List<Message.ListedCandy> entries = new ArrayList<>();
             for (ListResult.ListEntry e : result.entries()) {
                 entries.add(new Message.ListedCandy(e.key().value(), e.contentLength(),
-                        e.createdAtMillis(), e.crc32c(), e.partCount()));
+                        e.createdAtMillis(), e.crc32c(), e.partCount(), e.etag()));
             }
             return new Message.ListCandiesResponse(entries, result.nextStartAfter(),
                     result.commonPrefixes());
@@ -697,18 +697,19 @@ final class NodeRequestHandler implements RequestHandler {
         } else if (message instanceof Message.UploadPartRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             BoxEngine.PartUploadResult r = engine.uploadPart(m.uploadId(), m.partNumber(), m.data());
-            return new Message.UploadPartResponse(r.crc32c(), r.partLength());
+            return new Message.UploadPartResponse(r.crc32c(), r.partLength(), r.md5Hex());
         } else if (message instanceof Message.CompleteMultipartUploadRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             java.util.List<BoxEngine.PartCompletion> parts = new java.util.ArrayList<>(m.parts().size());
             for (Message.CompletedPart p : m.parts()) {
-                parts.add(new BoxEngine.PartCompletion(p.partNumber(), p.crc32c()));
+                parts.add(new BoxEngine.PartCompletion(p.partNumber(), p.crc32c(), p.md5Hex(),
+                        p.checksumCrc32c()));
             }
             CandyMetadata meta = engine.completeMultipartUpload(m.uploadId(), parts,
                     m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()),
                     m.precondition());
             return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount());
+                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
             node.engine(BoxName.of(m.box()), m.key()).abortMultipartUpload(m.uploadId());
             return new Message.OkResponse();
@@ -759,7 +760,7 @@ final class NodeRequestHandler implements RequestHandler {
                     break;
                 }
                 Part p = e.getValue();
-                rows.add(new Message.UploadedPart(pn, p.partLength(), p.crc32c()));
+                rows.add(new Message.UploadedPart(pn, p.partLength(), p.crc32c(), p.md5Hex()));
             }
             return new Message.ListPartsResponse(rows, next);
         } else if (message instanceof Message.GetCandyAclRequest m) {
@@ -784,7 +785,7 @@ final class NodeRequestHandler implements RequestHandler {
                 BoxEngine.PartUploadResult r = engine.uploadPartCopy(m.uploadId(), m.partNumber(),
                         CandyKey.of(m.srcKey()), m.firstByte(), m.lastByte(), m.minSourceBytesExclusive(),
                         sourceReadCheck(principal, m.box(), m.srcKey()), m.sourcePrecondition());
-                return new Message.UploadPartResponse(r.crc32c(), r.partLength());
+                return new Message.UploadPartResponse(r.crc32c(), r.partLength(), r.md5Hex());
             } catch (IllegalArgumentException e) {
                 throw new ValidationException("InvalidRange: " + e.getMessage());
             }

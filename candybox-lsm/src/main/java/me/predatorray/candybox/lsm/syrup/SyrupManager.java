@@ -23,6 +23,7 @@ import java.util.function.LongConsumer;
 import me.predatorray.candybox.bookkeeper.LedgerConfig;
 import me.predatorray.candybox.bookkeeper.LedgerStore;
 import me.predatorray.candybox.bookkeeper.WritableLedger;
+import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.checksum.Crc32c;
 import me.predatorray.candybox.common.config.CandyboxConfig;
@@ -74,10 +75,11 @@ public final class SyrupManager implements AutoCloseable {
      * Streams a Candy's bytes into Syrups.
      *
      * @param in the Candy content; read to EOF
-     * @return the segments written, total length, and whole-object CRC
+     * @return the segments written, total length, whole-object CRC, and MD5 (the S3 ETag basis)
      */
     public synchronized SyrupWriteResult writeCandy(InputStream in) {
         Crc32c.Accumulator whole = new Crc32c.Accumulator();
+        java.security.MessageDigest md5 = ObjectEtag.newMd5();
         long total = 0;
         List<SegmentRef> segments = new ArrayList<>();
 
@@ -117,6 +119,7 @@ public final class SyrupManager implements AutoCloseable {
                 bytesInCurrentSyrup += entryLength;
 
                 whole.update(buf, 0, n);
+                md5.update(buf, 0, n);
                 total += n;
             }
         } catch (IOException e) {
@@ -126,7 +129,7 @@ public final class SyrupManager implements AutoCloseable {
         if (segSyrupId != -1) {
             segments.add(new SegmentRef(segSyrupId, segFirst, segLast));
         }
-        return new SyrupWriteResult(segments, total, whole.value());
+        return new SyrupWriteResult(segments, total, whole.value(), ObjectEtag.toHex(md5.digest()));
     }
 
     /**

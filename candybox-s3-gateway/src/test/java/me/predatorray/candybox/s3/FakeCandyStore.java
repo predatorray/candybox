@@ -30,6 +30,7 @@ import me.predatorray.candybox.client.CandyboxClient.PartUploadInfo;
 import me.predatorray.candybox.client.CandyboxClient.RangeBytes;
 import me.predatorray.candybox.client.CandyboxClient.UploadEntry;
 import me.predatorray.candybox.common.CandyKey;
+import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -46,13 +47,18 @@ import me.predatorray.candybox.common.exception.CandyNotFoundException;
  */
 final class FakeCandyStore implements CandyStore {
 
-    /** {@code crc32c} is the content tag and {@code partCount} the stored part count, as a node
-     * reports them (a multipart object's tag is the CRC32C of its part CRCs). */
+    /** {@code crc32c} is the content tag, {@code partCount} the stored part count and {@code etag}
+     * the stored MD5 ETag, as a node reports them (a multipart object's tag is the CRC32C of its
+     * part CRCs; a legacy object has no stored ETag). */
     private record Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created,
-                       int partCount) {
-        Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created) {
-            this(data, contentType, meta, crc32c, created, 1);
-        }
+                       int partCount, ObjectEtag etag) {
+    }
+
+    /** Simulates a node that predates stored ETags: writes store no MD5 and parts report none. */
+    boolean legacyEtags;
+
+    private String md5Hex(byte[] data) {
+        return legacyEtags ? null : ObjectEtag.toHex(ObjectEtag.newMd5().digest(data));
     }
 
     private final Map<String, TreeMap<String, Obj>> boxes = new LinkedHashMap<>();
@@ -109,7 +115,7 @@ final class FakeCandyStore implements CandyStore {
         if (o == null) {
             precondition.check(false, 0, 0, 0);
         } else {
-            precondition.check(true, o.crc32c(), o.partCount(), o.created());
+            precondition.check(true, o.crc32c(), o.partCount(), o.etag(), o.created());
         }
     }
 
@@ -132,7 +138,7 @@ final class FakeCandyStore implements CandyStore {
                                List<String> grants, CandyPrecondition precondition,
                                CandyPrecondition sourcePrecondition) {
         Obj src = obj(box, srcKey);
-        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.created());
+        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.etag(), src.created());
         check(box, dstKey, precondition);
         return copyCandy(box, srcKey, dstKey, owner, grants);
     }
@@ -144,7 +150,7 @@ final class FakeCandyStore implements CandyStore {
                                          CandyPrecondition sourcePrecondition) {
         upload(box, uploadId);
         Obj src = obj(box, srcKey);
-        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.created());
+        sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.etag(), src.created());
         return uploadPartCopy(box, key, uploadId, partNumber, srcKey, firstByte, lastByte,
                 minSourceBytesExclusive);
     }
@@ -162,7 +168,7 @@ final class FakeCandyStore implements CandyStore {
     void setCreated(String box, String key, long createdAtMillis) {
         Obj o = obj(box, key);
         box(box).put(key, new Obj(o.data(), o.contentType(), o.meta(), o.crc32c(), createdAtMillis,
-                o.partCount()));
+                o.partCount(), o.etag()));
     }
 
     /** Per-Box in-flight uploads: box → uploadId → upload. */
@@ -175,6 +181,8 @@ final class FakeCandyStore implements CandyStore {
         final Map<String, String> meta;
         final long createdAtMillis;
         final java.util.TreeMap<Integer, byte[]> parts = new java.util.TreeMap<>();
+        /** Each part's recorded MD5 ({@code null} when uploaded with {@link #legacyEtags}). */
+        final Map<Integer, String> partMd5s = new java.util.HashMap<>();
 
         PendingUpload(String key, String contentType, Map<String, String> meta, long createdAtMillis) {
             this.key = key;
@@ -218,9 +226,11 @@ final class FakeCandyStore implements CandyStore {
     @Override
     public void putCandy(String box, String key, byte[] data, String contentType,
                          Map<String, String> userMetadata) {
+        String md5 = md5Hex(data);
         box(box).put(key, new Obj(data.clone(), contentType,
                 userMetadata == null ? Map.of() : new LinkedHashMap<>(userMetadata),
-                Crc32c.of(data), System.currentTimeMillis()));
+                Crc32c.of(data), System.currentTimeMillis(), 1,
+                md5 == null ? null : new ObjectEtag(md5, 0)));
     }
 
     public byte[] getCandy(String box, String key) {
@@ -270,7 +280,7 @@ final class FakeCandyStore implements CandyStore {
     public CandyInfo headCandy(String box, String key) {
         Obj o = obj(box, key);
         return new CandyInfo(o.data().length, o.contentType(), o.meta(), o.crc32c(), o.created(),
-                o.partCount());
+                o.partCount(), o.etag());
     }
 
     @Override
@@ -284,9 +294,9 @@ final class FakeCandyStore implements CandyStore {
     @Override
     public CandyInfo copyCandy(String box, String srcKey, String dstKey) {
         Obj src = obj(box, srcKey);
-        // Zero-copy: the copy shares the source's parts, so it keeps the content tag and count.
+        // Zero-copy: the copy shares the source's parts, so it keeps the content tag, count and ETag.
         box(box).put(dstKey, new Obj(src.data(), src.contentType(), src.meta(), src.crc32c(),
-                System.currentTimeMillis(), src.partCount()));
+                System.currentTimeMillis(), src.partCount(), src.etag()));
         return headCandy(box, dstKey);
     }
 
@@ -323,7 +333,7 @@ final class FakeCandyStore implements CandyStore {
             } else {
                 Obj o = e.getValue();
                 entries.add(new Listing.Entry(key, o.data().length, o.created(), o.crc32c(),
-                        o.partCount()));
+                        o.partCount(), o.etag()));
                 last = key;
             }
         }
@@ -347,7 +357,8 @@ final class FakeCandyStore implements CandyStore {
                                      byte[] data) {
         PendingUpload upload = upload(box, uploadId);
         upload.parts.put(partNumber, data.clone());
-        return new PartUploadInfo(partNumber, Crc32c.of(data), data.length);
+        upload.partMd5s.put(partNumber, md5Hex(data));
+        return new PartUploadInfo(partNumber, Crc32c.of(data), data.length, md5Hex(data));
     }
 
     @Override
@@ -380,7 +391,8 @@ final class FakeCandyStore implements CandyStore {
         byte[] slice = new byte[len];
         System.arraycopy(source.data(), (int) resolvedFirst, slice, 0, len);
         upload.parts.put(partNumber, slice);
-        return new PartUploadInfo(partNumber, Crc32c.of(slice), slice.length);
+        upload.partMd5s.put(partNumber, md5Hex(slice));
+        return new PartUploadInfo(partNumber, Crc32c.of(slice), slice.length, md5Hex(slice));
     }
 
     @Override
@@ -389,6 +401,7 @@ final class FakeCandyStore implements CandyStore {
         PendingUpload upload = upload(box, uploadId);
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         java.nio.ByteBuffer partCrcs = java.nio.ByteBuffer.allocate(parts.size() * Integer.BYTES);
+        List<String> md5s = new ArrayList<>();
         int lastNum = 0;
         for (PartUploadInfo p : parts) {
             if (p.partNumber() <= lastNum) {
@@ -399,17 +412,30 @@ final class FakeCandyStore implements CandyStore {
             if (bytes == null) {
                 throw new IllegalArgumentException("Unknown part " + p.partNumber());
             }
-            if (Crc32c.of(bytes) != p.crc32c()) {
-                throw new IllegalArgumentException("Part CRC mismatch for " + p.partNumber());
+            // As the node: an MD5 part ETag must match the recorded MD5; a CRC-form one (or a bare
+            // CRC32C) the part's CRC32C.
+            String recordedMd5 = upload.partMd5s.get(p.partNumber());
+            boolean md5Match = recordedMd5 != null && recordedMd5.equals(p.md5Hex());
+            boolean crcForm = p.md5Hex() == null || p.md5Hex().startsWith("000000000000000000000000");
+            if (!md5Match && !(crcForm && Crc32c.of(bytes) == p.crc32c())) {
+                throw new me.predatorray.candybox.common.exception.ValidationException(
+                        "Part " + p.partNumber() + " ETag does not match the recorded part");
+            }
+            if (p.checksumCrc32c() != null && p.checksumCrc32c() != Crc32c.of(bytes)) {
+                throw new me.predatorray.candybox.common.exception.ValidationException(
+                        "InvalidPart: the ChecksumCRC32C of part " + p.partNumber()
+                                + " does not match the uploaded part");
             }
             out.write(bytes, 0, bytes.length);
-            partCrcs.putInt(p.crc32c());
+            partCrcs.putInt(Crc32c.of(bytes));
+            md5s.add(recordedMd5);
         }
         uploads.get(box).remove(uploadId);
         byte[] full = out.toByteArray();
-        int tag = parts.size() == 1 ? parts.get(0).crc32c() : Crc32c.of(partCrcs.array());
+        int tag = parts.size() == 1 ? partCrcs.getInt(0) : Crc32c.of(partCrcs.array());
+        ObjectEtag etag = md5s.contains(null) ? null : ObjectEtag.multipart(md5s);
         box(box).put(key, new Obj(full, upload.contentType, upload.meta, tag,
-                System.currentTimeMillis(), parts.size()));
+                System.currentTimeMillis(), parts.size(), etag));
         return headCandy(box, key);
     }
 
@@ -465,7 +491,8 @@ final class FakeCandyStore implements CandyStore {
                 next = e.getKey() - 1;
                 break;
             }
-            rows.add(new PartUploadInfo(e.getKey(), Crc32c.of(e.getValue()), e.getValue().length));
+            rows.add(new PartUploadInfo(e.getKey(), Crc32c.of(e.getValue()), e.getValue().length,
+                    upload.partMd5s.get(e.getKey())));
         }
         return new PartListing(rows, next);
     }

@@ -18,6 +18,7 @@ package me.predatorray.candybox.lsm.engine;
 import java.util.Map;
 import me.predatorray.candybox.common.CandyLocator;
 import me.predatorray.candybox.common.Hlc;
+import me.predatorray.candybox.common.ObjectEtag;
 
 /**
  * Metadata about a live Candy, returned by {@code headCandy} and as part of {@code putCandy}/
@@ -33,6 +34,8 @@ import me.predatorray.candybox.common.Hlc;
  * @param createdAtMillis creation wall-clock time
  * @param partCount       the locator's part count ({@code > 1} only for a multipart Candy, or a
  *                        zero-copy copy/rename of one)
+ * @param etag            the stored S3 ETag ({@link CandyLocator#etag()}), or {@code null} for a
+ *                        Candy written before ETags were stored
  */
 public record CandyMetadata(
         long contentLength,
@@ -41,7 +44,14 @@ public record CandyMetadata(
         int crc32c,
         Hlc hlc,
         long createdAtMillis,
-        int partCount) {
+        int partCount,
+        ObjectEtag etag) {
+
+    /** Metadata without a stored ETag. */
+    public CandyMetadata(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, Hlc hlc, long createdAtMillis, int partCount) {
+        this(contentLength, contentType, userMetadata, crc32c, hlc, createdAtMillis, partCount, null);
+    }
 
     /** Single-part metadata (part count {@code 1}). */
     public CandyMetadata(long contentLength, String contentType, Map<String, String> userMetadata,
@@ -52,6 +62,6 @@ public record CandyMetadata(
     public static CandyMetadata from(CandyLocator locator) {
         return new CandyMetadata(locator.contentLength(), locator.contentType(),
                 locator.userMetadata(), locator.etagCrc32c(), locator.hlc(),
-                locator.createdAtMillis(), Math.max(1, locator.partCount()));
+                locator.createdAtMillis(), Math.max(1, locator.partCount()), locator.etag());
     }
 }

@@ -52,7 +52,7 @@ import org.junit.jupiter.api.Test;
  * End-to-end test of the S3 gateway over the full stack: embedded BookKeeper, in-process ZooKeeper, a
  * real Candybox node, and the Netty gateway, driven with the JDK HTTP client (anonymous, path-style —
  * exactly how a load balancer would forward). Exercises the bucket/object lifecycle and the
- * deterministic CRC32C ETag round-trip. See {@code S3_GATEWAY_PLAN.md} §13.
+ * MD5 ETag round-trip. See {@code S3_GATEWAY_PLAN.md} §13.
  */
 class S3GatewayIT {
 
@@ -199,6 +199,8 @@ class S3GatewayIT {
         assertThat(put.statusCode()).isEqualTo(200);
         String etag = put.headers().firstValue("ETag").orElseThrow();
         assertThat(etag).hasSize(34); // 32 hex chars + surrounding quotes
+        assertThat(etag).isEqualTo("\"" + java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("MD5").digest(data)) + "\"");
 
         // Get it back, bytes and ETag must match.
         HttpResponse<byte[]> get = http.send(

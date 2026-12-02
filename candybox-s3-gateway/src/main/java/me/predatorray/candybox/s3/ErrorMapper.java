@@ -71,6 +71,8 @@ final class ErrorMapper {
             S3ErrorCode code;
             if (lower.contains("invalidrange") || lower.contains("invalid range")) {
                 code = S3ErrorCode.INVALID_RANGE;
+            } else if (lower.startsWith("invalidpart")) {
+                code = S3ErrorCode.INVALID_PART;
             } else if (lower.contains("box name")) {
                 code = S3ErrorCode.INVALID_BUCKET_NAME;
             } else {
@@ -118,7 +120,9 @@ final class ErrorMapper {
             case "SourceTooSmallException" -> S3ErrorCode.INVALID_REQUEST;
             case "ValidationException" -> lower(message).contains("invalidrange")
                     || lower(message).contains("invalid range")
-                    ? S3ErrorCode.INVALID_RANGE : S3ErrorCode.INVALID_ARGUMENT;
+                    ? S3ErrorCode.INVALID_RANGE
+                    : lower(message).contains("invalidpart") ? S3ErrorCode.INVALID_PART
+                    : S3ErrorCode.INVALID_ARGUMENT;
             case "LimitExceededException" -> S3ErrorCode.ENTITY_TOO_LARGE;
             case "UnsupportedOperation" -> S3ErrorCode.NOT_IMPLEMENTED;
             case "ProtocolError" -> S3ErrorCode.INVALID_REQUEST;
