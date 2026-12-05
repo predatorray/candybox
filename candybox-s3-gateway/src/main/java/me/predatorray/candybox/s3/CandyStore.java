@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import me.predatorray.candybox.client.CandyboxClient.CandyInfo;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.client.CandyboxClient.Listing;
 import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
@@ -64,6 +65,25 @@ interface CandyStore {
                           CandyPrecondition precondition) {
         requireUnconditional(precondition);
         putCandy(box, key, data, contentType, userMetadata, owner, grants);
+    }
+
+    /**
+     * Conditional put also storing the standard object {@code headers}. A store that cannot store
+     * headers rejects a put that carries some rather than silently dropping them.
+     */
+    default void putCandy(String box, String key, byte[] data, String contentType,
+                          Map<String, String> userMetadata, ObjectHeaders headers, String owner,
+                          List<String> grants, CandyPrecondition precondition) {
+        requireNoHeaders(headers);
+        putCandy(box, key, data, contentType, userMetadata, owner, grants, precondition);
+    }
+
+    /** Rejects object headers a store cannot keep (never silently drop them). */
+    private static void requireNoHeaders(ObjectHeaders headers) {
+        if (headers != null && !headers.isEmpty()) {
+            throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                    "Object headers are not supported by this store");
+        }
     }
 
     /** Rejects a precondition a store cannot enforce atomically (never silently ignore one). */
@@ -128,6 +148,23 @@ interface CandyStore {
     }
 
     /**
+     * {@link #copyCandyReplacingMetadata(String, String, String, String, List, CandyPrecondition,
+     * CandyPrecondition, String, Map)} whose replacement also sets the standard object
+     * {@code headers} (empty clears the source's). The default cannot clear headers, so a store
+     * must override it to support any replacing copy.
+     */
+    default CandyInfo copyCandyReplacingMetadata(String box, String srcKey, String dstKey,
+                                                 String owner, List<String> grants,
+                                                 CandyPrecondition precondition,
+                                                 CandyPrecondition sourcePrecondition,
+                                                 String contentType,
+                                                 Map<String, String> userMetadata,
+                                                 ObjectHeaders headers) {
+        throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                "Metadata replacement on copy is not supported by this store");
+    }
+
+    /**
      * Lists keys after {@code startAfter}; with a {@code delimiter} (nullable) keys roll up into
      * common prefixes that count toward {@code maxKeys}, and a {@code startAfter} equal to a common
      * prefix resumes past every key under it.
@@ -157,6 +194,13 @@ interface CandyStore {
 
     String createMultipartUpload(String box, String key, String contentType,
                                  Map<String, String> userMetadata);
+
+    /** A multipart upload whose completed object is stored with the object {@code headers}. */
+    default String createMultipartUpload(String box, String key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers) {
+        requireNoHeaders(headers);
+        return createMultipartUpload(box, key, contentType, userMetadata);
+    }
 
     PartUploadInfo uploadPart(String box, String key, String uploadId, int partNumber, byte[] data);
 

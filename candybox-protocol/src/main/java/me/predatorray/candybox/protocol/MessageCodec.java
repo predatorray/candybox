@@ -25,6 +25,7 @@ import me.predatorray.candybox.common.CandyPrecondition;
 import java.util.Map;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.serial.BinaryReader;
 import me.predatorray.candybox.common.serial.BinaryWriter;
 
@@ -53,6 +54,21 @@ public final class MessageCodec {
      * silently keeping the source's metadata.
      */
     private static final byte METADATA_REPLACE_VERSION = 4;
+    /**
+     * Body version of a request carrying standard object headers (#244): {@code PUT_CANDY} with
+     * headers (its {@link #CONDITIONAL_VERSION} layout, then the headers), {@code
+     * CREATE_MULTIPART_UPLOAD} with headers (its v1 layout, then the headers), and every replacing
+     * copy, {@code COPY_CANDY} / {@code ZERO_COPY_PUT} (the {@link #METADATA_REPLACE_VERSION}
+     * layout, then the replacement headers, possibly none). A replacing copy always uses it, so a
+     * node that predates stored headers rejects it instead of keeping the source's headers (which
+     * it preserves as an opaque locator field). Requests without headers keep their older body
+     * versions, byte-identical to before.
+     */
+    private static final byte OBJECT_HEADERS_VERSION = 5;
+    /** Opcodes that accept an {@link #OBJECT_HEADERS_VERSION} body. */
+    private static final java.util.Set<Opcode> OBJECT_HEADERS_OPCODES = java.util.EnumSet.of(
+            Opcode.PUT_CANDY, Opcode.CREATE_MULTIPART_UPLOAD, Opcode.COPY_CANDY,
+            Opcode.ZERO_COPY_PUT);
     /** Opcodes that accept a {@link #METADATA_REPLACE_VERSION} body. */
     private static final java.util.Set<Opcode> METADATA_REPLACE_OPCODES = java.util.EnumSet.of(
             Opcode.COPY_CANDY, Opcode.ZERO_COPY_PUT);
@@ -83,9 +99,11 @@ public final class MessageCodec {
                 || message instanceof Message.UploadPartCopyRequest copy
                 && copy.minSourceBytesExclusive() != 0;
         Message.MetadataReplacement replacement = replacementOf(message);
-        // A replacing copy always writes the precondition slots, so its layout is one fixed shape.
-        boolean conditional = isConditional(message) || replacement != null;
-        w.writeByte(replacement != null ? METADATA_REPLACE_VERSION
+        boolean withHeaders = replacement != null || carriesHeaders(message);
+        // A replacing copy (and a put with headers) always writes the precondition slots, so its
+        // layout is one fixed shape.
+        boolean conditional = isConditional(message) || withHeaders;
+        w.writeByte(withHeaders ? OBJECT_HEADERS_VERSION
                 : conditional ? CONDITIONAL_VERSION
                 : constrainedSource ? CONSTRAINED_SOURCE_VERSION : BODY_VERSION);
         if (message instanceof Message.CreateNamespaceBoxRequest m) {
@@ -132,6 +150,7 @@ public final class MessageCodec {
             writeNullable(w, m.owner());
             writeStrings(w, m.grants());
             if (conditional) { writePrecondition(w, m.precondition()); }
+            if (withHeaders) { m.headers().writeTo(w); }
         } else if (message instanceof Message.GetCandyRequest m) {
             writeBoxKey(w, m.box(), m.key());
         } else if (message instanceof Message.RangeGetCandyRequest m) {
@@ -201,6 +220,7 @@ public final class MessageCodec {
             w.writeString(m.key());
             writeNullable(w, m.contentType());
             writeMetadata(w, m.userMetadata());
+            if (withHeaders) { m.headers().writeTo(w); }
         } else if (message instanceof Message.UploadPartRequest m) {
             w.writeString(m.box());
             w.writeString(m.key());
@@ -341,6 +361,8 @@ public final class MessageCodec {
             w.writeVarInt(Math.max(1, m.partCount()));
             // Trailing stored ETag: older decoders ignore it, and its absence decodes as none.
             writeNullableEtag(w, m.etag());
+            // Trailing object headers, likewise optional.
+            m.headers().writeTo(w);
         } else if (message instanceof Message.MovedResponse m) {
             w.writeInt(m.ownerNodeId());
         } else if (message instanceof Message.UnavailableResponse m) {
@@ -409,12 +431,16 @@ public final class MessageCodec {
                         || frame.opcode() == Opcode.UPLOAD_PART_COPY)
                 || version == CONDITIONAL_VERSION && CONDITIONAL_OPCODES.contains(frame.opcode())
                 || version == METADATA_REPLACE_VERSION
-                        && METADATA_REPLACE_OPCODES.contains(frame.opcode());
+                        && METADATA_REPLACE_OPCODES.contains(frame.opcode())
+                || version == OBJECT_HEADERS_VERSION
+                        && OBJECT_HEADERS_OPCODES.contains(frame.opcode());
         if (!accepted) {
             throw new ProtocolException("Unsupported message body version: " + version);
         }
-        boolean replacing = version == METADATA_REPLACE_VERSION;
-        boolean conditional = version == CONDITIONAL_VERSION || replacing;
+        boolean withHeaders = version == OBJECT_HEADERS_VERSION;
+        boolean replacing = version == METADATA_REPLACE_VERSION
+                || withHeaders && METADATA_REPLACE_OPCODES.contains(frame.opcode());
+        boolean conditional = version == CONDITIONAL_VERSION || replacing || withHeaders;
         boolean sized = version == CONSTRAINED_SOURCE_VERSION || conditional;
         return switch (frame.opcode()) {
             case CREATE_NAMESPACE_BOX -> new Message.CreateNamespaceBoxRequest(r.readString(), r.readVarInt());
@@ -429,7 +455,8 @@ public final class MessageCodec {
             case HEAD_BOX -> new Message.HeadBoxRequest(r.readString());
             case PUT_CANDY -> new Message.PutCandyRequest(r.readString(), r.readString(),
                     readNullable(r), readMetadata(r), readNullable(r), r.readBytes(),
-                    readNullable(r), readStrings(r), readPrecondition(r, conditional));
+                    readNullable(r), readStrings(r), readPrecondition(r, conditional),
+                    readHeaders(r, withHeaders));
             case GET_CANDY -> new Message.GetCandyRequest(r.readString(), r.readString());
             case RANGE_GET_CANDY -> new Message.RangeGetCandyRequest(r.readString(), r.readString(),
                     r.readLong(), r.readLong(), sized ? r.readLong() : 0,
@@ -440,7 +467,7 @@ public final class MessageCodec {
             case COPY_CANDY -> new Message.CopyCandyRequest(r.readString(), r.readString(),
                     r.readString(), readNullable(r), readNullable(r), readStrings(r),
                     readPrecondition(r, conditional), readPrecondition(r, conditional),
-                    readReplacement(r, replacing));
+                    readReplacement(r, replacing, withHeaders));
             case RENAME_CANDY -> new Message.RenameCandyRequest(r.readString(), r.readString(),
                     r.readString(), readNullable(r));
             case GET_CANDY_LOCATOR -> new Message.GetCandyLocatorRequest(r.readString(),
@@ -452,7 +479,7 @@ public final class MessageCodec {
             case ZERO_COPY_PUT -> new Message.ZeroCopyPutRequest(r.readString(), r.readString(),
                     r.readVarInt(), r.readString(), readNullable(r), readStrings(r),
                     readNullable(r), readPrecondition(r, conditional),
-                    readReplacement(r, replacing));
+                    readReplacement(r, replacing, withHeaders));
             case COMPLETE_RENAME -> new Message.CompleteRenameRequest(r.readString(), r.readString(),
                     r.readVarInt(), r.readString(), readNullableHlc(r));
             case DELETE_RANGE -> new Message.DeleteRangeRequest(r.readString(), r.readVarInt(),
@@ -461,7 +488,7 @@ public final class MessageCodec {
                     readNullable(r), readNullable(r), r.readInt(), readNullable(r), readNullable(r),
                     r.readBoolean(), r.hasRemaining() ? readNullable(r) : null); // 0.1 has no delimiter
             case CREATE_MULTIPART_UPLOAD -> new Message.CreateMultipartUploadRequest(r.readString(),
-                    r.readString(), readNullable(r), readMetadata(r));
+                    r.readString(), readNullable(r), readMetadata(r), readHeaders(r, withHeaders));
             case UPLOAD_PART -> new Message.UploadPartRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarInt(), r.readBytes());
             case COMPLETE_MULTIPART_UPLOAD -> decodeCompleteMultipart(r, conditional);
@@ -490,7 +517,8 @@ public final class MessageCodec {
                 Message.HeadCandyResponse head = new Message.HeadCandyResponse(r.readVarLong(),
                         readNullable(r), readMetadata(r), r.readInt(), r.readVarLong(),
                         r.hasRemaining() ? r.readVarInt() : 1, // older nodes send no part count
-                        r.hasRemaining() ? readNullableEtag(r) : null); // ... and no stored ETag
+                        r.hasRemaining() ? readNullableEtag(r) : null, // ... and no stored ETag
+                        r.hasRemaining() ? readHeaders(r, true) : null); // ... and no headers
                 checkEtagParts(head.etag(), head.partCount());
                 yield head;
             }
@@ -609,13 +637,38 @@ public final class MessageCodec {
         return null;
     }
 
+    /** Whether a put / multipart create carries object headers (and so needs body v5). */
+    private static boolean carriesHeaders(Message message) {
+        if (message instanceof Message.PutCandyRequest m) {
+            return !m.headers().isEmpty();
+        } else if (message instanceof Message.CreateMultipartUploadRequest m) {
+            return !m.headers().isEmpty();
+        }
+        return false;
+    }
+
+    /** Writes a replacement; a v5 body (every replacing copy this codec writes) adds its headers. */
     private static void writeReplacement(BinaryWriter w, Message.MetadataReplacement replacement) {
         writeNullable(w, replacement.contentType());
         writeMetadata(w, replacement.userMetadata());
+        replacement.headers().writeTo(w);
     }
 
-    private static Message.MetadataReplacement readReplacement(BinaryReader r, boolean present) {
-        return present ? new Message.MetadataReplacement(readNullable(r), readMetadata(r)) : null;
+    private static Message.MetadataReplacement readReplacement(BinaryReader r, boolean present,
+                                                               boolean withHeaders) {
+        return present ? new Message.MetadataReplacement(readNullable(r), readMetadata(r),
+                readHeaders(r, withHeaders)) : null;
+    }
+
+    private static ObjectHeaders readHeaders(BinaryReader r, boolean present) {
+        if (!present) {
+            return ObjectHeaders.EMPTY;
+        }
+        try {
+            return ObjectHeaders.readFrom(r);
+        } catch (me.predatorray.candybox.common.exception.SerializationException e) {
+            throw new ProtocolException(e.getMessage(), e);
+        }
     }
 
     private static final int TAGS_ABSENT = 0;

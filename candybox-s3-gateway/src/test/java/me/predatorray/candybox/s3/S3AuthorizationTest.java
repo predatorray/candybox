@@ -89,11 +89,15 @@ class S3AuthorizationTest {
         FullHttpResponse response = ch.readOutbound();
         String responseBody = response.content().toString(StandardCharsets.UTF_8);
         int status = response.status().code();
+        io.netty.handler.codec.http.HttpHeaders headers = response.headers().copy();
         response.release();
-        return new Response(status, responseBody);
+        return new Response(status, responseBody, headers);
     }
 
-    private record Response(int status, String body) {
+    private record Response(int status, String body, io.netty.handler.codec.http.HttpHeaders headers) {
+        Response(int status, String body) {
+            this(status, body, io.netty.handler.codec.http.EmptyHttpHeaders.INSTANCE);
+        }
     }
 
     private void sign(DefaultFullHttpRequest request, String method, String uri, byte[] body,
@@ -321,7 +325,42 @@ class S3AuthorizationTest {
         assertThat(expired.status()).isEqualTo(403);
     }
 
+    @Test
+    void responseOverridesNeedAnAuthenticatedRequest() {
+        EmbeddedChannel ch = channel(true);
+        signedPut(ch, "/ovr", null, ALICE_KEY);
+        exchange(ch, HttpMethod.PUT, "/ovr/o", "v".getBytes(StandardCharsets.UTF_8), ALICE_KEY,
+                Map.of("x-amz-acl", "public-read", "Content-Language", "en"));
+        String query = "?response-content-disposition=attachment%3B%20filename%3D%22a%20b.txt%22";
+
+        // Anonymous: the object is public, but the overrides are refused as on AWS.
+        Response anonymous = anonymousGet(ch, "/ovr/o" + query);
+        assertThat(anonymous.status()).isEqualTo(400);
+        assertThat(anonymous.body()).contains("<Code>InvalidRequest</Code>");
+        Response plain = anonymousGet(ch, "/ovr/o");
+        assertThat(plain.status()).isEqualTo(200);
+        assertThat(plain.headers().get("Content-Language")).isEqualTo("en");
+
+        // Header-signed and presigned requests may use them.
+        Response signed = signedGet(ch, "/ovr/o" + query, ALICE_KEY);
+        assertThat(signed.status()).isEqualTo(200);
+        assertThat(signed.headers().get("Content-Disposition"))
+                .isEqualTo("attachment; filename=\"a b.txt\"");
+        String uri = presignedUri("GET", "/ovr/o", ALICE_KEY, 300,
+                query.substring(1));
+        Response presigned = exchange(ch, HttpMethod.GET, uri, null, null, Map.of());
+        assertThat(presigned.status()).as(presigned.body()).isEqualTo(200);
+        assertThat(presigned.headers().get("Content-Disposition"))
+                .isEqualTo("attachment; filename=\"a b.txt\"");
+        assertThat(presigned.headers().get("Content-Language")).isEqualTo("en");
+    }
+
     private String presignedUri(String method, String path, S3Key key, long expiresSeconds) {
+        return presignedUri(method, path, key, expiresSeconds, null);
+    }
+
+    private String presignedUri(String method, String path, S3Key key, long expiresSeconds,
+                                String extraQuery) {
         String amzDate = SigV4.AMZ_DATE.format(Instant.ofEpochMilli(NOW_MILLIS));
         SigV4.Credential credential = new SigV4.Credential(key.accessKeyId(),
                 amzDate.substring(0, 8), "us-east-1", "s3");
@@ -331,7 +370,8 @@ class S3AuthorizationTest {
                 + "&X-Amz-Credential=" + credentialParam
                 + "&X-Amz-Date=" + amzDate
                 + "&X-Amz-Expires=" + expiresSeconds
-                + "&X-Amz-SignedHeaders=host";
+                + "&X-Amz-SignedHeaders=host"
+                + (extraQuery == null ? "" : "&" + extraQuery);
         Map<String, String> signedHeaderValues = Map.of("host", "127.0.0.1:9711");
         String canonicalHash = SigV4.canonicalRequestHash(method, path,
                 SigV4.rawQueryParams(base), signedHeaderValues, List.of("host"),

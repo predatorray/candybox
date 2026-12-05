@@ -61,6 +61,11 @@ final class S3Authenticator {
         this.clock = clock;
     }
 
+    /** Whether requests are SigV4-verified (else every request is served as anonymous). */
+    boolean enabled() {
+        return enabled;
+    }
+
     /** The outcome: who the caller is, plus what {@code bodyBytes} needs to verify the payload. */
     record S3Auth(Principal principal, String payloadSha256Header, byte[] signingKey,
                   String seedSignature, String amzDate, String scope) {

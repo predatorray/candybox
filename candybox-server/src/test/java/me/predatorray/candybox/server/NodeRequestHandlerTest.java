@@ -26,6 +26,7 @@ import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.auth.Principal;
 import me.predatorray.candybox.common.auth.StandardAuthorizer;
 import me.predatorray.candybox.common.exception.CandyboxException;
@@ -413,6 +414,61 @@ class NodeRequestHandlerTest {
             assertThat(head.etag()).isEqualTo(original.etag());
             assertThat(((Message.CandyDataResponse) roundTrip(handler,
                     new Message.GetCandyRequest("meta-box", dst))).data()).isEqualTo(bytes("payload"));
+        }
+    }
+
+    @Test
+    void objectHeadersArePutHeadCopiedAndReplacedOnEveryPath() {
+        ObjectHeaders headers = new ObjectHeaders(Map.of(ObjectHeaders.CACHE_CONTROL, "no-cache",
+                ObjectHeaders.CONTENT_DISPOSITION, "inline"));
+        ObjectHeaders replaced = new ObjectHeaders(Map.of(ObjectHeaders.CONTENT_LANGUAGE, "fr"));
+        try (CandyboxNode node = new CandyboxNode(1, config(), new InMemoryLedgerStore(),
+                new InMemoryCoordinationService(), new ManualClock(1000))) {
+            RequestHandler handler = node.requestHandler();
+            roundTrip(handler, new Message.CreateBoxRequest("hdr-box", 4));
+            String src = keyInPartition(0, 4);
+            String dst = keyInPartition(3, 4);
+            String other = keyInPartition(2, 4);
+            roundTrip(handler, new Message.PutCandyRequest("hdr-box", src, "text/plain", Map.of(),
+                    null, bytes("payload"), null, List.of(), CandyPrecondition.NONE, headers));
+            assertThat(((Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("hdr-box", src))).headers()).isEqualTo(headers);
+
+            // A plain cross-partition copy keeps the source's headers ...
+            String relay = ((Message.CandyLocatorResponse) roundTrip(handler,
+                    new Message.GetCandyLocatorRequest("hdr-box", src))).relayToken();
+            Message.HeadCandyResponse copied = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.ZeroCopyPutRequest("hdr-box", dst, 0, relay, null, List.of(), null));
+            assertThat(copied.headers()).isEqualTo(headers);
+            // ... and a replacing one takes the request's.
+            relay = ((Message.CandyLocatorResponse) roundTrip(handler,
+                    new Message.GetCandyLocatorRequest("hdr-box", src))).relayToken();
+            roundTrip(handler, new Message.ZeroCopyPutRequest("hdr-box", other, 0, relay, null,
+                    List.of(), null, CandyPrecondition.NONE,
+                    new Message.MetadataReplacement("text/html", Map.of(), replaced)));
+            assertThat(((Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("hdr-box", other))).headers()).isEqualTo(replaced);
+
+            // In place, a replacement without headers clears them.
+            Message.HeadCandyResponse cleared = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.CopyCandyRequest("hdr-box", src, src, null, null, List.of(),
+                            CandyPrecondition.NONE, CandyPrecondition.NONE,
+                            new Message.MetadataReplacement("text/plain", Map.of())));
+            assertThat(cleared.headers()).isEqualTo(ObjectHeaders.EMPTY);
+            assertThat(((Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("hdr-box", dst))).headers()).isEqualTo(headers);
+
+            // A multipart upload records its headers for the completed object.
+            String uploadId = ((Message.CreateMultipartUploadResponse) roundTrip(handler,
+                    new Message.CreateMultipartUploadRequest("hdr-box", "mp", null, Map.of(),
+                            headers))).uploadId();
+            Message.UploadPartResponse part = (Message.UploadPartResponse) roundTrip(handler,
+                    new Message.UploadPartRequest("hdr-box", "mp", uploadId, 1, bytes("abc")));
+            Message.HeadCandyResponse done = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.CompleteMultipartUploadRequest("hdr-box", "mp", uploadId,
+                            List.of(new Message.CompletedPart(1, part.crc32c(), part.md5Hex())),
+                            null));
+            assertThat(done.headers()).isEqualTo(headers);
         }
     }
 

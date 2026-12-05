@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.Map;
 import me.predatorray.candybox.common.CandyLocator;
 import me.predatorray.candybox.common.Hlc;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.exception.SerializationException;
 import me.predatorray.candybox.common.serial.BinaryReader;
 import me.predatorray.candybox.common.serial.BinaryWriter;
@@ -83,7 +84,12 @@ record LocatorRelay(String requester, String srcKey, String renameToken, String 
             w.writeString(consumer.key());
             w.writeString(consumer.incarnation());
             w.writeBoolean(consumer.committed() != null);
-            if (consumer.committed() != null) { writeMetadata(w, consumer.committed()); }
+            if (consumer.committed() != null) {
+                writeMetadata(w, consumer.committed());
+                // Trailing committed object headers: older readers stop before them, and their
+                // absence reads back as none.
+                consumer.committed().headers().writeTo(w);
+            }
         }
         return w.toByteArray();
     }
@@ -104,9 +110,11 @@ record LocatorRelay(String requester, String srcKey, String renameToken, String 
                 // CRC, no count). The persisted crc32c is advisory and never trusted on read.
                 CandyMetadata m = readMetadata(r);
                 CandyLocator source = relay.locator();
+                ObjectHeaders headers = r.hasRemaining() ? ObjectHeaders.readFrom(r)
+                        : ObjectHeaders.EMPTY;
                 relay = relay.committed(new CandyMetadata(m.contentLength(), m.contentType(),
                         m.userMetadata(), source.etagCrc32c(), m.hlc(), m.createdAtMillis(),
-                        Math.max(1, source.partCount()), source.etag()));
+                        Math.max(1, source.partCount()), source.etag(), headers));
             }
         }
         return relay;
