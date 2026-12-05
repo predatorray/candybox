@@ -20,6 +20,7 @@ import java.util.Map;
 import me.predatorray.candybox.client.CandyboxClient;
 import me.predatorray.candybox.client.CandyboxClient.CandyInfo;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.client.CandyboxClient.Listing;
 import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
@@ -162,6 +163,26 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
     }
 
     @Override
+    public CandyInfo copyCandyReplacingMetadata(String box, String srcKey, String dstKey,
+                                                String owner, List<String> grants,
+                                                CandyPrecondition precondition,
+                                                CandyPrecondition sourcePrecondition,
+                                                String contentType,
+                                                Map<String, String> userMetadata,
+                                                ObjectHeaders headers) {
+        return client.copyCandy(box, srcKey, dstKey, null, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata, headers);
+    }
+
+    @Override
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers, String owner,
+                         List<String> grants, CandyPrecondition precondition) {
+        client.putCandy(box, key, data, contentType, userMetadata, headers, null, owner, grants,
+                precondition);
+    }
+
+    @Override
     public PartUploadInfo uploadPartCopy(String box, String key, String uploadId, int partNumber,
                                          String srcKey, long firstByte, long lastByte,
                                          long minSourceBytesExclusive,
@@ -193,6 +214,12 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
     public String createMultipartUpload(String box, String key, String contentType,
                                         Map<String, String> userMetadata) {
         return client.createMultipartUpload(box, key, contentType, userMetadata);
+    }
+
+    @Override
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers) {
+        return client.createMultipartUpload(box, key, contentType, userMetadata, headers);
     }
 
     @Override

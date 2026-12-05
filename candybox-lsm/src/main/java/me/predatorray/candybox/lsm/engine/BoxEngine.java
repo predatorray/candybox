@@ -50,6 +50,7 @@ import me.predatorray.candybox.common.LocatorExtension;
 import me.predatorray.candybox.common.LocatorType;
 import me.predatorray.candybox.common.Mutation;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.RangeTombstone;
 import me.predatorray.candybox.common.SegmentRef;
@@ -561,9 +562,24 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata putCandy(CandyKey key, InputStream data, String contentType,
                                   Map<String, String> userMetadata, String idempotencyToken,
                                   ObjectAcl acl, CandyPrecondition precondition) {
+        return putCandy(key, data, contentType, userMetadata, ObjectHeaders.EMPTY, idempotencyToken,
+                acl, precondition);
+    }
+
+    /**
+     * Conditional put also storing the standard object headers ({@code Cache-Control},
+     * {@code Content-Disposition}, ...; locator v4 field 2), bounded by
+     * {@link ObjectHeaders#MAX_BYTES}.
+     */
+    public CandyMetadata putCandy(CandyKey key, InputStream data, String contentType,
+                                  Map<String, String> userMetadata, ObjectHeaders headers,
+                                  String idempotencyToken, ObjectAcl acl,
+                                  CandyPrecondition precondition) {
         Validation.checkCandyKey(key, config.sizeLimits());
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
+        ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
+        objectHeaders.checkSize();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
@@ -585,7 +601,7 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
                     clock.currentTimeMillis(), written.segments(), acl,
-                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())));
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders);
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);
@@ -618,8 +634,20 @@ public final class BoxEngine implements AutoCloseable {
      */
     public String createMultipartUpload(CandyKey key, String contentType,
                                         Map<String, String> userMetadata) {
+        return createMultipartUpload(key, contentType, userMetadata, ObjectHeaders.EMPTY);
+    }
+
+    /**
+     * {@link #createMultipartUpload(CandyKey, String, Map)} also recording the standard object
+     * headers the completed object is stored with. An upload with headers is recorded in a
+     * manifest v9 edit; one without keeps v8.
+     */
+    public String createMultipartUpload(CandyKey key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers) {
         Validation.checkCandyKey(key, config.sizeLimits());
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
+        ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
+        objectHeaders.checkSize();
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         lock.writeLock().lock();
         try {
@@ -630,7 +658,7 @@ public final class BoxEngine implements AutoCloseable {
             }
             String uploadId = generateUploadId();
             MultipartUploadState upload = new MultipartUploadState(uploadId, key.value(), contentType,
-                    metadata, clock.currentTimeMillis(), java.util.Map.of());
+                    metadata, objectHeaders, clock.currentTimeMillis(), java.util.Map.of());
             manifest.apply(ManifestEdit.builder().addUpload(upload).build());
             return uploadId;
         } finally {
@@ -873,7 +901,7 @@ public final class BoxEngine implements AutoCloseable {
             Hlc stamp = hlc.tick();
             CandyLocator locator = new CandyLocator(stamp, LocatorType.PUT, upload.contentType(),
                     upload.userMetadata(), clock.currentTimeMillis(), ordered, acl,
-                    multipartEtag(ordered));
+                    multipartEtag(ordered), upload.headers());
             Mutation mutation = new Mutation(targetKey, locator);
             // Validate that the assembled locator stays within the configured cap before we write
             // anything irrevocable. (Re-serialized by SSTableWriter later anyway.)
@@ -1115,12 +1143,30 @@ public final class BoxEngine implements AutoCloseable {
                                    CandyPrecondition precondition,
                                    CandyPrecondition sourcePrecondition,
                                    String contentType, Map<String, String> userMetadata) {
+        return copyCandy(src, dst, idempotencyToken, dstAcl, authorizeSource, precondition,
+                sourcePrecondition, contentType, userMetadata, ObjectHeaders.EMPTY);
+    }
+
+    /**
+     * Copy as above whose replacement also carries the standard object headers: a replacing copy
+     * ({@code userMetadata} non-null) stores {@code headers} (none when null) instead of the
+     * source's, and a plain copy keeps the source's headers whatever {@code headers} is.
+     */
+    public CandyMetadata copyCandy(CandyKey src, CandyKey dst, String idempotencyToken,
+                                   ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource,
+                                   CandyPrecondition precondition,
+                                   CandyPrecondition sourcePrecondition,
+                                   String contentType, Map<String, String> userMetadata,
+                                   ObjectHeaders headers) {
+        ObjectHeaders newHeaders = null;
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
+            newHeaders = ObjectHeaders.orEmpty(headers);
+            newHeaders.checkSize();
         }
         return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource,
                 CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition),
-                contentType, userMetadata == null ? null : Map.copyOf(userMetadata));
+                contentType, userMetadata == null ? null : Map.copyOf(userMetadata), newHeaders);
     }
 
     /**
@@ -1140,19 +1186,21 @@ public final class BoxEngine implements AutoCloseable {
                                      Consumer<ObjectAcl> authorizeSource) {
         // A rename is a move: the object keeps its identity, so owner + grants travel with it.
         return copyOrRename(src, dst, idempotencyToken, true, null, authorizeSource,
-                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null);
+                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null, null);
     }
 
     /**
      * {@code dstAcl == null} ⇒ keep the source's owner/grants (rename); else stamp it (copy).
-     * {@code newMetadata == null} ⇒ keep the source's content type and user metadata.
+     * {@code newMetadata == null} ⇒ keep the source's content type, user metadata and object
+     * headers; else take {@code newContentType}, {@code newMetadata} and {@code newHeaders}.
      */
     private CandyMetadata copyOrRename(CandyKey src, CandyKey dst, String idempotencyToken,
                                        boolean tombstoneSource, ObjectAcl dstAcl,
                                        Consumer<ObjectAcl> authorizeSource,
                                        CandyPrecondition dstCondition,
                                        CandyPrecondition srcCondition,
-                                       String newContentType, Map<String, String> newMetadata) {
+                                       String newContentType, Map<String, String> newMetadata,
+                                       ObjectHeaders newHeaders) {
         Validation.checkCandyKey(src, config.sizeLimits());
         Validation.checkCandyKey(dst, config.sizeLimits());
         // A self-copy is meaningful only as a metadata replacement (an in-place update).
@@ -1180,14 +1228,17 @@ public final class BoxEngine implements AutoCloseable {
             // *and* zero rebuild of the part list, so a multipart source becomes a multipart-shaped
             // copy with identical Syrup references.
             Hlc stamp = hlc.tick();
-            // The bytes are identical, so the copy keeps the source's stored ETag and locator
-            // extensions even when it replaces the metadata (AWS gives a copy of a multipart object
-            // a fresh single-part MD5; Candybox does not reread the bytes).
+            // The bytes are identical, so the copy keeps the source's stored ETag and unknown
+            // locator extensions even when it replaces the metadata (AWS gives a copy of a
+            // multipart object a fresh single-part MD5; Candybox does not reread the bytes). The
+            // object headers are metadata: a replacing copy takes the request's.
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT,
                     newMetadata == null ? source.contentType() : newContentType,
                     newMetadata == null ? source.userMetadata() : newMetadata,
                     clock.currentTimeMillis(), source.parts(),
-                    dstAcl == null ? source.acl() : dstAcl, source.etag(), source.extensions());
+                    dstAcl == null ? source.acl() : dstAcl, source.etag(),
+                    newMetadata == null ? source.headers() : ObjectHeaders.orEmpty(newHeaders),
+                    source.extensions());
             Mutation dstMutation = new Mutation(dst, dstLocator);
             // Reject oversized locators and serialize the complete batch before any append.
             me.predatorray.candybox.common.serial.CandyLocatorSerializer.serialize(dstLocator,
@@ -1276,7 +1327,8 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata zeroCopyRename(CandyKey dst, CandyLocator source, String token,
             String incarnation, String relayToken, int srcPartition, String srcKey, Runnable beforeCommit) {
         return zeroCopyPut(dst, source.parts(), source.contentType(), source.userMetadata(), 0,
-                source.acl(), source.etag(), source.extensions(), null, result -> new RenameReceipt(token, incarnation, relayToken,
+                source.acl(), source.etag(), source.headers(), source.extensions(), null,
+                result -> new RenameReceipt(token, incarnation, relayToken,
                         srcPartition, srcKey, source.hlc(), dst.value(), result), token, beforeCommit,
                 CandyPrecondition.NONE);
     }
@@ -1293,7 +1345,7 @@ public final class BoxEngine implements AutoCloseable {
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, String idempotencyToken) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
-                List.of(), idempotencyToken, CandyPrecondition.NONE);
+                ObjectHeaders.EMPTY, List.of(), idempotencyToken, CandyPrecondition.NONE);
     }
 
     /**
@@ -1306,31 +1358,34 @@ public final class BoxEngine implements AutoCloseable {
                                      ObjectAcl acl, String idempotencyToken,
                                      CandyPrecondition precondition) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
-                List.of(), idempotencyToken, precondition);
+                ObjectHeaders.EMPTY, List.of(), idempotencyToken, precondition);
     }
 
     /**
      * {@link #zeroCopyPut(CandyKey, List, String, Map, long, ObjectAcl, String, CandyPrecondition)}
      * also keeping the source's stored ETag ({@code null} when the source has none) and its
-     * preserved extension fields: the bytes are the same.
+     * preserved extension fields (the bytes are the same), and storing {@code headers} (the
+     * source's on a plain copy, the request's on a replacing one).
      */
     public CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
                                      Map<String, String> userMetadata, long createdAtMillis,
-                                     ObjectAcl acl, ObjectEtag etag,
+                                     ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers,
                                      List<LocatorExtension> extensions, String idempotencyToken,
                                      CandyPrecondition precondition) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, etag,
-                extensions, idempotencyToken, null, null, () -> { },
+                headers, extensions, idempotencyToken, null, null, () -> { },
                 CandyPrecondition.orNone(precondition));
     }
 
     private CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
             Map<String, String> userMetadata, long createdAtMillis, ObjectAcl acl, ObjectEtag etag,
-            List<LocatorExtension> extensions, String idempotencyToken,
+            ObjectHeaders headers, List<LocatorExtension> extensions, String idempotencyToken,
             java.util.function.Function<CandyLocator, RenameReceipt> receiptFactory,
             String renameToken, Runnable beforeCommit, CandyPrecondition precondition) {
         Validation.checkCandyKey(dst, config.sizeLimits());
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+        ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
+        objectHeaders.checkSize();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
@@ -1354,7 +1409,8 @@ public final class BoxEngine implements AutoCloseable {
             Hlc stamp = hlc.tick();
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, contentType, metadata,
                     createdAtMillis > 0 ? createdAtMillis : clock.currentTimeMillis(),
-                    List.copyOf(parts), acl == null ? ObjectAcl.NONE : acl, etag, extensions);
+                    List.copyOf(parts), acl == null ? ObjectAcl.NONE : acl, etag, objectHeaders,
+                    extensions);
             Mutation mutation = new Mutation(dst, dstLocator);
             RenameReceipt receipt = receiptFactory == null ? null : receiptFactory.apply(dstLocator);
             if (receipt != null) {

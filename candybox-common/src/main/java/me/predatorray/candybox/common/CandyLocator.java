@@ -46,6 +46,9 @@ import me.predatorray.candybox.common.checksum.Crc32c;
  * @param etag            the stored S3 entity tag (locator format v4), or {@code null} for a Candy
  *                        written before ETags were stored (and for tombstones); see
  *                        {@link ObjectEtag}
+ * @param headers         the stored standard S3 object headers ({@code Cache-Control},
+ *                        {@code Content-Disposition}, ...), locator v4 extension field 2; never
+ *                        null, {@link ObjectHeaders#EMPTY} when none (and for tombstones)
  * @param extensions      extension fields this reader does not understand, preserved unchanged
  *                        (see {@link LocatorExtension}); never null
  */
@@ -58,6 +61,7 @@ public record CandyLocator(
         List<Part> parts,
         ObjectAcl acl,
         ObjectEtag etag,
+        ObjectHeaders headers,
         List<LocatorExtension> extensions) {
 
     public CandyLocator {
@@ -77,6 +81,10 @@ public record CandyLocator(
             throw new IllegalArgumentException("a multipart ETag's part count ("
                     + etag.multipartCount() + ") must equal the locator's (" + parts.size() + ")");
         }
+        headers = ObjectHeaders.orEmpty(headers);
+        if (type == LocatorType.DELETE && !headers.isEmpty()) {
+            throw new IllegalArgumentException("DELETE tombstone must carry no object headers");
+        }
         extensions = extensions == null ? List.of() : List.copyOf(extensions);
         if (extensions.stream().map(LocatorExtension::tag).distinct().count() != extensions.size()) {
             throw new IllegalArgumentException("duplicate extension field");
@@ -86,11 +94,20 @@ public record CandyLocator(
         }
     }
 
-    /** A locator with no preserved extension fields. */
+    /** A locator with object headers but no preserved extension fields. */
+    public CandyLocator(Hlc hlc, LocatorType type, String contentType,
+                        Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
+                        ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers) {
+        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag, headers,
+                List.of());
+    }
+
+    /** A locator with no object headers and no preserved extension fields. */
     public CandyLocator(Hlc hlc, LocatorType type, String contentType,
                         Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
                         ObjectAcl acl, ObjectEtag etag) {
-        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag, List.of());
+        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag,
+                ObjectHeaders.EMPTY);
     }
 
     /** v3-shaped constructor: no stored ETag. */
@@ -110,7 +127,7 @@ public record CandyLocator(
      * parts verbatim, so no bytes move and GC's segment refcounts are undisturbed. */
     public CandyLocator withAcl(Hlc newHlc, ObjectAcl newAcl) {
         return new CandyLocator(newHlc, type, contentType, userMetadata, createdAtMillis, parts,
-                newAcl, etag, extensions);
+                newAcl, etag, headers, extensions);
     }
 
     public boolean isTombstone() {
@@ -228,8 +245,17 @@ public record CandyLocator(
                                           Map<String, String> userMetadata, int crc32c,
                                           long createdAtMillis, List<SegmentRef> segments,
                                           ObjectAcl acl, ObjectEtag etag) {
+        return singlePart(hlc, contentLength, chunkSize, contentType, userMetadata, crc32c,
+                createdAtMillis, segments, acl, etag, ObjectHeaders.EMPTY);
+    }
+
+    /** {@link #singlePart} also storing the standard object headers (locator v4 field 2). */
+    public static CandyLocator singlePart(Hlc hlc, long contentLength, int chunkSize, String contentType,
+                                          Map<String, String> userMetadata, int crc32c,
+                                          long createdAtMillis, List<SegmentRef> segments,
+                                          ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers) {
         Part part = new Part(contentLength, chunkSize, crc32c, segments);
         return new CandyLocator(hlc, LocatorType.PUT, contentType, userMetadata, createdAtMillis,
-                List.of(part), acl, etag);
+                List.of(part), acl, etag, headers);
     }
 }

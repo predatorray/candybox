@@ -148,6 +148,63 @@ class AwsSdkV1EtagIT {
     }
 
     @Test
+    void standardObjectHeadersAndResponseOverridesThroughTheSdk() throws Exception {
+        s3.createBucket("sdkv1-hdr");
+        ObjectMetadata meta = new ObjectMetadata();
+        meta.setContentType("text/plain");
+        meta.setCacheControl("max-age=60");
+        meta.setContentDisposition("attachment; filename=\"a b.txt\"");
+        meta.setContentLanguage("en-US");
+        meta.setHttpExpiresDate(new java.util.Date(2_000_000_000_000L));
+        byte[] data = "headers".getBytes(StandardCharsets.UTF_8);
+        meta.setContentLength(data.length);
+        s3.putObject("sdkv1-hdr", "doc", new ByteArrayInputStream(data), meta);
+
+        ObjectMetadata head = s3.getObjectMetadata("sdkv1-hdr", "doc");
+        assertThat(head.getCacheControl()).isEqualTo("max-age=60");
+        assertThat(head.getContentDisposition()).isEqualTo("attachment; filename=\"a b.txt\"");
+        assertThat(head.getContentLanguage()).isEqualTo("en-US");
+        assertThat(head.getHttpExpiresDate()).isEqualTo(new java.util.Date(2_000_000_000_000L));
+
+        // GetObject response overrides change the response, not the object.
+        com.amazonaws.services.s3.model.GetObjectRequest get =
+                new com.amazonaws.services.s3.model.GetObjectRequest("sdkv1-hdr", "doc")
+                        .withResponseHeaders(new com.amazonaws.services.s3.model.ResponseHeaderOverrides()
+                                .withContentDisposition("inline").withCacheControl("no-store"));
+        try (S3Object object = s3.getObject(get)) {
+            assertThat(object.getObjectMetadata().getContentDisposition()).isEqualTo("inline");
+            assertThat(object.getObjectMetadata().getCacheControl()).isEqualTo("no-store");
+            assertThat(object.getObjectContent().readAllBytes()).isEqualTo(data);
+        }
+
+        // COPY keeps the headers (they survive the real BookKeeper-backed locator); REPLACE takes
+        // the new metadata's.
+        s3.copyObject("sdkv1-hdr", "doc", "sdkv1-hdr", "copy");
+        assertThat(s3.getObjectMetadata("sdkv1-hdr", "copy").getContentLanguage()).isEqualTo("en-US");
+        ObjectMetadata replacement = new ObjectMetadata();
+        replacement.setContentLanguage("fr");
+        s3.copyObject(new com.amazonaws.services.s3.model.CopyObjectRequest("sdkv1-hdr", "doc",
+                "sdkv1-hdr", "doc").withNewObjectMetadata(replacement));
+        ObjectMetadata replaced = s3.getObjectMetadata("sdkv1-hdr", "doc");
+        assertThat(replaced.getContentLanguage()).isEqualTo("fr");
+        assertThat(replaced.getCacheControl()).isNull();
+
+        // Multipart: the headers given at initiation land on the completed object.
+        ObjectMetadata mpMeta = new ObjectMetadata();
+        mpMeta.setContentDisposition("attachment");
+        String uploadId = s3.initiateMultipartUpload(
+                new InitiateMultipartUploadRequest("sdkv1-hdr", "mp", mpMeta)).getUploadId();
+        PartETag part = s3.uploadPart(new UploadPartRequest().withBucketName("sdkv1-hdr")
+                .withKey("mp").withUploadId(uploadId).withPartNumber(1)
+                .withInputStream(new ByteArrayInputStream(data)).withPartSize(data.length))
+                .getPartETag();
+        s3.completeMultipartUpload(new CompleteMultipartUploadRequest("sdkv1-hdr", "mp", uploadId,
+                List.of(part)));
+        assertThat(s3.getObjectMetadata("sdkv1-hdr", "mp").getContentDisposition())
+                .isEqualTo("attachment");
+    }
+
+    @Test
     void multipartUploadReturnsTheAwsCompositeEtag() throws Exception {
         s3.createBucket("sdkv1-mp");
         byte[] first = new byte[5 * 1024 * 1024];

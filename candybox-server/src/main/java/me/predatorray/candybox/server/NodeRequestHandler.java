@@ -148,6 +148,13 @@ final class NodeRequestHandler implements RequestHandler {
     }
 
     /** Internal details stay in the server log; the reference lets operators find the failure. */
+    /** The {@code headCandy}-shaped answer to a head, copy, rename or multipart completion. */
+    private static Message.HeadCandyResponse headResponse(CandyMetadata meta) {
+        return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
+                meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(),
+                meta.etag(), meta.headers());
+    }
+
     private static Message.ErrorResponse internalError(String errorType, RuntimeException cause) {
         String reference = UUID.randomUUID().toString();
         LOG.warn("Error handling request; reference={}", reference, cause);
@@ -527,7 +534,7 @@ final class NodeRequestHandler implements RequestHandler {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             engine.putCandy(CandyKey.of(m.key()),
                     new java.io.ByteArrayInputStream(m.data() == null ? new byte[0] : m.data()),
-                    m.contentType(), m.userMetadata(), m.idempotencyToken(),
+                    m.contentType(), m.userMetadata(), m.headers(), m.idempotencyToken(),
                     effectiveAcl(principal, m.owner(), m.grants()), m.precondition());
             return new Message.OkResponse();
         } else if (message instanceof Message.GetCandyRequest m) {
@@ -556,8 +563,7 @@ final class NodeRequestHandler implements RequestHandler {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             CandyMetadata meta = engine.headCandy(CandyKey.of(m.key()),
                     sourceReadCheck(principal, m.box(), m.key()));
-            return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
+            return headResponse(meta);
         } else if (message instanceof Message.DeleteCandyRequest m) {
             node.engine(BoxName.of(m.box()), m.key()).deleteCandy(CandyKey.of(m.key()),
                     m.precondition());
@@ -569,15 +575,14 @@ final class NodeRequestHandler implements RequestHandler {
                             sourceReadCheck(principal, m.box(), m.srcKey()), m.precondition(),
                             m.sourcePrecondition(),
                             m.replacement() == null ? null : m.replacement().contentType(),
-                            m.replacement() == null ? null : m.replacement().userMetadata());
-            return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
+                            m.replacement() == null ? null : m.replacement().userMetadata(),
+                            m.replacement() == null ? null : m.replacement().headers());
+            return headResponse(meta);
         } else if (message instanceof Message.RenameCandyRequest m) {
             CandyMetadata meta = samePartitionEngine(m.box(), m.srcKey(), m.dstKey())
                     .renameCandy(CandyKey.of(m.srcKey()), CandyKey.of(m.dstKey()),
                             m.idempotencyToken(), sourceReadCheck(principal, m.box(), m.srcKey()));
-            return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
+            return headResponse(meta);
         } else if (message instanceof Message.GetCandyLocatorRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             // The source precondition is checked on the very version the relay hands over.
@@ -612,6 +617,7 @@ final class NodeRequestHandler implements RequestHandler {
             Message.MetadataReplacement replacement = m.replacement();
             if (replacement != null) {
                 Validation.checkUserMetadata(replacement.userMetadata(), node.config().sizeLimits());
+                replacement.headers().checkSize();
             }
             // The parts and a rename's ACL come from the source owner's relay, never from the client.
             LocatorRelay relay = consumableRelay(m, principal, engine);
@@ -634,8 +640,9 @@ final class NodeRequestHandler implements RequestHandler {
                             meta = engine.zeroCopyPut(CandyKey.of(m.dstKey()), source.parts(),
                                     replacement == null ? source.contentType() : replacement.contentType(),
                                     replacement == null ? source.userMetadata() : replacement.userMetadata(),
-                                    0L, acl, source.etag(), source.extensions(), m.idempotencyToken(),
-                                    m.precondition());
+                                    0L, acl, source.etag(),
+                                    replacement == null ? source.headers() : replacement.headers(),
+                                    source.extensions(), m.idempotencyToken(), m.precondition());
                         } catch (PreconditionFailedException notCopied) {
                             // Rejected before any append, so no locator references the relayed
                             // parts: release the claim and its pins now, not at the next handover.
@@ -661,8 +668,7 @@ final class NodeRequestHandler implements RequestHandler {
             if (!relay.isRename()) {
                 node.completeLocatorRelay(m.box(), m.srcPartition(), m.relayToken(), relay);
             }
-            return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
+            return headResponse(meta);
         } else if (message instanceof Message.CompleteRenameRequest m) {
             // The source partition's owner finalizes the rename (also reachable via the maintenance
             // sweep / after handover): LWW-conditioned delete of the source, then clear intent + marker.
@@ -703,7 +709,7 @@ final class NodeRequestHandler implements RequestHandler {
         } else if (message instanceof Message.CreateMultipartUploadRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             String uploadId = engine.createMultipartUpload(CandyKey.of(m.key()), m.contentType(),
-                    m.userMetadata());
+                    m.userMetadata(), m.headers());
             return new Message.CreateMultipartUploadResponse(uploadId);
         } else if (message instanceof Message.UploadPartRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
@@ -719,8 +725,7 @@ final class NodeRequestHandler implements RequestHandler {
             CandyMetadata meta = engine.completeMultipartUpload(m.uploadId(), parts,
                     m.idempotencyToken(), effectiveAcl(principal, m.owner(), m.grants()),
                     m.precondition());
-            return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
-                    meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(), meta.etag());
+            return headResponse(meta);
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
             node.engine(BoxName.of(m.box()), m.key()).abortMultipartUpload(m.uploadId());
             return new Message.OkResponse();

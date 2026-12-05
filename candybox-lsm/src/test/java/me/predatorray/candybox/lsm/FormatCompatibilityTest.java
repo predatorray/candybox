@@ -32,6 +32,7 @@ import me.predatorray.candybox.bookkeeper.LedgerEntry;
 import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.Mutation;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.config.LedgerRole;
@@ -182,6 +183,29 @@ class FormatCompatibilityTest {
         assertThat(roundTripped.addedUploads().get(0).parts().get(3).md5Hex())
                 .isEqualTo("0123456789abcdef0123456789abcdef");
         assertThat(roundTripped.upsertParts().get(0).part()).isEqualTo(withMd5);
+    }
+
+    @Test
+    void writesV9OnlyForEditsWhoseAddedUploadsCarryObjectHeaders() {
+        Part part = new Part(25, 1024, 1234, List.of(new SegmentRef(80, 0, 1)));
+        MultipartUploadState plain = new MultipartUploadState("upload-1", "k", "text/plain",
+                Map.of("a", "1"), 12345, Map.of(1, part));
+        // No headers anywhere: the edit stays v8, readable by binaries that predate v9.
+        byte[] v8 = ManifestSerializer.serialize(ManifestEdit.builder()
+                .addedUploads(List.of(plain)).build());
+        assertThat(v8[0]).isEqualTo((byte) 8);
+        assertThat(ManifestSerializer.deserialize(v8).addedUploads()).containsExactly(plain);
+
+        ObjectHeaders headers = new ObjectHeaders(Map.of(ObjectHeaders.CONTENT_LANGUAGE, "en-US",
+                ObjectHeaders.CACHE_CONTROL, "no-store"));
+        MultipartUploadState withHeaders = new MultipartUploadState("upload-2", "k2", null,
+                Map.of(), headers, 1, Map.of(1, part));
+        ManifestEdit edit = ManifestEdit.builder().addedUploads(List.of(plain, withHeaders)).build();
+        byte[] v9 = ManifestSerializer.serialize(edit);
+        assertThat(v9[0]).isEqualTo(ManifestSerializer.FORMAT_VERSION).isEqualTo((byte) 9);
+        ManifestEdit decoded = ManifestSerializer.deserialize(v9);
+        assertThat(decoded.addedUploads()).containsExactly(plain, withHeaders);
+        assertThat(decoded.addedUploads().get(1).headers()).isEqualTo(headers);
     }
 
     /** Removes the v8 "no MD5" flag byte that follows each encoding of {@code part}. */

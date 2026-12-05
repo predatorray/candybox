@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.serial.BinaryWriter;
 import org.junit.jupiter.api.Test;
 
@@ -193,10 +194,11 @@ class MessageCodecTest {
                 new Case(dst, none, null, 3),
                 new Case(none, src, null, 3),
                 new Case(dst, src, null, 3),
-                new Case(none, none, replacement, 4),
-                new Case(dst, none, replacement, 4),
-                new Case(none, src, replacement, 4),
-                new Case(dst, src, replacement, 4))) {
+                // A replacing copy also replaces the object headers, so it always uses v5.
+                new Case(none, none, replacement, 5),
+                new Case(dst, none, replacement, 5),
+                new Case(none, src, replacement, 5),
+                new Case(dst, src, replacement, 5))) {
             Message.CopyCandyRequest copy = new Message.CopyCandyRequest("box", "s", "d", "t",
                     "User:alice", List.of("User:bob:READ"), c.dst(), c.src(), c.replacement());
             assertThat(codec.encode(copy).payload()[0]).as("copy %s", c).isEqualTo((byte) c.version());
@@ -211,12 +213,12 @@ class MessageCodecTest {
             }
         }
 
-        // #263's MD5 entity tags (kind 1) ride in the v4 precondition slots unchanged.
+        // #263's MD5 entity tags (kind 1) ride in the v5 precondition slots unchanged.
         CandyPrecondition md5 = CandyPrecondition.ifMatch(CandyPrecondition.ContentTag.md5(
                 "5d41402abc4b2a76b9719d911017c592", 2));
         Message.CopyCandyRequest md5Copy = new Message.CopyCandyRequest("box", "k", "k", null,
                 null, List.of(), md5, md5, replacement);
-        assertThat(codec.encode(md5Copy).payload()[0]).isEqualTo((byte) 4);
+        assertThat(codec.encode(md5Copy).payload()[0]).isEqualTo((byte) 5);
         assertThat(roundTrip(md5Copy)).isEqualTo(md5Copy);
         Message.ZeroCopyPutRequest md5Put = new Message.ZeroCopyPutRequest("box", "d", 1, "relay",
                 null, List.of(), null, md5, replacement);
@@ -249,6 +251,87 @@ class MessageCodecTest {
         assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY, payload)))
                 .isInstanceOf(ProtocolException.class)
                 .hasMessageContaining("Unsupported message body version: 4");
+    }
+
+    private static final ObjectHeaders HEADERS = new ObjectHeaders(Map.of(
+            ObjectHeaders.CACHE_CONTROL, "no-cache",
+            ObjectHeaders.CONTENT_DISPOSITION, "attachment; filename=\"a b.txt\""));
+
+    @Test
+    void objectHeadersRideInBodyV5OnlyWhenPresent() {
+        CandyPrecondition none = CandyPrecondition.NONE;
+        CandyPrecondition absent = CandyPrecondition.MUST_NOT_EXIST;
+        for (CandyPrecondition condition : List.of(none, absent)) {
+            Message.PutCandyRequest put = new Message.PutCandyRequest("box", "k", "text/plain",
+                    Map.of("a", "1"), "t", "x".getBytes(), "User:alice", List.of(), condition,
+                    HEADERS);
+            assertThat(codec.encode(put).payload()[0]).as("put %s", condition).isEqualTo((byte) 5);
+            assertThat(roundTrip(put)).as("put %s", condition).usingRecursiveComparison()
+                    .isEqualTo(put);
+            // Without headers the put keeps its earlier version (and bytes).
+            Message.PutCandyRequest plain = new Message.PutCandyRequest("box", "k", "text/plain",
+                    Map.of("a", "1"), "t", "x".getBytes(), "User:alice", List.of(), condition);
+            assertThat(codec.encode(plain).payload()[0]).as("plain put %s", condition)
+                    .isEqualTo((byte) (condition.isNone() ? 1 : 3));
+            assertThat(roundTrip(plain)).as("plain put %s", condition).usingRecursiveComparison()
+                    .isEqualTo(plain);
+        }
+
+        Message.CreateMultipartUploadRequest create = new Message.CreateMultipartUploadRequest(
+                "box", "k", "text/plain", Map.of("a", "1"), HEADERS);
+        assertThat(codec.encode(create).payload()[0]).isEqualTo((byte) 5);
+        assertThat(roundTrip(create)).isEqualTo(create);
+        Message.CreateMultipartUploadRequest plainCreate = new Message.CreateMultipartUploadRequest(
+                "box", "k", null, Map.of());
+        assertThat(codec.encode(plainCreate).payload()[0]).isEqualTo((byte) 1);
+        assertThat(roundTrip(plainCreate)).isEqualTo(plainCreate);
+
+        var replacement = new Message.MetadataReplacement("text/html", Map.of("b", "2"), HEADERS);
+        Message.CopyCandyRequest copy = new Message.CopyCandyRequest("box", "k", "k", null, null,
+                List.of(), none, none, replacement);
+        assertThat(roundTrip(copy)).isEqualTo(copy);
+        Message.ZeroCopyPutRequest relayed = new Message.ZeroCopyPutRequest("box", "d", 1, "relay",
+                null, List.of(), null, absent, replacement);
+        assertThat(roundTrip(relayed)).isEqualTo(relayed);
+
+        Message.HeadCandyResponse head = new Message.HeadCandyResponse(3, "text/html", Map.of(),
+                42, 1000L, 1, null, HEADERS);
+        assertThat(roundTrip(head)).isEqualTo(head);
+    }
+
+    @Test
+    void aV4ReplacingCopyFromAnOlderGatewayDecodesAsClearingTheHeaders() {
+        // A v4 body is the v5 one without the trailing header count (0 here).
+        for (Message request : List.of(
+                new Message.CopyCandyRequest("box", "k", "k", null, null, List.of(),
+                        CandyPrecondition.NONE, CandyPrecondition.NONE,
+                        new Message.MetadataReplacement("text/html", Map.of("b", "2"))),
+                new Message.ZeroCopyPutRequest("box", "d", 1, "relay", null, List.of(), null,
+                        CandyPrecondition.NONE,
+                        new Message.MetadataReplacement("text/html", Map.of("b", "2"))))) {
+            Frame v5 = codec.encode(request);
+            byte[] v4 = java.util.Arrays.copyOf(v5.payload(), v5.payload().length - 1);
+            assertThat(v5.payload()[v5.payload().length - 1]).isZero();
+            v4[0] = 4;
+            assertThat(codec.decode(new Frame(v5.opcode(), v4))).isEqualTo(request);
+        }
+    }
+
+    @Test
+    void objectHeadersVersionIsRejectedForOtherOpcodes() {
+        byte[] payload = codec.encode(new Message.DeleteCandyRequest("box", "k")).payload().clone();
+        payload[0] = 5;
+        assertThatThrownBy(() -> codec.decode(new Frame(Opcode.DELETE_CANDY, payload)))
+                .isInstanceOf(ProtocolException.class)
+                .hasMessageContaining("Unsupported message body version: 5");
+        // A malformed header block (an upper-case name) is a protocol error, not a crash.
+        Frame put = codec.encode(new Message.PutCandyRequest("box", "k", null, Map.of(), null,
+                new byte[0], null, List.of(), CandyPrecondition.NONE,
+                new ObjectHeaders(Map.of("expires", "x"))));
+        byte[] upper = put.payload().clone();
+        upper[upper.length - 1 - 1 - 7] = 'E'; // [len 7]"expires"[len 1]"x"
+        assertThatThrownBy(() -> codec.decode(new Frame(put.opcode(), upper)))
+                .isInstanceOf(ProtocolException.class);
     }
 
     @Test
@@ -393,9 +476,11 @@ class MessageCodecTest {
         assertThat(list.commonPrefixes()).containsExactly("p/");
         assertThat(list.entries().get(0)).isEqualTo(new Message.ListedCandy("a", 1, 1));
 
-        // A HEAD response without the trailing part count decodes as a single-part object.
+        // A HEAD response without the trailing part count (nor the later ETag and headers)
+        // decodes as a single-part object.
         Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
-                codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 3)), 1 + 1));
+                codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 3)),
+                1 + 1 + 1));
         assertThat(head.crc32c()).isEqualTo(0x55);
         assertThat(head.partCount()).isEqualTo(1);
     }
@@ -451,10 +536,11 @@ class MessageCodecTest {
 
     @Test
     void etagFieldsFromAPeerThatPredatesThemDecodeAsAbsent() {
-        // Each older body is the current one without its trailing ETag / MD5 bytes.
+        // Each older body is the current one without its trailing ETag / MD5 bytes (and, for
+        // HEAD, the object-header count after them).
         Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
                 codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 2, MULTI)),
-                1 + 1 + 16 + 1));
+                1 + 1 + 16 + 1 + 1));
         assertThat(head.partCount()).isEqualTo(2);
         assertThat(head.etag()).isNull();
 
@@ -496,7 +582,8 @@ class MessageCodecTest {
 
         Frame head = codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 1, 9, 1, SINGLE));
         byte[] shortDigest = head.payload().clone();
-        shortDigest[shortDigest.length - 1 - 16 - 1] = 15; // the digest's length prefix
+        // the digest's length prefix, before the multipart count and the object-header count
+        shortDigest[shortDigest.length - 1 - 1 - 16 - 1] = 15;
         assertThatThrownBy(() -> codec.decode(new Frame(head.opcode(), shortDigest)))
                 .isInstanceOf(ProtocolException.class);
     }

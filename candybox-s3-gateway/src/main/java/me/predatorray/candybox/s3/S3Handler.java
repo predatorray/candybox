@@ -55,6 +55,7 @@ import me.predatorray.candybox.client.CandyboxClient.RangeBytes;
 import me.predatorray.candybox.client.CandyboxClient.UploadEntry;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -367,8 +368,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             case GET_OBJECT_ACL -> getObjectAcl(ctx, request, parts, requestId);
             case PUT_OBJECT_ACL -> putObjectAcl(ctx, request, parts, requestId, auth);
             case PUT_OBJECT -> putOrCopy(ctx, request, parts, requestId, auth);
-            case GET_OBJECT -> getObject(ctx, request, parts, requestId);
-            case HEAD_OBJECT -> headObject(ctx, request, parts, requestId);
+            case GET_OBJECT -> getObject(ctx, request, parts, decoder, requestId, auth);
+            case HEAD_OBJECT -> headObject(ctx, request, parts, decoder, requestId, auth);
             case DELETE_OBJECT -> {
                 deleteObjectIdempotent(parts.bucket(), parts.key(),
                         S3Preconditions.destination(request.headers()));
@@ -499,10 +500,11 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         S3Checksums.Echo checksum = S3Checksums.verifyUploadHeaders(request.headers(), body,
                 upload.trailers());
         Map<String, String> userMeta = userMetadata(request);
+        ObjectHeaders headers = objectHeaders(request);
         CandyPrecondition precondition = S3Preconditions.destination(request.headers());
         String storedType = contentType;
         putIfAbsentAware(() -> {
-            store.putCandy(parts.bucket(), parts.key(), body, storedType, userMeta,
+            store.putCandy(parts.bucket(), parts.key(), body, storedType, userMeta, headers,
                     ownerOf(auth), cannedGrantTexts(request), precondition);
             return null;
         });
@@ -558,13 +560,14 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
         CandyInfo info;
         if (replaceMetadata) {
-            // REPLACE: the copy takes this request's Content-Type and x-amz-meta-*, as a PUT would.
+            // REPLACE: the copy takes this request's Content-Type, x-amz-meta-* and standard
+            // object headers (Cache-Control, ...), as a PUT would; COPY keeps the source's.
             // It may target its own source: that is S3's way to update metadata in place.
             info = store.copyCandyReplacingMetadata(parts.bucket(), src.key(), parts.key(),
                     ownerOf(auth), cannedGrantTexts(request),
                     S3Preconditions.destination(request.headers()),
                     S3Preconditions.copySource(request.headers()), requestContentType(request),
-                    userMetadata(request));
+                    userMetadata(request), objectHeaders(request));
         } else {
             if (src.key().equals(parts.key())) {
                 throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "This copy request is illegal "
@@ -618,11 +621,12 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
      * preconditions on the retry.
      */
     private void getObject(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
-                           String requestId) {
+                           QueryStringDecoder decoder, String requestId, S3Authenticator.S3Auth auth) {
         requireKey(parts);
+        Map<String, String> overrides = responseOverrides(decoder, auth);
         for (int attempt = 1; ; attempt++) {
             try {
-                getObjectOnce(ctx, request, parts, requestId);
+                getObjectOnce(ctx, request, parts, overrides, requestId);
                 return;
             } catch (ObjectChangedException e) {
                 if (attempt == MAX_GET_ATTEMPTS) {
@@ -634,7 +638,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     }
 
     private void getObjectOnce(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
-                               String requestId) {
+                               Map<String, String> overrides, String requestId) {
         CandyInfo info = store.headCandy(parts.bucket(), parts.key());
         if (notModified(ctx, request, info, requestId)) {
             return;
@@ -670,13 +674,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         if (firstSlice.length == length) {
             FullHttpResponse r = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status,
                     Unpooled.wrappedBuffer(firstSlice));
-            applyObjectHeaders(r, info, range, first, last);
+            applyObjectHeaders(r, info, range, first, last, overrides);
             send(ctx, request, r, requestId);
             return;
         }
 
         HttpResponse head = new DefaultHttpResponse(HttpVersion.HTTP_1_1, status);
-        applyObjectHeaders(head, info, range, first, last);
+        applyObjectHeaders(head, info, range, first, last, overrides);
         head.headers().set("x-amz-request-id", requestId);
         head.headers().set(HttpHeaderNames.SERVER, "Candybox");
         head.headers().set(HttpHeaderNames.CONTENT_LENGTH, length);
@@ -841,14 +845,16 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     }
 
     private void headObject(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
-                            String requestId) {
+                            QueryStringDecoder decoder, String requestId,
+                            S3Authenticator.S3Auth auth) {
         requireKey(parts);
+        Map<String, String> overrides = responseOverrides(decoder, auth);
         CandyInfo info = store.headCandy(parts.bucket(), parts.key());
         if (notModified(ctx, request, info, requestId)) {
             return;
         }
         FullHttpResponse r = empty(HttpResponseStatus.OK);
-        applyObjectHeaders(r, info);
+        applyObjectHeaders(r, info, overrides);
         // HEAD carries the headers (incl. Content-Length) but no body.
         r.headers().set(HttpHeaderNames.CONTENT_LENGTH, Long.toString(info.contentLength()));
         send(ctx, request, r, requestId, true);
@@ -869,29 +875,78 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         FullHttpResponse r = empty(HttpResponseStatus.NOT_MODIFIED);
         r.headers().set(HttpHeaderNames.ETAG, etag);
         r.headers().set(HttpHeaderNames.LAST_MODIFIED, httpDate(info.createdAtMillis()));
+        // RFC 9110 §15.4.5: a 304 repeats the Cache-Control and Expires a 200 would carry.
+        for (String name : List.of(ObjectHeaders.CACHE_CONTROL, ObjectHeaders.EXPIRES)) {
+            String value = info.headers().get(name);
+            if (value != null) {
+                r.headers().set(name, value);
+            }
+        }
         send(ctx, request, r, requestId);
         return true;
     }
 
     private void applyObjectHeaders(HttpResponse r, CandyInfo info, ParsedRange range, long first,
-                                    long last) {
-        applyObjectHeaders(r, info);
+                                    long last, Map<String, String> overrides) {
+        applyObjectHeaders(r, info, overrides);
         if (range != null) {
             r.headers().set(HttpHeaderNames.CONTENT_RANGE,
                     "bytes " + first + "-" + last + "/" + info.contentLength());
         }
     }
 
-    private void applyObjectHeaders(HttpResponse r, CandyInfo info) {
+    /**
+     * The object's stored headers, then the {@code response-*} overrides of a GET/HEAD, which
+     * replace (or add) the matching response header without changing the object.
+     */
+    private void applyObjectHeaders(HttpResponse r, CandyInfo info, Map<String, String> overrides) {
         String contentType = info.contentType();
         r.headers().set(HttpHeaderNames.CONTENT_TYPE,
                 (contentType == null || contentType.isBlank()) ? "application/octet-stream" : contentType);
         r.headers().set(HttpHeaderNames.ETAG, Etag.of(info));
         r.headers().set(HttpHeaderNames.LAST_MODIFIED, httpDate(info.createdAtMillis()));
         r.headers().set(HttpHeaderNames.ACCEPT_RANGES, "bytes");
+        for (String name : ObjectHeaders.STANDARD) {
+            String value = info.headers().get(name);
+            if (value != null) {
+                r.headers().set(name, value);
+            }
+        }
         if (info.userMetadata() != null) {
             info.userMetadata().forEach((k, v) -> r.headers().set(META_PREFIX + k, v));
         }
+        overrides.forEach((name, value) -> r.headers().set(name, value));
+    }
+
+    /** {@code response-<header>} query parameter to the response header it overrides. */
+    private static final Map<String, String> RESPONSE_OVERRIDES = Map.of(
+            "response-content-type", "content-type",
+            "response-content-language", ObjectHeaders.CONTENT_LANGUAGE,
+            "response-expires", ObjectHeaders.EXPIRES,
+            "response-cache-control", ObjectHeaders.CACHE_CONTROL,
+            "response-content-disposition", ObjectHeaders.CONTENT_DISPOSITION,
+            "response-content-encoding", ObjectHeaders.CONTENT_ENCODING);
+
+    /**
+     * The GetObject/HeadObject {@code response-*} overrides (parameter names are case-sensitive,
+     * as in S3). Like AWS, an anonymous request on a gateway that verifies signatures may not use
+     * them (400 InvalidRequest); header-signed and presigned requests may. With signature checks
+     * disabled every request is anonymous, so the overrides are honoured.
+     */
+    private Map<String, String> responseOverrides(QueryStringDecoder decoder,
+                                                  S3Authenticator.S3Auth auth) {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        decoder.parameters().forEach((name, values) -> {
+            String header = RESPONSE_OVERRIDES.get(name);
+            if (header != null && !values.isEmpty()) {
+                overrides.put(header, values.get(0));
+            }
+        });
+        if (!overrides.isEmpty() && authenticator.enabled() && auth.isAnonymous()) {
+            throw new S3Exception(S3ErrorCode.INVALID_REQUEST,
+                    "Request specific response headers cannot be used for anonymous GET requests.");
+        }
+        return overrides;
     }
 
     // ---- multipart upload ------------------------------------------------------------------
@@ -905,7 +960,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
         Map<String, String> userMeta = userMetadata(request);
         String uploadId = store.createMultipartUpload(parts.bucket(), parts.key(), contentType,
-                userMeta);
+                userMeta, objectHeaders(request));
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.initiateMultipartUploadResult(parts.bucket(), parts.key(), uploadId), requestId);
     }
@@ -1295,6 +1350,35 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         S3Authenticator.VerifiedPayload body = authenticator.verifiedPayload(auth, raw, encoding);
         byte[] md5 = S3Checksums.verifyContentMd5Digest(request.headers(), body.payload());
         return new VerifiedUpload(body, md5);
+    }
+
+    /**
+     * The standard object headers a write stores ({@link ObjectHeaders#STANDARD}), blank values
+     * skipped. {@code aws-chunked} is the request body's transfer framing, not the object's
+     * encoding, so it is dropped from {@code Content-Encoding} (as S3 does), and nothing is stored
+     * when it was the only coding.
+     */
+    static ObjectHeaders objectHeaders(FullHttpRequest request) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String name : ObjectHeaders.STANDARD) {
+            String value = request.headers().get(name);
+            if (value != null && ObjectHeaders.CONTENT_ENCODING.equals(name)) {
+                value = java.util.Arrays.stream(value.split(","))
+                        .map(String::trim)
+                        .filter(coding -> !coding.isEmpty()
+                                && !coding.equalsIgnoreCase("aws-chunked"))
+                        .collect(java.util.stream.Collectors.joining(", "));
+            }
+            if (value != null && !value.isBlank()) {
+                values.put(name, value);
+            }
+        }
+        ObjectHeaders headers = new ObjectHeaders(values);
+        if (headers.byteSize() > ObjectHeaders.MAX_BYTES) {
+            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "The standard object headers"
+                    + " exceed " + ObjectHeaders.MAX_BYTES + " bytes");
+        }
+        return headers;
     }
 
     private static Map<String, String> userMetadata(FullHttpRequest request) {
