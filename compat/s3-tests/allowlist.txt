@@ -6,8 +6,8 @@
 #     compat/s3-tests/run.sh
 #
 # suite ref : 5522d1c (5522d1c)
-# endpoint  : http://127.0.0.1:19743
-# calibrated: 2026-12-02T17:14:38Z
+# endpoint  : http://127.0.0.1:19244
+# calibrated: 2026-12-05T02:18:02Z
 #
 s3tests/functional/test_s3.py::test_100_continue_error_retry
 s3tests/functional/test_s3.py::test_abort_multipart_upload
@@ -158,6 +158,7 @@ s3tests/functional/test_s3.py::test_object_acl_full_control_verify_attributes
 s3tests/functional/test_s3.py::test_object_acl_full_control_verify_owner
 s3tests/functional/test_s3.py::test_object_anon_put
 s3tests/functional/test_s3.py::test_object_anon_put_write_access
+s3tests/functional/test_s3.py::test_object_content_encoding_aws_chunked
 s3tests/functional/test_s3.py::test_object_copy_16m
 s3tests/functional/test_s3.py::test_object_copy_bucket_not_found
 s3tests/functional/test_s3.py::test_object_copy_canned_acl
@@ -186,12 +187,15 @@ s3tests/functional/test_s3.py::test_object_raw_get
 s3tests/functional/test_s3.py::test_object_raw_get_bucket_acl
 s3tests/functional/test_s3.py::test_object_raw_get_bucket_gone
 s3tests/functional/test_s3.py::test_object_raw_get_object_gone
+s3tests/functional/test_s3.py::test_object_raw_response_headers
 s3tests/functional/test_s3.py::test_object_read_not_exist
 s3tests/functional/test_s3.py::test_object_requestid_matches_header_on_error
 s3tests/functional/test_s3.py::test_object_set_get_metadata_none_to_empty
 s3tests/functional/test_s3.py::test_object_set_get_metadata_none_to_good
 s3tests/functional/test_s3.py::test_object_set_get_metadata_overwrite_to_empty
+s3tests/functional/test_s3.py::test_object_write_cache_control
 s3tests/functional/test_s3.py::test_object_write_check_etag
+s3tests/functional/test_s3.py::test_object_write_expires
 s3tests/functional/test_s3.py::test_object_write_file
 s3tests/functional/test_s3.py::test_object_write_read_update_read_delete
 s3tests/functional/test_s3.py::test_object_write_to_nonexist_bucket

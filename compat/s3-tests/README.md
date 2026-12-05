@@ -316,14 +316,24 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-02T17:14:38Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19743` (the CI Compose stack with
+The checked-in header records **2026-12-05T02:18:02Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19244` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-209 passed, 535 failed, 94 skipped, with no collection or fixture errors. There
-are **209** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**24% (209/838)** (integer percentage rounded down).
+213 passed, 531 failed, 94 skipped, with no collection or fixture errors. There
+are **213** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**25% (213/838)** (integer percentage rounded down).
 
-**Changes from the 2026-12-02T12:28:47Z calibration (same suite revision).**
+**Changes from the 2026-12-02T17:14:38Z calibration (same suite revision).**
+Nothing was removed. Four tests were added; they pass because the standard
+object headers are stored and returned and GetObject honours `response-*`
+overrides (#244):
+- `test_object_write_cache_control`
+- `test_object_write_expires`
+- `test_object_content_encoding_aws_chunked`
+- `test_object_raw_response_headers`
+
+**Changes in the 2026-12-02T17:14:38Z calibration, compared with the
+2026-12-02T12:28:47Z one (same suite revision).**
 Nothing was removed. Four conditional GET tests were added; they pass because
 GetObject evaluates `If-Match`, `If-None-Match`, `If-Modified-Since` and
 `If-Unmodified-Since` (#243):
