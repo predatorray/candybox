@@ -300,14 +300,24 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-02T12:28:47Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19747` (the CI Compose stack with
+The checked-in header records **2026-12-02T17:14:38Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19743` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-205 passed, 539 failed, 94 skipped, with no collection or fixture errors. There
-are **205** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**24% (205/838)** (integer percentage rounded down).
+209 passed, 535 failed, 94 skipped, with no collection or fixture errors. There
+are **209** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**24% (209/838)** (integer percentage rounded down).
 
-**Changes from the 2026-11-30T20:07:58Z calibration (same suite revision).**
+**Changes from the 2026-12-02T12:28:47Z calibration (same suite revision).**
+Nothing was removed. Four conditional GET tests were added; they pass because
+GetObject evaluates `If-Match`, `If-None-Match`, `If-Modified-Since` and
+`If-Unmodified-Since` (#243):
+- `test_get_object_ifmatch_failed`
+- `test_get_object_ifnonematch_good`
+- `test_get_object_ifmodifiedsince_failed`
+- `test_get_object_ifunmodifiedsince_good`
+
+**Changes in the 2026-12-02T12:28:47Z calibration, compared with the
+2026-11-30T20:07:58Z one (same suite revision).**
 Nothing was removed. Thirteen tests were added. This is the first calibration
 since conditional writes (#242), MD5 ETags (#253) and CopyObject metadata
 replacement (#247):
