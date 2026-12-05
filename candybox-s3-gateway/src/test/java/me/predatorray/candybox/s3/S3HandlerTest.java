@@ -1049,6 +1049,20 @@ class S3HandlerTest {
     }
 
     @Test
+    void notModifiedRepeatsCacheControlAndExpires() {
+        put("/photos");
+        put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8),
+                h -> STANDARD_HEADERS.forEach(h::set));
+        String etag = head("/photos/doc.txt").header("ETag");
+        Response r = exchange(HttpMethod.GET, "/photos/doc.txt", null,
+                h -> h.set("If-None-Match", etag));
+        assertThat(r.status).isEqualTo(304);
+        assertThat(r.header("Cache-Control")).isEqualTo("max-age=3600");
+        assertThat(r.header("Expires")).isEqualTo("Thu, 01 Dec 2033 16:00:00 GMT");
+        assertThat(r.header("Content-Disposition")).isNull();
+    }
+
+    @Test
     void awsChunkedIsNotStoredAsTheObjectsContentEncoding() {
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
                 HttpMethod.PUT, "/b/k");
