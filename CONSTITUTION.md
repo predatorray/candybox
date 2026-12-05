@@ -1,6 +1,6 @@
 # Candybox Constitution
 
-Version: **1.0.0**
+Version: **1.1.0**
 
 This constitution defines Candybox's product guarantees, architecture, and rules
 for spec-driven development. Specifications, plans, code, tests, and user
@@ -228,7 +228,9 @@ Client and server MUST enforce these baseline limits:
 - Serialized locators have a 256 KiB cap; Syrup chunk payloads default to 1 MiB.
 - Protocol frames allow 16 MiB of data plus 64 KiB reserved for metadata.
 - Object size has no separate default cap, but buffered requests still obey
-  frame limits.
+  frame limits. A streamed upload carries a PUT or multipart part body across
+  several frames, each within the frame limit; the gateway accepts bodies up
+  to `s3.max-object-bytes` (default 5 GiB) for a single PUT or part.
 - Multipart uploads allow up to 10,000 parts, require at least 5 MiB per part
   except the last, and expire after seven days by default.
 
@@ -352,11 +354,27 @@ whitespace checks rather than a full runtime suite.
 
 ## Scope and amendments
 
-True chunked TCP streaming, off-owner compaction, watch-based coordination,
-repartitioning, off-owner read scaling, small-object inlining, and Syrup
-defragmentation are outside baseline capabilities. Multipart does not remove the
-per-frame bound. A future specification may add these capabilities while
-preserving the guarantees above; this list does not promise their delivery.
+Streamed uploads are the one chunked TCP transfer in the baseline. The owner
+writes each appended frame to Syrups as it arrives and publishes the Candy or
+part only at an explicit commit, through the normal fenced WAL or manifest path.
+An open streamed upload pins its Syrups like any open write. It lives only on the
+owner that opened it, is bound to the opening principal and key, and is aborted
+by an ownership change, a restart or an idle timeout; the client then restarts
+the upload. Appends carry their byte offset, so a lost or replayed append fails
+the stream instead of being applied twice.
+
+Other chunked TCP streaming (native GET bodies), off-owner compaction,
+watch-based coordination, repartitioning, off-owner read scaling, small-object
+inlining, and Syrup defragmentation are outside baseline capabilities. A future
+specification may add these capabilities while preserving the guarantees above;
+this list does not promise their delivery.
+
+Amendment 1.1.0 (#248): adds streamed uploads (sections VI and Scope). Rationale:
+common S3 clients use 32–64 MiB parts and single PUTs above one frame. No
+guarantee is weakened: nothing is visible before the commit, commits keep their
+fencing, HLC and precondition rules, and unpublished bytes follow the existing
+orphan rules. The streaming opcodes are new; a node that predates them closes the
+connection, so nodes must be upgraded before gateways.
 
 Supporting documentation MUST explain this constitution consistently.
 Contradictions require explicit resolution, evidence, and an amendment when a
