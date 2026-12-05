@@ -34,6 +34,16 @@ credentials configured; use real keys if the gateway has SigV4 authentication en
 Object reads accept HTTP `Range: bytes=A-B` (also `bytes=A-` and `bytes=-N`) and return `206 Partial
 Content` with the right `Content-Range`; multi-range requests are rejected.
 
+GET and HEAD honour the conditional request headers. `If-Match` (a list of ETags or `*`) and
+`If-Unmodified-Since` return `412 PreconditionFailed` when they do not hold; `If-None-Match` and
+`If-Modified-Since` return `304 Not Modified`, with the `ETag` and `Last-Modified` headers and no
+body, when the client's copy is current. They follow the RFC 9110 order: `If-Match` takes
+precedence over `If-Unmodified-Since`, `If-None-Match` over `If-Modified-Since`, and all of them are
+evaluated before `Range`. Dates compare at one-second precision, and an invalid date is ignored.
+A ranged GET with a matching `If-Match` is checked frame by frame against the same content (its
+CRC32C and length): if the object is overwritten while a multi-frame body streams, the connection
+is closed instead of mixing bytes. This is a content check, not a pin to one stored object version.
+
 Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `UploadPart` /
 `CompleteMultipart` / `AbortMultipartUpload`, plus `UploadPartCopy` and `ListMultipartUploads` /
 `ListParts`. Background TTL sweeps abandon stale uploads after `multipart.upload.ttl.millis` (7 days by
@@ -54,13 +64,14 @@ headers or fields.
 
 The gateway's S3 compatibility is verified against the industry-standard
 [`ceph/s3-tests`](https://github.com/ceph/s3-tests) suite. The latest calibration runs the gateway
-with **SigV4 auth + S3 ACLs enabled**: **205 / 838** boto3 functional tests pass, zero suite errors.
+with **SigV4 auth + S3 ACLs enabled**: **209 / 838** boto3 functional tests pass, zero suite errors.
 The extra passes over an unauthenticated gateway are the multi-user / ACL / cross-account-access tests
 that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket_*`, anonymous-access
 and bad-auth checks).
 
 The remaining gaps the v1 gateway does not yet implement are **versioning, SSE, POST object,
-lifecycle, bucket policy, CORS, tagging, Object Lock, and conditional GET**. Requests for these
+lifecycle, bucket policy, CORS, tagging, and Object Lock** (conditional GET/HEAD and
+conditional writes are supported). Requests for these
 unimplemented subresources (for example `?tagging` or `?policy`) return `501 NotImplemented`
 rather than falling through to the plain object or bucket operation. Requests that ask for SSE
 fail (`501 NotImplemented` for SSE-S3 / SSE-KMS, `400 InvalidArgument` for SSE-C) instead of

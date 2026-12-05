@@ -238,6 +238,47 @@ class S3GatewayIT {
     }
 
     @Test
+    void conditionalGetAndHeadOverTheRealPipeline() throws Exception {
+        assertThat(send("PUT", "/cond", null).statusCode()).isEqualTo(200);
+        byte[] data = "conditional candybox".getBytes(StandardCharsets.UTF_8);
+        String etag = send("PUT", "/cond/o.txt", data).headers().firstValue("ETag").orElseThrow();
+        HttpResponse<String> plainHead = send("HEAD", "/cond/o.txt", null);
+        String lastModified = plainHead.headers().firstValue("Last-Modified").orElseThrow();
+        String other = "\"00000000000000000000000000000001\"";
+
+        for (String method : new String[] {"GET", "HEAD"}) {
+            // 304: validators, no body, and the keep-alive connection stays usable.
+            HttpResponse<String> notModified = send(method, "/cond/o.txt", null,
+                    "If-None-Match", etag);
+            assertThat(notModified.statusCode()).as(method).isEqualTo(304);
+            assertThat(notModified.body()).isEmpty();
+            assertThat(notModified.headers().firstValue("ETag")).hasValue(etag);
+            assertThat(notModified.headers().firstValue("Last-Modified")).hasValue(lastModified);
+            assertThat(send(method, "/cond/o.txt", null, "If-Modified-Since", lastModified)
+                    .statusCode()).as(method).isEqualTo(304);
+
+            HttpResponse<String> failed = send(method, "/cond/o.txt", null, "If-Match", other);
+            assertThat(failed.statusCode()).as(method).isEqualTo(412);
+            if (method.equals("GET")) {
+                assertThat(failed.body()).contains("<Code>PreconditionFailed</Code>",
+                        "<Condition>If-Match</Condition>");
+            }
+            assertThat(send(method, "/cond/o.txt", null, "If-Unmodified-Since",
+                    "Sat, 29 Oct 1994 19:43:31 GMT").statusCode()).as(method).isEqualTo(412);
+
+            HttpResponse<String> ok = send(method, "/cond/o.txt", null, "If-Match", etag);
+            assertThat(ok.statusCode()).as(method).isEqualTo(200);
+            if (method.equals("GET")) {
+                assertThat(ok.body()).isEqualTo("conditional candybox");
+            }
+        }
+        HttpResponse<String> ranged = send("GET", "/cond/o.txt", null, "If-Match", etag,
+                "Range", "bytes=0-10");
+        assertThat(ranged.statusCode()).isEqualTo(206);
+        assertThat(ranged.body()).isEqualTo("conditional");
+    }
+
+    @Test
     void delimiterListingEmitsEachCommonPrefixOnceAcrossPagesAndPartitions() throws Exception {
         client.createBox("dirs", 4); // "a/" spans every partition
         for (int i = 0; i < 200; i++) {
