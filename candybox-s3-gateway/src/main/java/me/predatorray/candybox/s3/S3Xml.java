@@ -49,10 +49,19 @@ final class S3Xml {
     }
 
     static String error(S3ErrorCode error, String message, String resource, String requestId) {
+        return error(error, message, resource, requestId, null);
+    }
+
+    /** An {@code <Error>} document; {@code condition} (nullable) renders as {@code <Condition>}. */
+    static String error(S3ErrorCode error, String message, String resource, String requestId,
+                        String condition) {
         return doc(w -> {
             w.writeStartElement("Error");
             el(w, "Code", error.code());
             el(w, "Message", message == null ? error.defaultMessage() : message);
+            if (condition != null) {
+                el(w, "Condition", condition);
+            }
             if (resource != null) {
                 el(w, "Resource", resource);
             }

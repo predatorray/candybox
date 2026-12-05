@@ -22,8 +22,9 @@ The gateway supports path-style addressing only.
 |---|---|
 | Bucket create / head / delete, ownership-scoped ListBuckets | Object versioning |
 | ListObjects v1/v2 with prefix, delimiter, pagination and start-after (v2) | Bucket policy / public-access block |
-| Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional GET (`If-Match`, `If-None-Match`, `If-*-Since`) |
-| Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
+| Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
+| Conditional GET / HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) | |
+| Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | |
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
@@ -81,6 +82,23 @@ upload) of the object gives it an MD5 ETag. A CompleteMultipartUpload part may b
 named by its MD5 ETag or, for a part uploaded through an older gateway, by its
 CRC32C-form ETag.
 
+GetObject and HeadObject evaluate the RFC 9110 preconditions against the ETag and
+`Last-Modified` they return. `If-Match` (an ETag list or `*`, strong comparison) and
+`If-Unmodified-Since` return `412 PreconditionFailed` with a `<Condition>` element;
+`If-None-Match` (weak comparison) and `If-Modified-Since` return `304 Not Modified`
+with `ETag` and `Last-Modified` but no body. `If-Match` takes precedence over
+`If-Unmodified-Since` and `If-None-Match` over `If-Modified-Since`, so `If-Match`
+true with `If-Unmodified-Since` false is 200 and `If-None-Match` false with
+`If-Modified-Since` true is 304, as on S3. A failed `If-Match`/`If-Unmodified-Since`
+wins over a 304. Preconditions are evaluated before `Range`, so they apply to ranged
+GETs and take precedence over `416 InvalidRange`. Dates compare at one-second
+precision; an invalid or repeated date header is ignored. A missing object is still
+`404 NoSuchKey`. A ranged GET whose body spans several node frames checks every
+frame against the same content (CRC32C and length) the preconditions passed on,
+and closes the connection rather than mix in bytes of a concurrent overwrite. This is
+a content check, not a pin to one stored object version. The suite revision has no
+`test_head_object_if*` tests, so HEAD is covered by the gateway unit tests only.
+
 Conditional writes are evaluated by the key's partition owner against the live
 object, atomically with the write, so concurrent writers through different
 gateways cannot both pass a check. A failed check returns `412 PreconditionFailed`
@@ -91,9 +109,10 @@ PutObject and CompleteMultipartUpload, as AWS documents and ceph s3-tests
 assert. On DeleteObject it returns `412 PreconditionFailed`, and DeleteObjects
 reports a per-key `PreconditionFailed` error. That follows AWS's documentation
 for general purpose buckets and the OpenDAL behavior tests. It deliberately
-diverges from Ceph RGW: ceph s3-tests `test_delete_object_if_match` and
-`test_delete_objects_if_match` (marked `fails_on_aws`) expect `204` there and are
-expected to fail. `412` for `If-Match` against a missing CopyObject destination is
+diverges from Ceph RGW: ceph s3-tests `test_delete_object_if_match` expects `204`
+there and is expected to fail. `test_delete_objects_if_match` passes only because,
+for a missing key, it checks just the DeleteObjects HTTP status (`200`), not the
+per-key result. `412` for `If-Match` against a missing CopyObject destination is
 a chosen behavior (OpenDAL expects it), not verified against AWS. ETags compare
 in the form the object carries: its stored MD5 ETag (`"<md5>"`, or `"<md5>-N"`
 including `-1`), or, for an object written before MD5 ETags were stored, the
@@ -103,7 +122,10 @@ legacy object and a CRC-form tag never matches an object with a stored MD5
 ETag. An entity tag the gateway could not have produced never matches. `If-Match` uses strong comparison (a weak
 `W/` tag never matches) and `If-None-Match` weak comparison.
 `x-amz-copy-source-if-modified-since` and `-if-unmodified-since` compare at whole
-seconds, and an unparseable date is ignored. Unlike AWS, an ETag-valued
+seconds, and an unparseable date is ignored. Reads and writes share one rule set
+(`S3Preconditions`): dates are accepted in all three RFC 9110 forms (IMF-fixdate,
+RFC 850 and asctime, without checking the weekday), and entity-tag hex digits
+compare case-insensitively. Unlike AWS, an ETag-valued
 condition does not additionally require read permission on the object, so a
 caller with only write access can learn whether a guessed ETag matches. Because
 the check and commit share the owner's write lock, the gateway never returns
@@ -111,9 +133,8 @@ the check and commit share the owner's write lock, the gateway never returns
 503 after the write may have committed) followed by an SDK retry of an
 `If-None-Match: *` write or completion can return `412` even though the first
 attempt won. Create-only commit protocols should re-read the object to resolve
-it. These claims rest on gateway, node and integration tests. The recorded
-calibration below predates them, so the allowlist does not yet include the
-suite's conditional-write tests.
+it. These claims rest on gateway, node and integration tests, and on the
+conditional-write tests in the recorded calibration below.
 
 A request carrying an S3 subresource query parameter that the gateway does not
 implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
@@ -279,14 +300,24 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-02T12:28:47Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19747` (the CI Compose stack with
+The checked-in header records **2026-12-02T17:14:38Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19743` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-205 passed, 539 failed, 94 skipped, with no collection or fixture errors. There
-are **205** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**24% (205/838)** (integer percentage rounded down).
+209 passed, 535 failed, 94 skipped, with no collection or fixture errors. There
+are **209** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**24% (209/838)** (integer percentage rounded down).
 
-**Changes from the 2026-11-30T20:07:58Z calibration (same suite revision).**
+**Changes from the 2026-12-02T12:28:47Z calibration (same suite revision).**
+Nothing was removed. Four conditional GET tests were added; they pass because
+GetObject evaluates `If-Match`, `If-None-Match`, `If-Modified-Since` and
+`If-Unmodified-Since` (#243):
+- `test_get_object_ifmatch_failed`
+- `test_get_object_ifnonematch_good`
+- `test_get_object_ifmodifiedsince_failed`
+- `test_get_object_ifunmodifiedsince_good`
+
+**Changes in the 2026-12-02T12:28:47Z calibration, compared with the
+2026-11-30T20:07:58Z one (same suite revision).**
 Nothing was removed. Thirteen tests were added. This is the first calibration
 since conditional writes (#242), MD5 ETags (#253) and CopyObject metadata
 replacement (#247):

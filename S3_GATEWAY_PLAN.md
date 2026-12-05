@@ -226,6 +226,7 @@ rolling back restores the earlier error behavior without a data migration.
 | `CopyObject` | `copyCandy(box, srcKey, dstKey, idempotencyToken)` | Same-bucket only (Candybox `copyCandy` is intra-Box). `x-amz-copy-source` parsed; cross-bucket copy → `501`/`NotImplemented` in v1. Response: `CopyObjectResult` XML with `ETag`. |
 | `GetObject` | `getCandy(box, key, OutputStream)` | `200`, stream body; headers: `Content-Length`, `Content-Type`, `ETag`, `Last-Modified` (from `createdAtMillis`), `x-amz-meta-*`. |
 | `HeadObject` | `headCandy(box, key)` → `CandyInfo` | Same headers as GET, no body. |
+| Conditional GET/HEAD | the same `headCandy` | `If-Match` / `If-Unmodified-Since` → `412 PreconditionFailed` (with `<Condition>`); `If-None-Match` / `If-Modified-Since` → `304 Not Modified` (ETag + Last-Modified, no body). RFC 9110 order, evaluated before `Range`; see `S3Preconditions`. |
 | `DeleteObject` | `deleteCandy(box, key)` | `204` (idempotent: deleting a missing key still returns `204`, per S3). |
 | `DeleteObjects` | loop `deleteCandy` per key (optionally `deleteRange` for prefix-shaped requests) | `200`, `DeleteResult` XML listing `Deleted`/`Error` per key. |
 | `ListObjectsV2` | `listCandies(prefix, startAfter, maxKeys)` | See §7. |
