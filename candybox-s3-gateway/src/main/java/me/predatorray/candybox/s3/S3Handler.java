@@ -1367,7 +1367,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                         .map(String::trim)
                         .filter(coding -> !coding.isEmpty()
                                 && !coding.equalsIgnoreCase("aws-chunked"))
-                        .collect(java.util.stream.Collectors.joining(","));
+                        .collect(java.util.stream.Collectors.joining(", "));
             }
             if (value != null && !value.isBlank()) {
                 values.put(name, value);

@@ -1056,7 +1056,10 @@ class S3HandlerTest {
         request.headers().set("Content-Language", "");
         assertThat(S3Handler.objectHeaders(request).values())
                 .isEqualTo(Map.of(ObjectHeaders.CONTENT_ENCODING, "gzip"));
-        request.headers().set("Content-Encoding", "aws-chunked");
+        request.headers().set("Content-Encoding", "deflate, aws-chunked, gzip");
+        assertThat(S3Handler.objectHeaders(request).get(ObjectHeaders.CONTENT_ENCODING))
+                .isEqualTo("deflate, gzip");
+        request.headers().set("Content-Encoding", "aws-chunked, aws-chunked");
         assertThat(S3Handler.objectHeaders(request).isEmpty()).isTrue();
         request.release();
     }
