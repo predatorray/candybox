@@ -28,7 +28,7 @@ The gateway supports path-style addressing only.
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
-| `x-amz-meta-*` user metadata, MD5-based ETags (see below) | GetObjectAttributes |
+| `x-amz-meta-*` user metadata; stored `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`; GET/HEAD `response-*` overrides; MD5-based ETags (see below) | GetObjectAttributes, `x-amz-website-redirect-location` |
 | Upload integrity: `Content-MD5` verified on every request body; `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` verified and echoed on PutObject / UploadPart | Stored checksums on GET / HEAD (`x-amz-checksum-mode`), multipart `Checksum*` fields (see below) |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
@@ -60,10 +60,26 @@ updates that object's metadata in place. As with every CopyObject (and as on
 AWS), the result belongs to the requester and gets the request's ACL (private
 unless `x-amz-acl` is sent), so an in-place update by another account takes
 ownership. A self-copy without `REPLACE` returns `400 InvalidRequest`, and any
-other directive value returns `400 InvalidArgument`. Other standard object
-headers (`Cache-Control`, `Content-Language`, ...) are not stored yet. Nodes
+other directive value returns `400 InvalidArgument`. Nodes
 must be upgraded before the gateway serves `REPLACE`; an older node rejects it
 rather than keeping the old metadata.
+
+The standard object headers `Cache-Control`, `Content-Disposition`,
+`Content-Encoding`, `Content-Language` and `Expires` are stored when sent on
+PutObject (header-signed or presigned) or CreateMultipartUpload (applied at
+completion), and returned on GET and HEAD. Values are kept verbatim (`Expires` is
+not reparsed). `aws-chunked`, the streaming-upload framing, is dropped from
+`Content-Encoding`. CopyObject keeps the source's headers with `COPY` and takes
+the request's (possibly none) with `REPLACE`. Together they are limited to 8 KiB.
+`x-amz-website-redirect-location` is not stored. GetObject and HeadObject honour
+`response-content-type`, `response-content-language`, `response-expires`,
+`response-cache-control`, `response-content-disposition` and
+`response-content-encoding`, which replace the corresponding response header
+without changing the object. As on AWS, an unsigned (anonymous) request that uses
+them gets `400 InvalidRequest` when the gateway verifies signatures; with
+authentication disabled every request is anonymous and they are honoured. Nodes
+must be upgraded before gateways: an older node rejects writes carrying these
+headers (and every `REPLACE` copy) and serves objects without them.
 
 ETags are MD5-based and stored with the object, as on AWS (without SSE): a
 single PUT returns the hex MD5 of the body, UploadPart and UploadPartCopy return

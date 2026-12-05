@@ -169,7 +169,22 @@ which older nodes reject. Upgrade every node before the gateways (or native clie
 such copies. Do not roll nodes back while those gateways run. If you do, REPLACE copies fail
 with an error instead of succeeding, and plain copies keep working.
 
-Manifest records use format v8; upgraded readers still accept v2–v7. Binaries older than the
+Standard S3 object headers (`Cache-Control`, `Content-Disposition`, `Content-Encoding`,
+`Content-Language`, `Expires`; #244) are stored in a new non-critical field of `CandyLocator` v4,
+so the locator version does not change and no stopped-cluster upgrade is needed for it: a node
+that predates the field keeps it unchanged on every rewrite and serves the object without the
+headers. Upgrade every node before the gateways. An upgraded gateway sends PUTs and
+CreateMultipartUploads that carry headers, and every CopyObject with
+`x-amz-metadata-directive: REPLACE`, with request body version 5, which older nodes reject with an
+error instead of dropping or keeping the wrong headers; requests without headers are unchanged.
+The headers total at most 8 KiB per object (fixed, enforced by the client and the node). A
+multipart upload created with headers is recorded in manifest format v9 (other edits stay v8);
+before rolling a node binary back to one that predates this change, complete or abort such
+uploads and let an upgraded owner checkpoint the partition (a handover does), or the older binary
+fails to recover it with "Unsupported ManifestEdit version: 9".
+
+Manifest records use format v8 (v9 only for edits adding a multipart upload with object headers);
+upgraded readers still accept v2–v8. Binaries older than the
 receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
 records; neither can roll back a partition after an upgraded writer has owned it. Follow the
 coordinated upgrade below rather than assigning new-format partitions to older readers.
