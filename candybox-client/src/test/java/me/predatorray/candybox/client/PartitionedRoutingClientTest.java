@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import me.predatorray.candybox.common.CandyPrecondition;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.protocol.Message;
@@ -87,6 +88,8 @@ class PartitionedRoutingClientTest {
                 return new Message.CandyDataResponse(4, 10, "text/plain", Map.of(), 9, bytes("2345"));
             } else if (message instanceof Message.HeadCandyRequest) {
                 return new Message.HeadCandyResponse(7, "text/plain", Map.of("m", "x"), 9, 1);
+            } else if (message instanceof Message.CreateMultipartUploadRequest) {
+                return new Message.CreateMultipartUploadResponse("upload-1");
             } else if (message instanceof Message.UploadPartRequest m) {
                 return new Message.UploadPartResponse(5, m.data().length);
             } else if (message instanceof Message.UploadPartCopyRequest) {
@@ -341,6 +344,30 @@ class PartitionedRoutingClientTest {
         assertThat(put.dstKey()).isEqualTo(other);
         assertThat(put.replacement().contentType()).isEqualTo("image/png");
         assertThat(put.replacement().userMetadata()).isEqualTo(Map.of("b", "2"));
+    }
+
+    @Test
+    void objectHeadersRideOnPutMultipartAndBothReplacingCopyPaths() {
+        String src = keyIn(0, "hsrc");
+        String other = keyIn(1, "hdst");
+        ObjectHeaders headers = new ObjectHeaders(Map.of(ObjectHeaders.EXPIRES, "0"));
+        StubNode node = new StubNode();
+        try (CandyboxClient client = new CandyboxClient(new LoopbackTransport(node), "x", 0)) {
+            client.putCandy("box", src, new byte[] {1}, null, Map.of(), headers, null, null,
+                    List.of(), CandyPrecondition.NONE);
+            client.createMultipartUpload("box", src, null, Map.of(), headers);
+            client.copyCandy("box", src, src, null, null, List.of(), CandyPrecondition.NONE,
+                    CandyPrecondition.NONE, null, Map.of(), headers);
+            client.copyCandy("box", src, other, null, null, List.of(), CandyPrecondition.NONE,
+                    CandyPrecondition.NONE, null, Map.of(), headers);
+        }
+        assertThat(node.recorded(Message.PutCandyRequest.class).get(0).headers()).isEqualTo(headers);
+        assertThat(node.recorded(Message.CreateMultipartUploadRequest.class).get(0).headers())
+                .isEqualTo(headers);
+        assertThat(node.recorded(Message.CopyCandyRequest.class).get(0).replacement().headers())
+                .isEqualTo(headers);
+        assertThat(node.recorded(Message.ZeroCopyPutRequest.class).get(0).replacement().headers())
+                .isEqualTo(headers);
     }
 
     @Test
