@@ -31,6 +31,7 @@ import me.predatorray.candybox.client.CandyboxClient.RangeBytes;
 import me.predatorray.candybox.client.CandyboxClient.UploadEntry;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -51,7 +52,11 @@ final class FakeCandyStore implements CandyStore {
      * the stored MD5 ETag, as a node reports them (a multipart object's tag is the CRC32C of its
      * part CRCs; a legacy object has no stored ETag). */
     private record Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created,
-                       int partCount, ObjectEtag etag) {
+                       int partCount, ObjectEtag etag, ObjectHeaders headers) {
+        Obj(byte[] data, String contentType, Map<String, String> meta, int crc32c, long created,
+            int partCount, ObjectEtag etag) {
+            this(data, contentType, meta, crc32c, created, partCount, etag, ObjectHeaders.EMPTY);
+        }
     }
 
     /** Simulates a node that predates stored ETags: writes store no MD5 and parts report none. */
@@ -128,6 +133,16 @@ final class FakeCandyStore implements CandyStore {
     }
 
     @Override
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers, String owner,
+                         List<String> grants, CandyPrecondition precondition) {
+        putCandy(box, key, data, contentType, userMetadata, owner, grants, precondition);
+        Obj o = obj(box, key);
+        box(box).put(key, new Obj(o.data(), o.contentType(), o.meta(), o.crc32c(), o.created(),
+                o.partCount(), o.etag(), ObjectHeaders.orEmpty(headers)));
+    }
+
+    @Override
     public void deleteCandy(String box, String key, CandyPrecondition precondition) {
         check(box, key, precondition);
         deleteCandy(box, key);
@@ -150,12 +165,25 @@ final class FakeCandyStore implements CandyStore {
                                                 CandyPrecondition sourcePrecondition,
                                                 String contentType,
                                                 Map<String, String> userMetadata) {
+        return copyCandyReplacingMetadata(box, srcKey, dstKey, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata, ObjectHeaders.EMPTY);
+    }
+
+    @Override
+    public CandyInfo copyCandyReplacingMetadata(String box, String srcKey, String dstKey,
+                                                String owner, List<String> grants,
+                                                CandyPrecondition precondition,
+                                                CandyPrecondition sourcePrecondition,
+                                                String contentType,
+                                                Map<String, String> userMetadata,
+                                                ObjectHeaders headers) {
         Obj src = obj(box, srcKey);
         sourcePrecondition.check(true, src.crc32c(), src.partCount(), src.etag(), src.created());
         check(box, dstKey, precondition);
         // Same bytes: the copy keeps the source's content tag, part count and stored ETag.
         box(box).put(dstKey, new Obj(src.data(), contentType, Map.copyOf(userMetadata),
-                src.crc32c(), System.currentTimeMillis(), src.partCount(), src.etag()));
+                src.crc32c(), System.currentTimeMillis(), src.partCount(), src.etag(),
+                ObjectHeaders.orEmpty(headers)));
         objectAcls.put(box + "/" + dstKey,
                 new ObjectAcl(owner, grants.stream().map(Grant::parse).toList()));
         return headCandy(box, dstKey);
@@ -186,7 +214,7 @@ final class FakeCandyStore implements CandyStore {
     void setCreated(String box, String key, long createdAtMillis) {
         Obj o = obj(box, key);
         box(box).put(key, new Obj(o.data(), o.contentType(), o.meta(), o.crc32c(), createdAtMillis,
-                o.partCount(), o.etag()));
+                o.partCount(), o.etag(), o.headers()));
     }
 
     /** Per-Box in-flight uploads: box → uploadId → upload. */
@@ -197,6 +225,7 @@ final class FakeCandyStore implements CandyStore {
         final String key;
         final String contentType;
         final Map<String, String> meta;
+        ObjectHeaders headers = ObjectHeaders.EMPTY;
         final long createdAtMillis;
         final java.util.TreeMap<Integer, byte[]> parts = new java.util.TreeMap<>();
         /** Each part's recorded MD5 ({@code null} when uploaded with {@link #legacyEtags}). */
@@ -298,7 +327,7 @@ final class FakeCandyStore implements CandyStore {
     public CandyInfo headCandy(String box, String key) {
         Obj o = obj(box, key);
         return new CandyInfo(o.data().length, o.contentType(), o.meta(), o.crc32c(), o.created(),
-                o.partCount(), o.etag());
+                o.partCount(), o.etag(), o.headers());
     }
 
     @Override
@@ -314,7 +343,7 @@ final class FakeCandyStore implements CandyStore {
         Obj src = obj(box, srcKey);
         // Zero-copy: the copy shares the source's parts, so it keeps the content tag, count and ETag.
         box(box).put(dstKey, new Obj(src.data(), src.contentType(), src.meta(), src.crc32c(),
-                System.currentTimeMillis(), src.partCount(), src.etag()));
+                System.currentTimeMillis(), src.partCount(), src.etag(), src.headers()));
         return headCandy(box, dstKey);
     }
 
@@ -367,6 +396,14 @@ final class FakeCandyStore implements CandyStore {
                 new PendingUpload(key, contentType,
                         userMetadata == null ? Map.of() : new LinkedHashMap<>(userMetadata),
                         System.currentTimeMillis()));
+        return uploadId;
+    }
+
+    @Override
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers) {
+        String uploadId = createMultipartUpload(box, key, contentType, userMetadata);
+        uploads.get(box).get(uploadId).headers = ObjectHeaders.orEmpty(headers);
         return uploadId;
     }
 
@@ -453,7 +490,7 @@ final class FakeCandyStore implements CandyStore {
         int tag = parts.size() == 1 ? partCrcs.getInt(0) : Crc32c.of(partCrcs.array());
         ObjectEtag etag = md5s.contains(null) ? null : ObjectEtag.multipart(md5s);
         box(box).put(key, new Obj(full, upload.contentType, upload.meta, tag,
-                System.currentTimeMillis(), parts.size(), etag));
+                System.currentTimeMillis(), parts.size(), etag, upload.headers));
         return headCandy(box, key);
     }
 

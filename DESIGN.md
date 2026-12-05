@@ -135,6 +135,7 @@ byte    owner present?   [+ string "Type:name"]
 varint  grant count      [+ string "grantee:OP[+OP...]"]
 varint  extension field count [+ {byte tag, bytes payload}]      (v4+)
   tag 1 = ETag: bytes md5 (16), varint multipartCount (0 = single PUT)
+  tag 2 = object headers: varint count [+ {string lower-case name, string value}], name order
 ```
 The locator is a list of *parts*. A single PUT produces a one-element list. Multipart completion
 assembles its parts in part-number order. Copy and rename preserve the source's parts. Each Part
@@ -160,6 +161,20 @@ source's ETag. A v3 locator reads back with no ETag, and the
 gateway then derives the older CRC32C-form ETag. Per-part MD5s are not stored in the locator,
 because 16 bytes per part would exceed the cap for a 10,000-part object.
 
+Field 2 (non-critical, #244) holds the standard S3 object headers (`ObjectHeaders`):
+`Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language` and `Expires`, keyed
+by lower-case name with values verbatim. It is written only when the object has at least one, so a
+locator without headers is byte-identical to before. Their UTF-8 names and values are bounded to a
+fixed 8 KiB in total (`ObjectHeaders.MAX_BYTES`, not configurable and separate from the user-metadata
+limit), checked by the client and authoritatively by the owner on PUT, CreateMultipartUpload and
+replacing copies, so they add at most ~8 KiB to a locator. A reader accepts any lower-case name in
+the field; the S3 gateway stores and emits only those five. A plain copy, a rename, an ACL change
+and a relay keep the field; a metadata-replacing copy replaces it with the request's (possibly
+none). Because it is non-critical, a v4 reader that predates it keeps it as an opaque
+`LocatorExtension` and writes it back unchanged; such a reader serves the object without the
+headers, and a replacing copy on it would keep the source's headers, which is why replacing copies
+use a request body version such nodes reject (§6). No locator version bump is needed.
+
 **Mutation** (`MutationSerializer`, version 1) — point WAL record and SSTable record: `version |
 bytes(key) | bytes(serialized CandyLocator)`.
 
@@ -182,7 +197,7 @@ See OPERATIONS.md for the required coordinated upgrade before writing kinds 3/4 
 
 **Syrup chunk entry**: `int crc32c | payload[<= chunkSize]`. The crc covers the payload only.
 
-**ManifestEdit** (`ManifestSerializer`, **version 8**): `version | addedTables[]
+**ManifestEdit** (`ManifestSerializer`, **version 9**): `version | addedTables[]
 | removedTableLedgerIds[] | addedSyrups[] | removedSyrups[] | (bool, varlong) newWalLedgerId
 | ownerFencingToken | addedUploads[] | upsertParts[] | removedUploads[] | addedRenameIntents[]
 | removedRenameIntents[] | (bool, hlc) maxHlc | addedPendingDeletes[(varlong id, varlong since)]
@@ -202,7 +217,12 @@ read back without one. The v6 trailing fields are the ledgers awaiting physical 
 v2–v5 records read back with none. Version 7 adds destination rename receipts, retained until
 source acknowledgement; v2–v6 read with no receipts. Version 8 appends to every multipart `Part`
 record (in `addedUploads` and `upsertParts`) an optional MD5 (`bool present [+ bytes md5]`), the
-in-flight part's S3 ETag; v2–v7 parts read back without one. WAL kind 4 uses version 1 and encodes the
+in-flight part's S3 ETag; v2–v7 parts read back without one. Version 9 adds to each
+`addedUploads` record, after its user metadata, the upload's standard object headers (the locator
+field 2 encoding), applied to the object at completion. An edit is written as v9 only when one of
+its added uploads (a CreateMultipartUpload or a checkpoint re-adding it) carries headers, and as a
+byte-identical v8 otherwise, so a binary that predates v9 can still recover every partition with no
+such upload in its current manifest; v2–v8 uploads read back without headers. WAL kind 4 uses version 1 and encodes the
 mutation and receipt in the same BookKeeper entry. A receipt carries the rename token, Box
 incarnation, relay token, source partition/key/HLC, destination key, and full resulting locator.
 Flush and recovery checkpoint receipts in the same manifest edit that rotates away their WAL.
@@ -410,6 +430,31 @@ consults range tombstones across all tables rather than pruning by point range.
   roll nodes back to a version without v4 while such gateways run. If you do, REPLACE copies fail
   with an error response, never with a false success; plain copies are
   unaffected.
+- **Standard object headers** (#244): `PUT_CANDY` and `CREATE_MULTIPART_UPLOAD` may carry the
+  object headers stored in locator field 2 (§2), and a `MetadataReplacement` carries replacement
+  headers too. They use request body v5, accepted only for `PUT_CANDY`, `CREATE_MULTIPART_UPLOAD`,
+  `COPY_CANDY` and `ZERO_COPY_PUT`: a put's v3 layout (precondition slot always written) then the
+  headers; a multipart create's v1 layout then the headers; a replacing copy's v4 layout then the
+  replacement headers (possibly none). A put or create without headers keeps its earlier version,
+  byte-identical to before. **Every** replacing copy is now v5, even without headers, because a node
+  that predates headers keeps field 2 as an opaque extension, so on a v4 replacing copy it would keep
+  the source's headers; v5 makes it fail instead. Nodes still accept v4 replacing copies from older
+  gateways and treat them as clearing the headers. `RESPONSE_HEAD` (head, copy, rename, completion)
+  appends the headers as an optional trailing field, which older decoders ignore and whose absence
+  decodes as none. A committed locator relay appends them likewise. The owner rejects headers over
+  8 KiB with `LimitExceededException` before writing. **Upgrade order:** nodes before gateways.
+  An older gateway against new nodes never sends headers; a new gateway against an older node
+  serves objects without headers, and its puts/creates with headers and all its REPLACE copies
+  fail with an unsupported-body-version error (never a silent drop). **Rollback:** a node binary
+  that predates this change still reads locators with field 2 (keeping it opaque, so GET/HEAD
+  through it omit the headers), but cannot recover a partition whose current manifest holds a v9
+  edit, which exists only while a multipart upload created with headers is in flight (or until the
+  next checkpoint after it completes or is aborted). The failure is loud and loses nothing. Roll
+  back in this order: gateways first (no new header-carrying uploads), then complete or abort such
+  uploads, then rolling-restart the upgraded nodes so each partition re-checkpoints between upgraded
+  owners (a handover writes a fresh v8 manifest), then roll the nodes back (OPERATIONS.md). A node
+  logs at INFO when it writes or replays a v9 manifest edit. Header values containing a control
+  character other than tab are rejected (`ValidationException`) before they are stored.
 
 The merged read path spans **all levels** (L0 plus the compaction-produced L1+); within a level keys
 are non-overlapping, while L0 tables may overlap, so L0 is consulted table-by-table. Under

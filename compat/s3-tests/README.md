@@ -28,7 +28,7 @@ The gateway supports path-style addressing only.
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
-| `x-amz-meta-*` user metadata, MD5-based ETags (see below) | GetObjectAttributes |
+| `x-amz-meta-*` user metadata; stored `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`; GET/HEAD `response-*` overrides; MD5-based ETags (see below) | GetObjectAttributes, `x-amz-website-redirect-location` |
 | Upload integrity: `Content-MD5` verified on every request body; `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` verified and echoed on PutObject / UploadPart | Stored checksums on GET / HEAD (`x-amz-checksum-mode`), multipart `Checksum*` fields (see below) |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
 
@@ -60,10 +60,28 @@ updates that object's metadata in place. As with every CopyObject (and as on
 AWS), the result belongs to the requester and gets the request's ACL (private
 unless `x-amz-acl` is sent), so an in-place update by another account takes
 ownership. A self-copy without `REPLACE` returns `400 InvalidRequest`, and any
-other directive value returns `400 InvalidArgument`. Other standard object
-headers (`Cache-Control`, `Content-Language`, ...) are not stored yet. Nodes
+other directive value returns `400 InvalidArgument`. Nodes
 must be upgraded before the gateway serves `REPLACE`; an older node rejects it
 rather than keeping the old metadata.
+
+The standard object headers `Cache-Control`, `Content-Disposition`,
+`Content-Encoding`, `Content-Language` and `Expires` are stored when sent on
+PutObject (header-signed or presigned) or CreateMultipartUpload (applied at
+completion), and returned on GET and HEAD. Values are kept verbatim (`Expires` is
+not reparsed). `aws-chunked`, the streaming-upload framing, is dropped from
+`Content-Encoding`. CopyObject keeps the source's headers with `COPY` and takes
+the request's (possibly none) with `REPLACE`. Together they are limited to 8 KiB
+(`400 MetadataTooLarge`).
+`x-amz-website-redirect-location` is not stored. GetObject and HeadObject honour
+`response-content-type`, `response-content-language`, `response-expires`,
+`response-cache-control`, `response-content-disposition` and
+`response-content-encoding`, which replace the corresponding response header
+without changing the object; a value with a control character (such as CR or
+LF) is `400 InvalidArgument`. As on AWS, an unsigned (anonymous) request that uses
+them gets `400 InvalidRequest` when the gateway verifies signatures; with
+authentication disabled every request is anonymous and they are honoured. Nodes
+must be upgraded before gateways: an older node rejects writes carrying these
+headers (and every `REPLACE` copy) and serves objects without them.
 
 ETags are MD5-based and stored with the object, as on AWS (without SSE): a
 single PUT returns the hex MD5 of the body, UploadPart and UploadPartCopy return
@@ -300,14 +318,24 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-02T17:14:38Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19743` (the CI Compose stack with
+The checked-in header records **2026-12-05T02:18:02Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19244` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-209 passed, 535 failed, 94 skipped, with no collection or fixture errors. There
-are **209** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**24% (209/838)** (integer percentage rounded down).
+213 passed, 531 failed, 94 skipped, with no collection or fixture errors. There
+are **213** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**25% (213/838)** (integer percentage rounded down).
 
-**Changes from the 2026-12-02T12:28:47Z calibration (same suite revision).**
+**Changes from the 2026-12-02T17:14:38Z calibration (same suite revision).**
+Nothing was removed. Four tests were added; they pass because the standard
+object headers are stored and returned and GetObject honours `response-*`
+overrides (#244):
+- `test_object_write_cache_control`
+- `test_object_write_expires`
+- `test_object_content_encoding_aws_chunked`
+- `test_object_raw_response_headers`
+
+**Changes in the 2026-12-02T17:14:38Z calibration, compared with the
+2026-12-02T12:28:47Z one (same suite revision).**
 Nothing was removed. Four conditional GET tests were added; they pass because
 GetObject evaluates `If-Match`, `If-None-Match`, `If-Modified-Since` and
 `If-Unmodified-Since` (#243):

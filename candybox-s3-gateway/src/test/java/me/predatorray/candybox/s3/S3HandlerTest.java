@@ -26,8 +26,11 @@ import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.function.Consumer;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.checksum.Crc32c;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1008,6 +1011,174 @@ class S3HandlerTest {
         put("/photos/blob", "x".getBytes(StandardCharsets.UTF_8), null);
         assertThat(head("/photos/blob").header(HttpHeaderNames.CONTENT_TYPE))
                 .isEqualTo("application/octet-stream");
+    }
+
+    // ---- standard object headers (#244) ------------------------------------------------------
+
+    private static final Map<String, String> STANDARD_HEADERS = Map.of(
+            "Cache-Control", "max-age=3600",
+            "Content-Disposition", "attachment; filename=\"a b.txt\"",
+            "Content-Encoding", "gzip",
+            "Content-Language", "en-US",
+            "Expires", "Thu, 01 Dec 2033 16:00:00 GMT");
+
+    private static void assertStandardHeaders(Response r, Map<String, String> expected) {
+        for (String name : STANDARD_HEADERS.keySet()) {
+            assertThat(r.header(name)).as(name).isEqualTo(expected.get(name));
+        }
+    }
+
+    @Test
+    void putObjectStoresStandardHeadersAndGetAndHeadReturnThem() {
+        put("/photos");
+        Response p = put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8),
+                h -> STANDARD_HEADERS.forEach(h::set));
+        assertThat(p.status).as(p.body).isEqualTo(200);
+        assertStandardHeaders(head("/photos/doc.txt"), STANDARD_HEADERS);
+        Response g = get("/photos/doc.txt");
+        assertThat(g.body).isEqualTo("body");
+        assertStandardHeaders(g, STANDARD_HEADERS);
+        Response ranged = exchange(HttpMethod.GET, "/photos/doc.txt", null,
+                h -> h.set("Range", "bytes=1-2"));
+        assertThat(ranged.status).isEqualTo(206);
+        assertStandardHeaders(ranged, STANDARD_HEADERS);
+
+        // A plain PUT stores none of them.
+        put("/photos/plain.txt", "x".getBytes(StandardCharsets.UTF_8), null);
+        assertStandardHeaders(head("/photos/plain.txt"), Map.of());
+    }
+
+    @Test
+    void responseOverrideWithAControlCharacterIsInvalidArgumentNotA500() {
+        put("/photos");
+        put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8), null);
+        for (String uri : List.of("/photos/doc.txt?response-content-disposition=a%0d%0aX-Injected:1",
+                "/photos/doc.txt?response-cache-control=a%00b")) {
+            for (Response r : List.of(get(uri), head(uri))) {
+                assertThat(r.status).as(uri).isEqualTo(400);
+                assertThat(r.header("X-Injected")).isNull();
+            }
+            assertThat(get(uri).body).contains("<Code>InvalidArgument</Code>");
+        }
+        // A tab is a legal header-value character.
+        Response tab = get("/photos/doc.txt?response-content-disposition=a%09b");
+        assertThat(tab.status).isEqualTo(200);
+        assertThat(tab.header("Content-Disposition")).isEqualTo("a\tb");
+    }
+
+    @Test
+    void oversizedStandardHeadersAreMetadataTooLarge() {
+        put("/photos");
+        Response r = put("/photos/big.txt", "x".getBytes(StandardCharsets.UTF_8),
+                h -> h.set("Content-Disposition", "y".repeat(ObjectHeaders.MAX_BYTES)));
+        assertThat(r.status).isEqualTo(400);
+        assertThat(r.body).contains("<Code>MetadataTooLarge</Code>");
+        assertThat(get("/photos/big.txt").status).isEqualTo(404);
+    }
+
+    @Test
+    void notModifiedRepeatsCacheControlAndExpires() {
+        put("/photos");
+        put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8),
+                h -> STANDARD_HEADERS.forEach(h::set));
+        String etag = head("/photos/doc.txt").header("ETag");
+        Response r = exchange(HttpMethod.GET, "/photos/doc.txt", null,
+                h -> h.set("If-None-Match", etag));
+        assertThat(r.status).isEqualTo(304);
+        assertThat(r.header("Cache-Control")).isEqualTo("max-age=3600");
+        assertThat(r.header("Expires")).isEqualTo("Thu, 01 Dec 2033 16:00:00 GMT");
+        assertThat(r.header("Content-Disposition")).isNull();
+    }
+
+    @Test
+    void awsChunkedIsNotStoredAsTheObjectsContentEncoding() {
+        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
+                HttpMethod.PUT, "/b/k");
+        request.headers().set("Content-Encoding", "aws-chunked, gzip");
+        request.headers().set("Content-Language", "");
+        assertThat(S3Handler.objectHeaders(request).values())
+                .isEqualTo(Map.of(ObjectHeaders.CONTENT_ENCODING, "gzip"));
+        request.headers().set("Content-Encoding", "deflate, aws-chunked, gzip");
+        assertThat(S3Handler.objectHeaders(request).get(ObjectHeaders.CONTENT_ENCODING))
+                .isEqualTo("deflate, gzip");
+        request.headers().set("Content-Encoding", "aws-chunked, aws-chunked");
+        assertThat(S3Handler.objectHeaders(request).isEmpty()).isTrue();
+        request.release();
+    }
+
+    @Test
+    void multipartUploadAppliesTheHeadersGivenAtCreate() {
+        put("/photos");
+        Response create = exchange(HttpMethod.POST, "/photos/mp.bin?uploads", new byte[0],
+                h -> h.set("Content-Language", "de-DE"));
+        String uploadId = between(create.body, "<UploadId>", "</UploadId>");
+        String p1 = exchange(HttpMethod.PUT, "/photos/mp.bin?partNumber=1&uploadId=" + uploadId,
+                "hello".getBytes(StandardCharsets.UTF_8), null).etag();
+        Response complete = exchange(HttpMethod.POST, "/photos/mp.bin?uploadId=" + uploadId,
+                ("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + p1
+                        + "</ETag></Part></CompleteMultipartUpload>").getBytes(StandardCharsets.UTF_8),
+                null);
+        assertThat(complete.status).as(complete.body).isEqualTo(200);
+        assertStandardHeaders(head("/photos/mp.bin"), Map.of("Content-Language", "de-DE"));
+    }
+
+    @Test
+    void copyKeepsTheSourceHeadersAndReplaceTakesTheRequests() {
+        put("/photos");
+        put("/photos/src.txt", "meow".getBytes(StandardCharsets.UTF_8),
+                h -> STANDARD_HEADERS.forEach(h::set));
+        // COPY (the default) ignores the request's headers.
+        put("/photos/copy.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/src.txt");
+            h.set("Cache-Control", "no-cache");
+        });
+        assertStandardHeaders(head("/photos/copy.txt"), STANDARD_HEADERS);
+
+        // REPLACE takes the request's, dropping the source's that are not repeated.
+        Response replaced = put("/photos/replaced.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/src.txt");
+            h.set("x-amz-metadata-directive", "REPLACE");
+            h.set("Cache-Control", "no-cache");
+        });
+        assertThat(replaced.status).as(replaced.body).isEqualTo(200);
+        assertStandardHeaders(head("/photos/replaced.txt"), Map.of("Cache-Control", "no-cache"));
+
+        // In place, a REPLACE with none clears them.
+        put("/photos/src.txt", new byte[0], h -> {
+            h.set("x-amz-copy-source", "/photos/src.txt");
+            h.set("x-amz-metadata-directive", "REPLACE");
+        });
+        assertStandardHeaders(head("/photos/src.txt"), Map.of());
+        assertThat(get("/photos/src.txt").body).isEqualTo("meow");
+    }
+
+    @Test
+    void responseOverridesReplaceTheStoredHeadersOnGetAndHead() {
+        put("/photos");
+        put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8), h -> {
+            h.set("Content-Type", "text/plain");
+            h.set("Cache-Control", "max-age=60");
+        });
+        String query = "?response-content-type=application%2Fjson"
+                + "&response-content-language=fr"
+                + "&response-expires=Thu%2C%2001%20Dec%202033%2016%3A00%3A00%20GMT"
+                + "&response-cache-control=no-store"
+                + "&response-content-disposition=attachment%3B%20filename%3D%22a%20b.txt%22"
+                + "&response-content-encoding=identity";
+        for (Response r : List.of(get("/photos/doc.txt" + query), head("/photos/doc.txt" + query))) {
+            assertThat(r.status).isEqualTo(200);
+            assertThat(r.header("Content-Type")).isEqualTo("application/json");
+            assertThat(r.header("Content-Language")).isEqualTo("fr");
+            assertThat(r.header("Expires")).isEqualTo("Thu, 01 Dec 2033 16:00:00 GMT");
+            assertThat(r.header("Cache-Control")).isEqualTo("no-store");
+            assertThat(r.header("Content-Disposition")).isEqualTo("attachment; filename=\"a b.txt\"");
+            assertThat(r.header("Content-Encoding")).isEqualTo("identity");
+        }
+        // The object itself is unchanged.
+        Response plain = head("/photos/doc.txt");
+        assertThat(plain.header("Content-Type")).isEqualTo("text/plain");
+        assertThat(plain.header("Cache-Control")).isEqualTo("max-age=60");
+        assertThat(plain.header("Content-Disposition")).isNull();
     }
 
     // ---- harness ---------------------------------------------------------------------------

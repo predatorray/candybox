@@ -169,7 +169,32 @@ which older nodes reject. Upgrade every node before the gateways (or native clie
 such copies. Do not roll nodes back while those gateways run. If you do, REPLACE copies fail
 with an error instead of succeeding, and plain copies keep working.
 
-Manifest records use format v8; upgraded readers still accept v2–v7. Binaries older than the
+Standard S3 object headers (`Cache-Control`, `Content-Disposition`, `Content-Encoding`,
+`Content-Language`, `Expires`; #244) are stored in a new non-critical field of `CandyLocator` v4,
+so the locator version does not change and no stopped-cluster upgrade is needed for it: a node
+that predates the field keeps it unchanged on every rewrite and serves the object without the
+headers. Upgrade every node before the gateways. An upgraded gateway sends PUTs and
+CreateMultipartUploads that carry headers, and every CopyObject with
+`x-amz-metadata-directive: REPLACE`, with request body version 5, which older nodes reject with an
+error instead of dropping or keeping the wrong headers; requests without headers are unchanged.
+The headers total at most 8 KiB per object (fixed, enforced by the client and the node; the
+gateway answers `400 MetadataTooLarge`). A multipart upload created with headers is recorded in
+manifest format v9 (other edits stay v8). A node logs at INFO when it writes a v9 edit to a
+manifest ledger or replays one with v9 edits. A binary that predates this change cannot recover a
+partition whose current manifest ledger holds a v9 edit; it fails with "Unsupported ManifestEdit
+version: 9" (no data is lost, and an upgraded node recovers the partition). To roll nodes back:
+
+1. Roll the S3 gateways (and native clients that send headers) back first, so no new
+   CreateMultipartUpload carries headers.
+2. List in-flight uploads (`ListMultipartUploads`) and complete or abort those created with
+   headers. Otherwise they linger until the multipart TTL (seven days by default).
+3. Rolling-restart the upgraded nodes, so every partition is handed over between upgraded owners.
+   A handover writes a fresh manifest whose checkpoint no longer holds those uploads, so it is v8
+   again. Partitions that never logged a v9 edit can skip this step.
+4. Roll the nodes back.
+
+Manifest records use format v8 (v9 only for edits adding a multipart upload with object headers);
+upgraded readers still accept v2–v8. Binaries older than the
 receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
 records; neither can roll back a partition after an upgraded writer has owned it. Follow the
 coordinated upgrade below rather than assigning new-format partitions to older readers.

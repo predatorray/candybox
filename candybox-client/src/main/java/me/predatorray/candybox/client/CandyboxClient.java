@@ -32,6 +32,7 @@ import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.SystemClock;
 import me.predatorray.candybox.common.Validation;
@@ -290,14 +291,28 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     public void putCandy(String box, String key, byte[] data, String contentType,
                          Map<String, String> userMetadata, String idempotencyToken, String owner,
                          List<String> grants, CandyPrecondition precondition) {
+        putCandy(box, key, data, contentType, userMetadata, ObjectHeaders.EMPTY, idempotencyToken,
+                owner, grants, precondition);
+    }
+
+    /**
+     * Conditional put also storing the standard object headers ({@code Cache-Control},
+     * {@code Content-Disposition}, ...). A put with headers uses a request body version that nodes
+     * predating stored headers reject, so it fails rather than silently dropping them.
+     */
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers,
+                         String idempotencyToken, String owner, List<String> grants,
+                         CandyPrecondition precondition) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
+        ObjectHeaders.orEmpty(headers).validate();
         Validation.checkCandySize(data.length, limits);
         expectOk(callKey(box, key, new Message.PutCandyRequest(BoxName.of(box).value(),
                 candyKey.value(), contentType, userMetadata == null ? Map.of() : userMetadata,
                 idempotencyToken, data, owner, grants == null ? List.of() : grants,
-                precondition)));
+                precondition, headers)));
     }
 
     /** Streaming put (buffers the stream in memory for now — TODO(phase-2): true streaming). */
@@ -358,8 +373,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         Message response = callKey(box, key, new Message.HeadCandyRequest(BoxName.of(box).value(),
                 CandyKey.of(key).value()));
         if (response instanceof Message.HeadCandyResponse head) {
-            return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
+            return CandyInfo.of(head);
         }
         throw mapUnexpected(response, box, key);
     }
@@ -452,12 +466,23 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     /** Initiates a multipart upload. Returns the {@code uploadId} the client uses for subsequent calls. */
     public String createMultipartUpload(String box, String key, String contentType,
                                         Map<String, String> userMetadata) {
+        return createMultipartUpload(box, key, contentType, userMetadata, ObjectHeaders.EMPTY);
+    }
+
+    /**
+     * Initiates a multipart upload whose completed object is stored with the standard object
+     * {@code headers}. With headers it uses a request body version that nodes predating stored
+     * headers reject.
+     */
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
+        ObjectHeaders.orEmpty(headers).validate();
         Message response = callKey(box, key, new Message.CreateMultipartUploadRequest(
                 BoxName.of(box).value(), candyKey.value(), contentType,
-                userMetadata == null ? Map.of() : userMetadata));
+                userMetadata == null ? Map.of() : userMetadata, headers));
         if (response instanceof Message.CreateMultipartUploadResponse cr) {
             return cr.uploadId();
         }
@@ -521,8 +546,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                 BoxName.of(box).value(), candyKey.value(), uploadId, wire, idempotencyToken, owner,
                 grants == null ? List.of() : grants, precondition));
         if (response instanceof Message.HeadCandyResponse head) {
-            return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
+            return CandyInfo.of(head);
         }
         throw mapUnexpected(response, box, key);
     }
@@ -687,9 +711,28 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                                String owner, List<String> grants, CandyPrecondition precondition,
                                CandyPrecondition sourcePrecondition, String contentType,
                                Map<String, String> userMetadata) {
+        return copyCandy(box, srcKey, dstKey, idempotencyToken, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata, ObjectHeaders.EMPTY);
+    }
+
+    /**
+     * Copy as above whose replacement (non-null {@code userMetadata}) also replaces the source's
+     * standard object headers with {@code headers} (none when null or empty); a plain copy keeps
+     * the source's headers and ignores {@code headers}. Every replacing copy uses a request body
+     * version that nodes predating stored headers reject, since such a node would keep the
+     * source's headers.
+     */
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers) {
         List<String> g = grants == null ? List.of() : grants;
+        if (userMetadata != null) {
+            Validation.checkUserMetadata(userMetadata, limits);
+            ObjectHeaders.orEmpty(headers).validate();
+        }
         Message.MetadataReplacement replacement = userMetadata == null ? null
-                : new Message.MetadataReplacement(contentType, userMetadata);
+                : new Message.MetadataReplacement(contentType, userMetadata, headers);
         if (partitionFor(box, srcKey) == partitionFor(box, dstKey)) {
             return copyOrRename(box, srcKey, new Message.CopyCandyRequest(BoxName.of(box).value(),
                     CandyKey.of(srcKey).value(), CandyKey.of(dstKey).value(), idempotencyToken,
@@ -741,8 +784,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     private CandyInfo copyOrRename(String box, String srcKey, Message request) {
         Message response = callKey(box, srcKey, request);
         if (response instanceof Message.HeadCandyResponse head) {
-            return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
+            return CandyInfo.of(head);
         }
         throw mapUnexpected(response, box, srcKey);
     }
@@ -760,8 +802,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
     private CandyInfo zeroCopyPut(String box, String dstKey, Message.ZeroCopyPutRequest request) {
         Message response = callPartition(box, partitionFor(box, dstKey), request);
         if (response instanceof Message.HeadCandyResponse head) {
-            return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
-                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag());
+            return CandyInfo.of(head);
         }
         throw mapUnexpected(response, box, dstKey);
     }
@@ -931,10 +972,29 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      * CRC32C of the part CRCs of a multipart one. {@code partCount} is the stored part count
      * ({@code > 1} only for a multipart Candy or a zero-copy copy/rename of one). {@code etag} is
      * the stored S3 ETag, or {@code null} for a Candy written before ETags were stored (or served
-     * by a node that predates them).
+     * by a node that predates them). {@code headers} are the stored standard object headers (none
+     * from a node that predates them).
      */
     public record CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
-                            int crc32c, long createdAtMillis, int partCount, ObjectEtag etag) {
+                            int crc32c, long createdAtMillis, int partCount, ObjectEtag etag,
+                            ObjectHeaders headers) {
+        public CandyInfo {
+            headers = ObjectHeaders.orEmpty(headers);
+        }
+
+        /** Metadata without stored object headers. */
+        public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, long createdAtMillis, int partCount, ObjectEtag etag) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, etag,
+                    ObjectHeaders.EMPTY);
+        }
+
+        static CandyInfo of(Message.HeadCandyResponse head) {
+            return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
+                    head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag(),
+                    head.headers());
+        }
+
         /** Single-part metadata (part count {@code 1}). */
         public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
                          int crc32c, long createdAtMillis) {
