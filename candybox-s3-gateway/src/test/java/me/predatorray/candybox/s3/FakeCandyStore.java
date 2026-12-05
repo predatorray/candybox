@@ -57,6 +57,26 @@ final class FakeCandyStore implements CandyStore {
     /** Simulates a node that predates stored ETags: writes store no MD5 and parts report none. */
     boolean legacyEtags;
 
+    /** Streamed puts and parts (#248) received; each reads its body to the end before storing. */
+    int streamedPuts;
+    int streamedParts;
+
+    @Override
+    public void putCandyStream(String box, String key, java.io.InputStream data,
+                               String contentType, Map<String, String> userMetadata, String owner,
+                               List<String> grants, CandyPrecondition precondition) {
+        streamedPuts++;
+        CandyStore.super.putCandyStream(box, key, data, contentType, userMetadata, owner, grants,
+                precondition);
+    }
+
+    @Override
+    public PartUploadInfo uploadPartStream(String box, String key, String uploadId,
+                                           int partNumber, java.io.InputStream data) {
+        streamedParts++;
+        return CandyStore.super.uploadPartStream(box, key, uploadId, partNumber, data);
+    }
+
     private String md5Hex(byte[] data) {
         return legacyEtags ? null : ObjectEtag.toHex(ObjectEtag.newMd5().digest(data));
     }
