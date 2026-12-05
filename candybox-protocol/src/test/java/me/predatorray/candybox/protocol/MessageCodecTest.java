@@ -894,4 +894,35 @@ class MessageCodecTest {
                 new Message.AuthFailedResponse("Authentication failed"));
         assertThat(failed.message()).isEqualTo("Authentication failed");
     }
+
+    @Test
+    void streamedUploadMessagesRoundTrip() {
+        CandyPrecondition condition = new CandyPrecondition(null,
+                CandyPrecondition.EntityTags.ANY, CandyPrecondition.NO_DATE,
+                CandyPrecondition.NO_DATE);
+        Message.StreamBeginRequest put = Message.StreamBeginRequest.put("b", "k/é", "text/plain",
+                Map.of("m", "v"), "idem", "user:alice", List.of("*:READ"), condition);
+        assertThat(roundTrip(put)).usingRecursiveComparison().isEqualTo(put);
+        Message.StreamBeginRequest withHeaders = Message.StreamBeginRequest.put("b", "k", null,
+                Map.of(), new me.predatorray.candybox.common.ObjectHeaders(
+                        Map.of("cache-control", "no-cache", "content-language", "en")),
+                null, null, List.of(), CandyPrecondition.NONE);
+        assertThat(roundTrip(withHeaders)).usingRecursiveComparison().isEqualTo(withHeaders);
+        Message.StreamBeginRequest part = Message.StreamBeginRequest.part("b", "k", "up-1", 7);
+        Message.StreamBeginRequest decodedPart = (Message.StreamBeginRequest) roundTrip(part);
+        assertThat(decodedPart.uploadId()).isEqualTo("up-1");
+        assertThat(decodedPart.partNumber()).isEqualTo(7);
+        assertThat(decodedPart.precondition().isNone()).isTrue();
+
+        assertThat(roundTrip(new Message.StreamBeginResponse("s-1")))
+                .isEqualTo(new Message.StreamBeginResponse("s-1"));
+        Message.StreamAppendRequest append = (Message.StreamAppendRequest) roundTrip(
+                new Message.StreamAppendRequest("b", "k", "s-1", 1L << 33, new byte[]{1, 2, 3}));
+        assertThat(append.offset()).isEqualTo(1L << 33);
+        assertThat(append.data()).containsExactly(1, 2, 3);
+        assertThat(roundTrip(new Message.StreamCommitRequest("b", "k", "s-1", 5L << 30)))
+                .isEqualTo(new Message.StreamCommitRequest("b", "k", "s-1", 5L << 30));
+        assertThat(roundTrip(new Message.StreamAbortRequest("b", "k", "s-1")))
+                .isEqualTo(new Message.StreamAbortRequest("b", "k", "s-1"));
+    }
 }

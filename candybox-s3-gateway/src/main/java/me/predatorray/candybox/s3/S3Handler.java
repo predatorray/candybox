@@ -95,6 +95,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     private final ArrayDeque<Object> queued = new ArrayDeque<>();
     private boolean streaming;
     private boolean closing;
+    /** The body of the streamed upload being handled (see {@link S3UploadStreamer}), else null. */
+    private S3StreamingBody uploadBody;
 
     /** Auth-disabled handler (anonymous full access) — the pre-SigV4 behavior, used by tests. */
     S3Handler(CandyStore store, S3GatewayConfig config) {
@@ -114,7 +116,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
-        if (!(msg instanceof FullHttpRequest) && !(msg instanceof S3BodyLimitHandler.Rejected)) {
+        if (!(msg instanceof FullHttpRequest) && !(msg instanceof S3BodyLimitHandler.Rejected)
+                && !(msg instanceof S3UploadStreamer.Streamed)) {
             ctx.fireChannelRead(msg);
         } else if (closing) {
             release(msg);
@@ -143,6 +146,16 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             abandon();
             ctx.writeAndFlush(rejected.response()).addListener(
                     f -> rejected.bodyDone().whenComplete((v, t) -> ctx.channel().close()));
+            return;
+        }
+        if (msg instanceof S3UploadStreamer.Streamed streamed) {
+            uploadBody = streamed.body();
+            try {
+                handle(ctx, streamed.request());
+            } finally {
+                uploadBody = null;
+                streamed.request().release();
+            }
             return;
         }
         FullHttpRequest request = (FullHttpRequest) msg;
@@ -181,6 +194,9 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     private static void release(Object msg) {
         if (msg instanceof S3BodyLimitHandler.Rejected rejected) {
             rejected.response().release();
+        } else if (msg instanceof S3UploadStreamer.Streamed streamed) {
+            streamed.body().discard();
+            streamed.request().release();
         } else {
             ReferenceCountUtil.release(msg);
         }
@@ -196,6 +212,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         try {
             checkRequestTarget(request.uri());
             Set<String> queryNames = queryNames(decoder, method, parts);
+            if (uploadBody != null && request.headers().contains("Authorization")
+                    && request.headers().get("x-amz-content-sha256") == null) {
+                // The signature would cover a hash of the whole body, which a streamed body does
+                // not have before it is read.
+                throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "A signed upload over "
+                        + config.maxRequestBodyBytes() + " bytes requires x-amz-content-sha256");
+            }
             S3Authenticator.S3Auth auth = authenticator.authenticate(request);
             S3Action action = S3Router.route(method, parts.bucket(), parts.key(), queryNames);
             access.authorize(action, parts, auth.principal());
@@ -486,6 +509,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             copyObject(ctx, request, parts, copySource, requestId, auth);
             return;
         }
+        if (uploadBody != null) {
+            streamedPut(ctx, request, parts, requestId, auth);
+            return;
+        }
         VerifiedUpload verified = verifiedUpload(request, auth);
         S3Authenticator.VerifiedPayload upload = verified.payload();
         byte[] body = upload.payload();
@@ -515,6 +542,34 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         r.headers().set(HttpHeaderNames.ETAG,
                 verified.md5() != null ? Etag.ofMd5(verified.md5()) : Etag.ofBody(body));
         echoChecksum(r, checksum);
+        send(ctx, request, r, requestId);
+    }
+
+    /**
+     * PutObject of a body larger than one frame (#248): streamed to the key's owner while it is
+     * verified ({@link S3UploadBody}); the owner publishes it only after the body ended and every
+     * check passed.
+     */
+    private void streamedPut(ChannelHandlerContext ctx, FullHttpRequest request, PathParts parts,
+                             String requestId, S3Authenticator.S3Auth auth) {
+        String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
+        if (contentType == null || contentType.isBlank()) {
+            contentType = "application/octet-stream";
+        }
+        Map<String, String> userMeta = userMetadata(request);
+        ObjectHeaders headers = objectHeaders(request);
+        CandyPrecondition precondition = S3Preconditions.destination(request.headers());
+        S3UploadBody upload = new S3UploadBody(uploadBody, request.headers(), auth,
+                config.maxUploadBodyBytes());
+        String storedType = contentType;
+        putIfAbsentAware(() -> {
+            store.putCandyStream(parts.bucket(), parts.key(), upload, storedType, userMeta,
+                    headers, ownerOf(auth), cannedGrantTexts(request), precondition);
+            return null;
+        });
+        FullHttpResponse r = empty(HttpResponseStatus.OK);
+        r.headers().set(HttpHeaderNames.ETAG, Etag.ofMd5(upload.md5()));
+        echoChecksum(r, upload.echo());
         send(ctx, request, r, requestId);
     }
 
@@ -983,6 +1038,17 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         String copySource = request.headers().get("x-amz-copy-source");
         if (copySource != null && !copySource.isBlank()) {
             uploadPartCopy(ctx, request, parts, uploadId, partNumber, copySource, requestId, auth);
+            return;
+        }
+        if (uploadBody != null) {
+            S3UploadBody streamed = new S3UploadBody(uploadBody, request.headers(), auth,
+                    config.maxUploadBodyBytes());
+            PartUploadInfo info = store.uploadPartStream(parts.bucket(), parts.key(), uploadId,
+                    partNumber, streamed);
+            FullHttpResponse r = empty(HttpResponseStatus.OK);
+            r.headers().set(HttpHeaderNames.ETAG, '"' + Etag.unquoted(info) + '"');
+            echoChecksum(r, streamed.echo());
+            send(ctx, request, r, requestId);
             return;
         }
         S3Authenticator.VerifiedPayload upload = verifiedPayload(request, auth);
@@ -1495,7 +1561,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                       String requestId, boolean headOnly) {
         response.headers().set("x-amz-request-id", requestId);
         response.headers().set(HttpHeaderNames.SERVER, "Candybox");
-        boolean keepAlive = HttpUtil.isKeepAlive(request);
+        // A streamed upload answered before its body was read (an error) closes the connection
+        // once the client has sent the rest, which is discarded unread.
+        S3StreamingBody unread = uploadBody != null && !uploadBody.isComplete() ? uploadBody : null;
+        boolean keepAlive = HttpUtil.isKeepAlive(request) && unread == null;
         if (response.status().equals(HttpResponseStatus.NOT_MODIFIED)) {
             // A 304 has no body and must not declare a length other than the 200's (RFC 9110 §8.6).
             response.content().clear();
@@ -1510,6 +1579,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         if (keepAlive) {
             response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
             ctx.writeAndFlush(response);
+        } else if (unread != null) {
+            response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+            closing = true;
+            abandon();
+            unread.discard();
+            ctx.writeAndFlush(response).addListener(
+                    f -> unread.received().whenComplete((v, t) -> ctx.channel().close()));
         } else {
             response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
             ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);

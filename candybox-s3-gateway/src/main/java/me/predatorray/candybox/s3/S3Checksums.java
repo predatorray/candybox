@@ -66,20 +66,28 @@ final class S3Checksums {
 
         /** The raw digest of {@code data}. */
         byte[] digest(byte[] data) {
+            Hasher hasher = newHasher();
+            hasher.update(data, 0, data.length);
+            return hasher.digest();
+        }
+
+        /** An incremental digest, for bodies that are verified while they stream. */
+        Hasher newHasher() {
             return switch (this) {
                 case CRC32 -> {
                     CRC32 crc = new CRC32();
-                    crc.update(data);
-                    yield intBytes((int) crc.getValue());
+                    yield hasher(crc::update, () -> intBytes((int) crc.getValue()));
                 }
                 case CRC32C -> {
                     CRC32C crc = new CRC32C();
-                    crc.update(data);
-                    yield intBytes((int) crc.getValue());
+                    yield hasher(crc::update, () -> intBytes((int) crc.getValue()));
                 }
-                case CRC64NVME -> longBytes(Crc64Nvme.of(data));
-                case SHA1 -> messageDigest("SHA-1", data);
-                case SHA256 -> messageDigest("SHA-256", data);
+                case CRC64NVME -> {
+                    Crc64Nvme crc = new Crc64Nvme();
+                    yield hasher(crc::update, () -> longBytes(crc.value()));
+                }
+                case SHA1 -> messageDigestHasher("SHA-1");
+                case SHA256 -> messageDigestHasher("SHA-256");
             };
         }
 
@@ -113,6 +121,41 @@ final class S3Checksums {
         }
     }
 
+    /** An incremental digest of a body. */
+    interface Hasher {
+        void update(byte[] data, int off, int len);
+
+        byte[] digest();
+    }
+
+    private interface Updater {
+        void update(byte[] data, int off, int len);
+    }
+
+    private static Hasher hasher(Updater updater, java.util.function.Supplier<byte[]> digest) {
+        return new Hasher() {
+            @Override
+            public void update(byte[] data, int off, int len) {
+                updater.update(data, off, len);
+            }
+
+            @Override
+            public byte[] digest() {
+                return digest.get();
+            }
+        };
+    }
+
+    static Hasher messageDigestHasher(String algorithm) {
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance(algorithm);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(algorithm + " is a mandatory JDK algorithm", e);
+        }
+        return hasher(md::update, md::digest);
+    }
+
     /** A verified (or server-computed) checksum to echo back in the response. */
     record Echo(Algorithm algorithm, String value) {
     }
@@ -144,11 +187,32 @@ final class S3Checksums {
                     "The Content-MD5 you specified was invalid.");
         }
         byte[] actual = messageDigest("MD5", body);
+        verifyContentMd5(expected, actual);
+        return actual;
+    }
+
+    /**
+     * {@link #verifyContentMd5Digest} against an already computed MD5 {@code actual} of a streamed
+     * body; does nothing when there is no {@code Content-MD5}.
+     */
+    static void verifyContentMd5(HttpHeaders headers, java.util.function.Supplier<byte[]> actual) {
+        String header = headers.get(CONTENT_MD5);
+        if (header == null) {
+            return;
+        }
+        byte[] expected = decodeBase64(header);
+        if (expected == null || expected.length != 16) {
+            throw new S3Exception(S3ErrorCode.INVALID_DIGEST,
+                    "The Content-MD5 you specified was invalid.");
+        }
+        verifyContentMd5(expected, actual.get());
+    }
+
+    private static void verifyContentMd5(byte[] expected, byte[] actual) {
         if (!MessageDigest.isEqual(expected, actual)) {
             throw new S3Exception(S3ErrorCode.BAD_DIGEST,
                     "The Content-MD5 you specified did not match what we received.");
         }
-        return actual;
     }
 
     /**
@@ -162,6 +226,16 @@ final class S3Checksums {
      * {@code x-amz-trailer} declares an algorithm whose value is missing.
      */
     static Echo verifyUploadHeaders(HttpHeaders headers, byte[] body, Map<String, String> trailers) {
+        return verifyUploadHeaders(headers, a -> a.digest(body), trailers);
+    }
+
+    /**
+     * {@link #verifyUploadHeaders(HttpHeaders, byte[], Map)} with the body's digests supplied by
+     * {@code digestOf} (for a streamed body, whose digests were computed as it went by).
+     */
+    static Echo verifyUploadHeaders(HttpHeaders headers,
+                                    java.util.function.Function<Algorithm, byte[]> digestOf,
+                                    Map<String, String> trailers) {
         List<Echo> supplied = new ArrayList<>(1);
         for (Algorithm a : Algorithm.values()) {
             String value = headers.get(a.headerName());
@@ -181,7 +255,7 @@ final class S3Checksums {
         }
         Echo echo = supplied.isEmpty() ? null : supplied.get(0);
         if (echo != null && headers.contains(echo.algorithm().headerName())) {
-            verify(echo.algorithm(), echo.value(), body, "header");
+            verify(echo.algorithm(), echo.value(), digestOf, "header");
         }
 
         String declaredTrailer = headers.get(TRAILER);
@@ -219,10 +293,16 @@ final class S3Checksums {
      * body against the unframed {@code payload}.
      */
     static void verifyTrailers(Map<String, String> trailers, byte[] payload) {
+        verifyTrailers(trailers, a -> a.digest(payload));
+    }
+
+    /** {@link #verifyTrailers(Map, byte[])} with the payload's digests supplied by {@code digestOf}. */
+    static void verifyTrailers(Map<String, String> trailers,
+                               java.util.function.Function<Algorithm, byte[]> digestOf) {
         for (Map.Entry<String, String> trailer : trailers.entrySet()) {
             Algorithm algorithm = Algorithm.fromHeaderName(trailer.getKey());
             if (algorithm != null) {
-                verify(algorithm, trailer.getValue(), payload, "trailer");
+                verify(algorithm, trailer.getValue(), digestOf, "trailer");
             }
         }
     }
@@ -233,13 +313,15 @@ final class S3Checksums {
         return decoded == null || decoded.length != algorithm.digestBytes ? null : decoded;
     }
 
-    private static void verify(Algorithm algorithm, String value, byte[] body, String where) {
+    private static void verify(Algorithm algorithm, String value,
+                               java.util.function.Function<Algorithm, byte[]> digestOf,
+                               String where) {
         byte[] expected = decodeChecksum(algorithm, value);
         if (expected == null) {
             throw new S3Exception(S3ErrorCode.INVALID_REQUEST,
                     "Value for " + algorithm.headerName() + " " + where + " is invalid.");
         }
-        if (!MessageDigest.isEqual(expected, algorithm.digest(body))) {
+        if (!MessageDigest.isEqual(expected, digestOf.apply(algorithm))) {
             throw new S3Exception(S3ErrorCode.BAD_DIGEST, "The " + algorithm.name()
                     + " you specified did not match the calculated checksum.");
         }
@@ -295,15 +377,27 @@ final class S3Checksums {
             }
         }
 
-        private Crc64Nvme() {
+        private long crc = -1L;
+
+        Crc64Nvme() {
+        }
+
+        void update(byte[] data, int off, int len) {
+            long c = crc;
+            for (int i = off; i < off + len; i++) {
+                c = TABLE[(int) ((c ^ data[i]) & 0xff)] ^ (c >>> 8);
+            }
+            crc = c;
+        }
+
+        long value() {
+            return ~crc;
         }
 
         static long of(byte[] data) {
-            long crc = -1L;
-            for (byte b : data) {
-                crc = TABLE[(int) ((crc ^ b) & 0xff)] ^ (crc >>> 8);
-            }
-            return ~crc;
+            Crc64Nvme crc = new Crc64Nvme();
+            crc.update(data, 0, data.length);
+            return crc.value();
         }
     }
 }

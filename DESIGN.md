@@ -275,6 +275,22 @@ consults range tombstones across all tables rather than pruning by point range.
 
 - **put**: validate → stream bytes into Syrups (`SyrupManager`) → stamp HLC → build `CandyLocator` →
   append to WAL → apply to memtable (LWW). Auto-flush when the memtable exceeds its byte threshold.
+- **streamed put / part** (#248): a body larger than one frame arrives as `STREAM_BEGIN` (key,
+  the PUT fields including the standard object headers, or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
+  4 MiB from the client by default) and `STREAM_COMMIT` (total length), or `STREAM_ABORT`. The
+  owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most 256 per node, aborted after
+  5 minutes idle). Each append takes the partition write lock only while it writes whole 1 MiB
+  chunks to the open Syrup (`SyrupManager.Stream`); a remainder under one chunk waits in memory,
+  so every chunk but the last is full and the object reads and range-reads like a single PUT.
+  Other writes may interleave in the same Syrup, so a stream can have several segments per Syrup.
+  The running CRC32C and MD5 cover the whole body. Commit is the ordinary put (precondition,
+  HLC, WAL, memtable) or part upsert (manifest edit) under the write lock. While open, a stream's
+  Syrups count as referenced (`referencedSyrups`, `heldSyrups`); after an abort, a failed commit or
+  an idle expiry they are ordinary orphan candidates. A stream is bound to the engine, Box, key and
+  principal that opened it; an append at the wrong offset, a commit of the wrong length, or a
+  request after a handover (a new engine) aborts it, and the client gets the retriable
+  `UnknownStream` error. Streams are in memory only, so a node restart loses them; their bytes are
+  unreferenced, like those of a put that failed midway.
 - **delete**: stamp HLC → write a DELETE tombstone the same way.
 - **flush**: seal the memtable into a new L0 SSTable, record referenced Syrups + the rotated WAL id in
   one `ManifestEdit`, open a reader for the new table. Handover flushes a non-empty WAL replay the
@@ -757,6 +773,8 @@ inspection details.
 | Multipart upload TTL | 7 days | sweeper auto-aborts; `multipart.upload.ttl.millis` |
 | Max Candy size | unlimited (`maxCandySizeBytes=0`) | configurable |
 | Max protocol frame | 16 MiB + 64 KiB | `FrameCodec`, rejected before allocation; 64 KiB reserved for metadata |
+| S3 single PUT / part body | `s3.max-object-bytes` (5 GiB) | gateway; bodies over one frame are streamed in 4 MiB appends |
+| Open streamed uploads per node | 256, aborted after 5 min idle | `StreamedUploads`; more are refused with `BUSY` |
 
 Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/2, Syrup 3/2/2**
 (`QuorumConfig`).
@@ -788,7 +806,7 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 | Box ACL cache TTL (gateway, node) | 5 s | Keeps per-request authorization off ZooKeeper. Nodes answer `GetBoxAcl` uncached. A gateway invalidates its own entry on S3 CreateBucket, DeleteBucket and PutBucketAcl, and `TtlCache` never publishes a load that an invalidation raced. So later requests through the gateway that made a change see it, except that a ZooKeeper read lagging the write can itself be cached for up to the TTL. Other gateway replicas, and node-side authorization of native clients on a node that did not make the change, may apply the previous ACL (including a deleted Box's previous owner) for up to the TTL. Bucket existence is checked directly, not through this cache. |
 | Continuation token | `lastKey` | `lastKey` alone resumes a range/reverse scan, exclusive in the scan direction. |
 | LWW tiebreaker | `nodeId` (locked) | Deterministic, coordination-free. |
-| TCP opcodes | incl. dedicated `RESPONSE_BUSY` and `RESPONSE_MOVED`, plus the cross-partition zero-copy ops `GET_CANDY_LOCATOR` / `PREPARE_RENAME` / `ZERO_COPY_PUT` / `COMPLETE_RENAME` and response `RESPONSE_CANDY_LOCATOR` | Backpressure, re-routing, and the cross-partition locator relay are first-class signals. |
+| TCP opcodes | incl. dedicated `RESPONSE_BUSY` and `RESPONSE_MOVED`, plus the cross-partition zero-copy ops `GET_CANDY_LOCATOR` / `PREPARE_RENAME` / `ZERO_COPY_PUT` / `COMPLETE_RENAME` and response `RESPONSE_CANDY_LOCATOR`, and the streamed-upload ops `STREAM_BEGIN` / `STREAM_APPEND` / `STREAM_COMMIT` / `STREAM_ABORT` with response `RESPONSE_STREAM_BEGIN` (new opcodes; an older node drops the connection, so upgrade nodes before gateways) | Backpressure, re-routing, and the cross-partition locator relay are first-class signals. |
 
 ## 12. Current design limits
 
@@ -797,13 +815,22 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   is temporarily unavailable during fencing, replay, and publication.
 - **Owner-local reads and compaction.** The partition owner serves reads and produces and commits
   compactions. Coordination callers poll for ownership and membership changes.
-- **Buffered native TCP.** Native PUT, GET, and UploadPart carry data in one frame (16 MiB of data
-  by default). A native GET that exceeds the frame limit requires range reads. The S3 gateway
+- **Buffered native TCP, except streamed uploads.** Native PUT, GET, and UploadPart carry data in
+  one frame (16 MiB of data by default); `CandyboxClient.putCandyStream` / `uploadPartStream` send
+  larger bodies as a streamed upload (§6). A native GET that exceeds the frame limit requires range
+  reads. The S3 gateway
   streams large HTTP GET responses using native range reads sized to fit one frame and capped at
   8 MiB per slice. It checks each slice against the initial HEAD's object length and CRC32C and
   closes the connection if a later
-  slice detects changed content after streaming has started. S3 single PUT and each multipart
-  part still obey the configured frame limit.
+  slice detects changed content after streaming has started. An S3 PutObject or UploadPart body
+  larger than one frame (up to `s3.max-object-bytes`) is not aggregated: `S3UploadStreamer` hands
+  it to the handler as a stream that buffers at most about 1 MiB per connection (reading from the
+  socket pauses above that), and the handler forwards it as a streamed upload while it verifies
+  the framing, signatures, `x-amz-content-sha256`, `Content-MD5` and checksums. The commit is sent
+  only after the whole body passed, so a failed check publishes nothing. Gateway memory per such
+  upload is the socket buffer plus one 4 MiB append; latency is one synchronous node round trip
+  (with its BookKeeper writes) per 4 MiB. A signed upload of this size must send
+  `x-amz-content-sha256`, and a checksum trailer must be declared in `x-amz-trailer`.
 - **Same-Box copies.** CopyObject and UploadPartCopy are intra-Box operations. Copy and rename
   share Syrup segments (§6). UploadPartCopy buffers the source slice and writes a fresh part.
   The S3 gateway decodes `x-amz-copy-source` once (bucket/key split on the raw value) and
