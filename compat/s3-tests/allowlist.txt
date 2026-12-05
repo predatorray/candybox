@@ -6,8 +6,8 @@
 #     compat/s3-tests/run.sh
 #
 # suite ref : 5522d1c (5522d1c)
-# endpoint  : http://127.0.0.1:19747
-# calibrated: 2026-12-02T12:28:47Z
+# endpoint  : http://127.0.0.1:19743
+# calibrated: 2026-12-02T17:14:38Z
 #
 s3tests/functional/test_s3.py::test_100_continue_error_retry
 s3tests/functional/test_s3.py::test_abort_multipart_upload
@@ -133,10 +133,14 @@ s3tests/functional/test_s3.py::test_encryption_sse_c_multipart_invalid_chunks_1
 s3tests/functional/test_s3.py::test_encryption_sse_c_multipart_invalid_chunks_2
 s3tests/functional/test_s3.py::test_encryption_sse_c_no_key
 s3tests/functional/test_s3.py::test_encryption_sse_c_no_md5
+s3tests/functional/test_s3.py::test_get_object_ifmatch_failed
 s3tests/functional/test_s3.py::test_get_object_ifmatch_good
+s3tests/functional/test_s3.py::test_get_object_ifmodifiedsince_failed
 s3tests/functional/test_s3.py::test_get_object_ifmodifiedsince_good
 s3tests/functional/test_s3.py::test_get_object_ifnonematch_failed
+s3tests/functional/test_s3.py::test_get_object_ifnonematch_good
 s3tests/functional/test_s3.py::test_get_object_ifunmodifiedsince_failed
+s3tests/functional/test_s3.py::test_get_object_ifunmodifiedsince_good
 s3tests/functional/test_s3.py::test_list_buckets_anonymous
 s3tests/functional/test_s3.py::test_list_buckets_bad_auth
 s3tests/functional/test_s3.py::test_list_buckets_invalid_auth

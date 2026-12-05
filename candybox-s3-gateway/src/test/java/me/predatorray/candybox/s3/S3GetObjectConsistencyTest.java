@@ -80,6 +80,38 @@ class S3GetObjectConsistencyTest {
     }
 
     @Test
+    void replacementBeforeFirstSliceReevaluatesIfMatchAndReturns412() {
+        String pinned = Etag.ofBody(original);
+        store.beforeRange = range -> {
+            if (store.rangeCalls == 1) {
+                replace(bytes(original.length, 2));
+            }
+        };
+        Response response = get("bytes=0-4999", h -> h.set("If-Match", pinned));
+        assertError(response, 412, "PreconditionFailed");
+        assertThat(response.text()).contains("<Condition>If-Match</Condition>");
+        assertThat(store.headCalls).isEqualTo(2);
+        assertThat(store.rangeCalls).isEqualTo(1);
+    }
+
+    @Test
+    void ifMatchKeepsAMultiSliceRangeToTheSameContent() {
+        String pinned = Etag.ofBody(original);
+        store.beforeRange = range -> {
+            if (store.rangeCalls == 3) {
+                replace(bytes(original.length, 2));
+            }
+        };
+        Response response = get("bytes=500-4499", h -> h.set("If-Match", pinned));
+        assertThat(response.status).isEqualTo(206);
+        assertThat(response.etag).isEqualTo(pinned);
+        // The stream is cut at the change instead of mixing in bytes of the new version.
+        assertThat(response.complete).isFalse();
+        assertThat(response.open).isFalse();
+        assertThat(response.body).isEqualTo(Arrays.copyOfRange(original, 500, 500 + 2 * CHUNK_BYTES));
+    }
+
+    @Test
     void repeatedReplacementExhaustsThreeAttemptsBeforeReturning503() {
         store.beforeRange = range -> replace(bytes(original.length, store.rangeCalls + 1));
         Response response = get(null);
@@ -204,6 +236,10 @@ class S3GetObjectConsistencyTest {
     }
 
     private Response get(String range) {
+        return get(range, h -> { });
+    }
+
+    private Response get(String range, Consumer<io.netty.handler.codec.http.HttpHeaders> headers) {
         Properties properties = new Properties();
         properties.setProperty("zookeeper.connect", "unused:2181");
         properties.setProperty("max.frame.size.bytes",
@@ -216,6 +252,7 @@ class S3GetObjectConsistencyTest {
             if (range != null) {
                 request.headers().set(HttpHeaderNames.RANGE, range);
             }
+            headers.accept(request.headers());
             channel.writeInbound(request);
             // EmbeddedChannel executes the queued stream continuations deterministically.
             int previousSize;
