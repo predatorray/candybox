@@ -35,9 +35,30 @@ import me.predatorray.candybox.client.CandyboxClient.RangeBytes;
 final class CandyboxClientStore implements CandyStore, AutoCloseable {
 
     private final CandyboxClient client;
+    /** Bytes per streamed-upload frame: what fits in one node frame, at most the client default. */
+    private final int streamChunkBytes;
 
     CandyboxClientStore(CandyboxClient client) {
+        this(client, CandyboxClient.STREAM_CHUNK_BYTES);
+    }
+
+    CandyboxClientStore(CandyboxClient client, int streamChunkBytes) {
         this.client = client;
+        this.streamChunkBytes = streamChunkBytes;
+    }
+
+    @Override
+    public void putCandyStream(String box, String key, java.io.InputStream data,
+                               String contentType, Map<String, String> userMetadata, String owner,
+                               List<String> grants, CandyPrecondition precondition) {
+        client.putCandyStream(box, key, data, contentType, userMetadata, null, owner, grants,
+                precondition, streamChunkBytes);
+    }
+
+    @Override
+    public PartUploadInfo uploadPartStream(String box, String key, String uploadId,
+                                           int partNumber, java.io.InputStream data) {
+        return client.uploadPartStream(box, key, uploadId, partNumber, data, streamChunkBytes);
     }
 
     @Override

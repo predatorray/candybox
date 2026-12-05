@@ -87,6 +87,32 @@ interface CandyStore {
     }
 
     /** Rejects a precondition a store cannot enforce atomically (never silently ignore one). */
+    /**
+     * Streamed put of a body that may be larger than one node frame (#248). {@code data} is read
+     * to its end before anything is published, and a {@code RuntimeException} it throws (a failed
+     * checksum, a body over the limit) aborts the put. The default buffers the body and calls
+     * {@link #putCandy(String, String, byte[], String, Map, String, List, CandyPrecondition)}.
+     */
+    default void putCandyStream(String box, String key, java.io.InputStream data,
+                                String contentType, Map<String, String> userMetadata, String owner,
+                                List<String> grants, CandyPrecondition precondition) {
+        putCandy(box, key, readAll(data), contentType, userMetadata, owner, grants, precondition);
+    }
+
+    /** Streamed {@link #uploadPart}, with the same contract as {@link #putCandyStream}. */
+    default PartUploadInfo uploadPartStream(String box, String key, String uploadId,
+                                            int partNumber, java.io.InputStream data) {
+        return uploadPart(box, key, uploadId, partNumber, readAll(data));
+    }
+
+    private static byte[] readAll(java.io.InputStream data) {
+        try {
+            return data.readAllBytes();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     private static void requireUnconditional(CandyPrecondition... preconditions) {
         for (CandyPrecondition p : preconditions) {
             if (p != null && !p.isNone()) {
