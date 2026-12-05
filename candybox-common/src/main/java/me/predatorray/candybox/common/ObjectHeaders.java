@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import me.predatorray.candybox.common.exception.LimitExceededException;
 import me.predatorray.candybox.common.exception.SerializationException;
+import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.common.serial.BinaryReader;
 import me.predatorray.candybox.common.serial.BinaryWriter;
 
@@ -102,13 +103,34 @@ public record ObjectHeaders(Map<String, String> values) {
         return total;
     }
 
-    /** Throws {@link LimitExceededException} when the headers exceed {@link #MAX_BYTES}. */
-    public void checkSize() {
+    /**
+     * Checks the headers a write would store: {@link LimitExceededException} when they exceed
+     * {@link #MAX_BYTES}, {@link ValidationException} when a value contains a control character
+     * other than horizontal tab (CR and LF included), which no HTTP response could carry.
+     */
+    public void validate() {
         long size = byteSize();
         if (size > MAX_BYTES) {
             throw new LimitExceededException("Object headers are " + size
                     + " bytes, exceed limit of " + MAX_BYTES);
         }
+        for (Map.Entry<String, String> e : values.entrySet()) {
+            if (!isValidHeaderValue(e.getValue())) {
+                throw new ValidationException("Object header " + e.getKey()
+                        + " contains a control character");
+            }
+        }
+    }
+
+    /** Whether {@code value} can be sent as an HTTP header value: no control character but tab. */
+    public static boolean isValidHeaderValue(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 && c != '\t' || c == 0x7f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Writes {@code varint count, {string name, string value}...} in name order. */

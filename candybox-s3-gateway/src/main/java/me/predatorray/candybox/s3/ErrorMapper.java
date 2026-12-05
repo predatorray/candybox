@@ -63,7 +63,8 @@ final class ErrorMapper {
         }
         if (t instanceof LimitExceededException e) {
             String msg = lower(e.getMessage());
-            S3ErrorCode code = msg.contains("key") ? S3ErrorCode.KEY_TOO_LONG : S3ErrorCode.ENTITY_TOO_LARGE;
+            S3ErrorCode code = msg.contains("object headers") ? S3ErrorCode.METADATA_TOO_LARGE
+                    : msg.contains("key") ? S3ErrorCode.KEY_TOO_LONG : S3ErrorCode.ENTITY_TOO_LARGE;
             return new S3Exception(code, e.getMessage(), e);
         }
         if (t instanceof ValidationException e) {
@@ -123,7 +124,8 @@ final class ErrorMapper {
                     ? S3ErrorCode.INVALID_RANGE
                     : lower(message).contains("invalidpart") ? S3ErrorCode.INVALID_PART
                     : S3ErrorCode.INVALID_ARGUMENT;
-            case "LimitExceededException" -> S3ErrorCode.ENTITY_TOO_LARGE;
+            case "LimitExceededException" -> lower(message).contains("object headers")
+                    ? S3ErrorCode.METADATA_TOO_LARGE : S3ErrorCode.ENTITY_TOO_LARGE;
             case "UnsupportedOperation" -> S3ErrorCode.NOT_IMPLEMENTED;
             case "ProtocolError" -> S3ErrorCode.INVALID_REQUEST;
             // The client collapses a server NotFoundResponse to the bare message "Not found"; in the S3

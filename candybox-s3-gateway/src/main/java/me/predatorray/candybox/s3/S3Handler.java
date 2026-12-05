@@ -939,6 +939,12 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         decoder.parameters().forEach((name, values) -> {
             String header = RESPONSE_OVERRIDES.get(name);
             if (header != null && !values.isEmpty()) {
+                // A CR/LF or other control character cannot go into a response header; refuse it
+                // here as a client error rather than fail while writing the response.
+                if (!ObjectHeaders.isValidHeaderValue(values.get(0))) {
+                    throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "The " + name
+                            + " value contains a control character.");
+                }
                 overrides.put(header, values.get(0));
             }
         });
@@ -1375,7 +1381,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
         ObjectHeaders headers = new ObjectHeaders(values);
         if (headers.byteSize() > ObjectHeaders.MAX_BYTES) {
-            throw new S3Exception(S3ErrorCode.INVALID_ARGUMENT, "The standard object headers"
+            throw new S3Exception(S3ErrorCode.METADATA_TOO_LARGE, "The standard object headers"
                     + " exceed " + ObjectHeaders.MAX_BYTES + " bytes");
         }
         return headers;

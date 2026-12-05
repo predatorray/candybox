@@ -177,11 +177,21 @@ headers. Upgrade every node before the gateways. An upgraded gateway sends PUTs 
 CreateMultipartUploads that carry headers, and every CopyObject with
 `x-amz-metadata-directive: REPLACE`, with request body version 5, which older nodes reject with an
 error instead of dropping or keeping the wrong headers; requests without headers are unchanged.
-The headers total at most 8 KiB per object (fixed, enforced by the client and the node). A
-multipart upload created with headers is recorded in manifest format v9 (other edits stay v8);
-before rolling a node binary back to one that predates this change, complete or abort such
-uploads and let an upgraded owner checkpoint the partition (a handover does), or the older binary
-fails to recover it with "Unsupported ManifestEdit version: 9".
+The headers total at most 8 KiB per object (fixed, enforced by the client and the node; the
+gateway answers `400 MetadataTooLarge`). A multipart upload created with headers is recorded in
+manifest format v9 (other edits stay v8). A node logs at INFO when it writes a v9 edit to a
+manifest ledger or replays one with v9 edits. A binary that predates this change cannot recover a
+partition whose current manifest ledger holds a v9 edit; it fails with "Unsupported ManifestEdit
+version: 9" (no data is lost, and an upgraded node recovers the partition). To roll nodes back:
+
+1. Roll the S3 gateways (and native clients that send headers) back first, so no new
+   CreateMultipartUpload carries headers.
+2. List in-flight uploads (`ListMultipartUploads`) and complete or abort those created with
+   headers. Otherwise they linger until the multipart TTL (seven days by default).
+3. Rolling-restart the upgraded nodes, so every partition is handed over between upgraded owners.
+   A handover writes a fresh manifest whose checkpoint no longer holds those uploads, so it is v8
+   again. Partitions that never logged a v9 edit can skip this step.
+4. Roll the nodes back.
 
 Manifest records use format v8 (v9 only for edits adding a multipart upload with object headers);
 upgraded readers still accept v2–v8. Binaries older than the

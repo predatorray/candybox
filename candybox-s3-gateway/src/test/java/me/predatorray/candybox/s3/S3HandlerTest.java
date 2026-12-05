@@ -1049,6 +1049,34 @@ class S3HandlerTest {
     }
 
     @Test
+    void responseOverrideWithAControlCharacterIsInvalidArgumentNotA500() {
+        put("/photos");
+        put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8), null);
+        for (String uri : List.of("/photos/doc.txt?response-content-disposition=a%0d%0aX-Injected:1",
+                "/photos/doc.txt?response-cache-control=a%00b")) {
+            for (Response r : List.of(get(uri), head(uri))) {
+                assertThat(r.status).as(uri).isEqualTo(400);
+                assertThat(r.header("X-Injected")).isNull();
+            }
+            assertThat(get(uri).body).contains("<Code>InvalidArgument</Code>");
+        }
+        // A tab is a legal header-value character.
+        Response tab = get("/photos/doc.txt?response-content-disposition=a%09b");
+        assertThat(tab.status).isEqualTo(200);
+        assertThat(tab.header("Content-Disposition")).isEqualTo("a\tb");
+    }
+
+    @Test
+    void oversizedStandardHeadersAreMetadataTooLarge() {
+        put("/photos");
+        Response r = put("/photos/big.txt", "x".getBytes(StandardCharsets.UTF_8),
+                h -> h.set("Content-Disposition", "y".repeat(ObjectHeaders.MAX_BYTES)));
+        assertThat(r.status).isEqualTo(400);
+        assertThat(r.body).contains("<Code>MetadataTooLarge</Code>");
+        assertThat(get("/photos/big.txt").status).isEqualTo(404);
+    }
+
+    @Test
     void notModifiedRepeatsCacheControlAndExpires() {
         put("/photos");
         put("/photos/doc.txt", "body".getBytes(StandardCharsets.UTF_8),

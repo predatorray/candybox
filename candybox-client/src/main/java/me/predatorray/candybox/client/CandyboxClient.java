@@ -307,7 +307,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
-        ObjectHeaders.orEmpty(headers).checkSize();
+        ObjectHeaders.orEmpty(headers).validate();
         Validation.checkCandySize(data.length, limits);
         expectOk(callKey(box, key, new Message.PutCandyRequest(BoxName.of(box).value(),
                 candyKey.value(), contentType, userMetadata == null ? Map.of() : userMetadata,
@@ -479,7 +479,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
-        ObjectHeaders.orEmpty(headers).checkSize();
+        ObjectHeaders.orEmpty(headers).validate();
         Message response = callKey(box, key, new Message.CreateMultipartUploadRequest(
                 BoxName.of(box).value(), candyKey.value(), contentType,
                 userMetadata == null ? Map.of() : userMetadata, headers));
@@ -729,7 +729,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         List<String> g = grants == null ? List.of() : grants;
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, limits);
-            ObjectHeaders.orEmpty(headers).checkSize();
+            ObjectHeaders.orEmpty(headers).validate();
         }
         Message.MetadataReplacement replacement = userMetadata == null ? null
                 : new Message.MetadataReplacement(contentType, userMetadata, headers);

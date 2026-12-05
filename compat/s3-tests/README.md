@@ -70,12 +70,14 @@ PutObject (header-signed or presigned) or CreateMultipartUpload (applied at
 completion), and returned on GET and HEAD. Values are kept verbatim (`Expires` is
 not reparsed). `aws-chunked`, the streaming-upload framing, is dropped from
 `Content-Encoding`. CopyObject keeps the source's headers with `COPY` and takes
-the request's (possibly none) with `REPLACE`. Together they are limited to 8 KiB.
+the request's (possibly none) with `REPLACE`. Together they are limited to 8 KiB
+(`400 MetadataTooLarge`).
 `x-amz-website-redirect-location` is not stored. GetObject and HeadObject honour
 `response-content-type`, `response-content-language`, `response-expires`,
 `response-cache-control`, `response-content-disposition` and
 `response-content-encoding`, which replace the corresponding response header
-without changing the object. As on AWS, an unsigned (anonymous) request that uses
+without changing the object; a value with a control character (such as CR or
+LF) is `400 InvalidArgument`. As on AWS, an unsigned (anonymous) request that uses
 them gets `400 InvalidRequest` when the gateway verifies signatures; with
 authentication disabled every request is anonymous and they are honoured. Nodes
 must be upgraded before gateways: an older node rejects writes carrying these

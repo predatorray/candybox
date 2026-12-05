@@ -33,6 +33,7 @@ import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.auth.ObjectAcl;
 import me.predatorray.candybox.common.exception.LimitExceededException;
 import me.predatorray.candybox.common.exception.SerializationException;
+import me.predatorray.candybox.common.exception.ValidationException;
 import org.junit.jupiter.api.Test;
 
 /** Locator v4 extension field 2: the standard object headers (#244). */
@@ -149,11 +150,19 @@ class CandyLocatorHeadersFormatTest {
         big.put(ObjectHeaders.CONTENT_DISPOSITION, "x".repeat(ObjectHeaders.MAX_BYTES
                 - ObjectHeaders.CONTENT_DISPOSITION.length()));
         ObjectHeaders atLimit = new ObjectHeaders(big);
-        atLimit.checkSize();
+        atLimit.validate();
         big.put(ObjectHeaders.CACHE_CONTROL, "y");
-        assertThatThrownBy(() -> new ObjectHeaders(big).checkSize())
+        assertThatThrownBy(() -> new ObjectHeaders(big).validate())
                 .isInstanceOf(LimitExceededException.class);
         assertThatThrownBy(() -> new ObjectHeaders(Map.of("Cache-Control", "x")))
                 .isInstanceOf(IllegalArgumentException.class);
+        // Values that no HTTP response could carry are refused before they are stored.
+        for (String bad : List.of("a\r\nX: 1", "a\nb", "a\u0000b", "a\u007fb")) {
+            assertThatThrownBy(() -> new ObjectHeaders(Map.of(ObjectHeaders.EXPIRES, bad)).validate())
+                    .as(bad).isInstanceOf(ValidationException.class)
+                    .isNotInstanceOf(LimitExceededException.class);
+        }
+        new ObjectHeaders(Map.of(ObjectHeaders.CONTENT_DISPOSITION, "a\tb; filename=\"\u00e9.txt\""))
+                .validate();
     }
 }

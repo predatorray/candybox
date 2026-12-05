@@ -579,7 +579,7 @@ public final class BoxEngine implements AutoCloseable {
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
-        objectHeaders.checkSize();
+        objectHeaders.validate();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
@@ -647,7 +647,7 @@ public final class BoxEngine implements AutoCloseable {
         Validation.checkCandyKey(key, config.sizeLimits());
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
-        objectHeaders.checkSize();
+        objectHeaders.validate();
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         lock.writeLock().lock();
         try {
@@ -1162,7 +1162,7 @@ public final class BoxEngine implements AutoCloseable {
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
             newHeaders = ObjectHeaders.orEmpty(headers);
-            newHeaders.checkSize();
+            newHeaders.validate();
         }
         return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource,
                 CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition),
@@ -1385,7 +1385,7 @@ public final class BoxEngine implements AutoCloseable {
         Validation.checkCandyKey(dst, config.sizeLimits());
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
-        objectHeaders.checkSize();
+        objectHeaders.validate();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;

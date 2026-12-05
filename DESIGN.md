@@ -449,8 +449,12 @@ consults range tombstones across all tables rather than pruning by point range.
   that predates this change still reads locators with field 2 (keeping it opaque, so GET/HEAD
   through it omit the headers), but cannot recover a partition whose current manifest holds a v9
   edit, which exists only while a multipart upload created with headers is in flight (or until the
-  next checkpoint after it completes or is aborted): complete or abort such uploads, and let an
-  upgraded owner checkpoint (e.g. a handover), before rolling back.
+  next checkpoint after it completes or is aborted). The failure is loud and loses nothing. Roll
+  back in this order: gateways first (no new header-carrying uploads), then complete or abort such
+  uploads, then rolling-restart the upgraded nodes so each partition re-checkpoints between upgraded
+  owners (a handover writes a fresh v8 manifest), then roll the nodes back (OPERATIONS.md). A node
+  logs at INFO when it writes or replays a v9 manifest edit. Header values containing a control
+  character other than tab are rejected (`ValidationException`) before they are stored.
 
 The merged read path spans **all levels** (L0 plus the compaction-produced L1+); within a level keys
 are non-overlapping, while L0 tables may overlap, so L0 is consulted table-by-table. Under

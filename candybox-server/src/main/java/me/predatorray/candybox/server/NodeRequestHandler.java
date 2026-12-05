@@ -147,7 +147,6 @@ final class NodeRequestHandler implements RequestHandler {
         }
     }
 
-    /** Internal details stay in the server log; the reference lets operators find the failure. */
     /** The {@code headCandy}-shaped answer to a head, copy, rename or multipart completion. */
     private static Message.HeadCandyResponse headResponse(CandyMetadata meta) {
         return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
@@ -155,6 +154,7 @@ final class NodeRequestHandler implements RequestHandler {
                 meta.etag(), meta.headers());
     }
 
+    /** Internal details stay in the server log; the reference lets operators find the failure. */
     private static Message.ErrorResponse internalError(String errorType, RuntimeException cause) {
         String reference = UUID.randomUUID().toString();
         LOG.warn("Error handling request; reference={}", reference, cause);
@@ -617,7 +617,7 @@ final class NodeRequestHandler implements RequestHandler {
             Message.MetadataReplacement replacement = m.replacement();
             if (replacement != null) {
                 Validation.checkUserMetadata(replacement.userMetadata(), node.config().sizeLimits());
-                replacement.headers().checkSize();
+                replacement.headers().validate();
             }
             // The parts and a rename's ACL come from the source owner's relay, never from the client.
             LocatorRelay relay = consumableRelay(m, principal, engine);
