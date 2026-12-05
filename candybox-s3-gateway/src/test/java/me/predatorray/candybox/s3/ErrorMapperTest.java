@@ -78,6 +78,13 @@ class ErrorMapperTest {
                 .isEqualTo(S3ErrorCode.KEY_TOO_LONG);
         assertThat(ErrorMapper.toS3(new LimitExceededException("Candy size exceeds limit")).error())
                 .isEqualTo(S3ErrorCode.ENTITY_TOO_LARGE);
+        // Oversized standard object headers, from the client check or the node.
+        assertThat(ErrorMapper.toS3(new LimitExceededException(
+                "Object headers are 9000 bytes, exceed limit of 8192")).error())
+                .isEqualTo(S3ErrorCode.METADATA_TOO_LARGE);
+        assertThat(ErrorMapper.toS3(new CandyboxException(
+                "LimitExceededException: Object headers are 9000 bytes, exceed limit of 8192"))
+                .error()).isEqualTo(S3ErrorCode.METADATA_TOO_LARGE);
     }
 
     @Test

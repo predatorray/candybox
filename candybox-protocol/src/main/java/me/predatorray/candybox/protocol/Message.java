@@ -23,6 +23,7 @@ import java.util.Map;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 
 /**
  * The typed protocol messages, mapped to/from {@link Frame}s by {@link MessageCodec}. A sealed
@@ -115,9 +116,20 @@ public sealed interface Message {
     record PutCandyRequest(String box, String key, String contentType,
                            Map<String, String> userMetadata, String idempotencyToken,
                            byte[] data, String owner, List<String> grants,
-                           CandyPrecondition precondition) implements Message {
+                           CandyPrecondition precondition, ObjectHeaders headers)
+            implements Message {
         public PutCandyRequest {
             precondition = CandyPrecondition.orNone(precondition);
+            headers = ObjectHeaders.orEmpty(headers);
+        }
+
+        /** A put without standard object headers. */
+        public PutCandyRequest(String box, String key, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               byte[] data, String owner, List<String> grants,
+                               CandyPrecondition precondition) {
+            this(box, key, contentType, userMetadata, idempotencyToken, data, owner, grants,
+                    precondition, ObjectHeaders.EMPTY);
         }
 
         public Opcode opcode() {
@@ -194,12 +206,20 @@ public sealed interface Message {
     }
 
     /**
-     * The content type and user metadata a copy stamps instead of the source's (S3
-     * {@code x-amz-metadata-directive: REPLACE}). {@code userMetadata} is never null.
+     * The content type, user metadata and standard object headers a copy stamps instead of the
+     * source's (S3 {@code x-amz-metadata-directive: REPLACE}). {@code userMetadata} and
+     * {@code headers} are never null; empty headers clear the source's.
      */
-    record MetadataReplacement(String contentType, Map<String, String> userMetadata) {
+    record MetadataReplacement(String contentType, Map<String, String> userMetadata,
+                               ObjectHeaders headers) {
         public MetadataReplacement {
             userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+            headers = ObjectHeaders.orEmpty(headers);
+        }
+
+        /** A replacement without object headers (it clears the source's). */
+        public MetadataReplacement(String contentType, Map<String, String> userMetadata) {
+            this(contentType, userMetadata, ObjectHeaders.EMPTY);
         }
     }
 
@@ -356,8 +376,19 @@ public sealed interface Message {
 
     // ---- Multipart upload requests ---------------------------------------------------------
 
+    /** {@code headers} are the standard object headers the completed object is stored with. */
     record CreateMultipartUploadRequest(String box, String key, String contentType,
-                                        Map<String, String> userMetadata) implements Message {
+                                        Map<String, String> userMetadata, ObjectHeaders headers)
+            implements Message {
+        public CreateMultipartUploadRequest {
+            headers = ObjectHeaders.orEmpty(headers);
+        }
+
+        public CreateMultipartUploadRequest(String box, String key, String contentType,
+                                            Map<String, String> userMetadata) {
+            this(box, key, contentType, userMetadata, ObjectHeaders.EMPTY);
+        }
+
         public Opcode opcode() {
             return Opcode.CREATE_MULTIPART_UPLOAD;
         }
@@ -669,12 +700,24 @@ public sealed interface Message {
      * whole-object CRC32C of a single-part Candy, the CRC32C of the part CRCs of a multipart one)
      * and {@code partCount} the stored part count; a node that predates the count sends none and
      * it decodes as {@code 1}. {@code etag} is the stored S3 ETag, {@code null} for a Candy written
-     * before ETags were stored or from a node that predates them.
+     * before ETags were stored or from a node that predates them. {@code headers} are the stored
+     * standard object headers (empty from a node that predates them).
      */
     record HeadCandyResponse(long contentLength, String contentType,
                              Map<String, String> userMetadata, int crc32c, long createdAtMillis,
-                             int partCount, ObjectEtag etag)
+                             int partCount, ObjectEtag etag, ObjectHeaders headers)
             implements Message {
+        public HeadCandyResponse {
+            headers = ObjectHeaders.orEmpty(headers);
+        }
+
+        public HeadCandyResponse(long contentLength, String contentType,
+                                 Map<String, String> userMetadata, int crc32c, long createdAtMillis,
+                                 int partCount, ObjectEtag etag) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, etag,
+                    ObjectHeaders.EMPTY);
+        }
+
         public HeadCandyResponse(long contentLength, String contentType,
                                  Map<String, String> userMetadata, int crc32c, long createdAtMillis) {
             this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, 1);

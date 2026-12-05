@@ -19,6 +19,7 @@ import java.util.Map;
 import me.predatorray.candybox.common.CandyLocator;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
+import me.predatorray.candybox.common.ObjectHeaders;
 
 /**
  * Metadata about a live Candy, returned by {@code headCandy} and as part of {@code putCandy}/
@@ -36,6 +37,8 @@ import me.predatorray.candybox.common.ObjectEtag;
  *                        zero-copy copy/rename of one)
  * @param etag            the stored S3 ETag ({@link CandyLocator#etag()}), or {@code null} for a
  *                        Candy written before ETags were stored
+ * @param headers         the stored standard object headers ({@link CandyLocator#headers()});
+ *                        never null
  */
 public record CandyMetadata(
         long contentLength,
@@ -45,7 +48,19 @@ public record CandyMetadata(
         Hlc hlc,
         long createdAtMillis,
         int partCount,
-        ObjectEtag etag) {
+        ObjectEtag etag,
+        ObjectHeaders headers) {
+
+    public CandyMetadata {
+        headers = ObjectHeaders.orEmpty(headers);
+    }
+
+    /** Metadata without stored object headers. */
+    public CandyMetadata(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, Hlc hlc, long createdAtMillis, int partCount, ObjectEtag etag) {
+        this(contentLength, contentType, userMetadata, crc32c, hlc, createdAtMillis, partCount, etag,
+                ObjectHeaders.EMPTY);
+    }
 
     /** Metadata without a stored ETag. */
     public CandyMetadata(long contentLength, String contentType, Map<String, String> userMetadata,
@@ -62,6 +77,7 @@ public record CandyMetadata(
     public static CandyMetadata from(CandyLocator locator) {
         return new CandyMetadata(locator.contentLength(), locator.contentType(),
                 locator.userMetadata(), locator.etagCrc32c(), locator.hlc(),
-                locator.createdAtMillis(), Math.max(1, locator.partCount()), locator.etag());
+                locator.createdAtMillis(), Math.max(1, locator.partCount()), locator.etag(),
+                locator.headers());
     }
 }

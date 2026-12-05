@@ -17,6 +17,7 @@ package me.predatorray.candybox.lsm.manifest;
 
 import java.util.Map;
 import java.util.TreeMap;
+import me.predatorray.candybox.common.ObjectHeaders;
 import me.predatorray.candybox.common.Part;
 
 /**
@@ -29,12 +30,20 @@ import me.predatorray.candybox.common.Part;
  * @param key             the destination CandyKey this upload will materialize at on Complete
  * @param contentType     optional content-type to stamp on the final locator (nullable)
  * @param userMetadata    user metadata to stamp on the final locator (never null; empty if none)
+ * @param headers         standard object headers to stamp on the final locator (never null)
  * @param createdAtMillis wall-clock time of the {@code CreateMultipartUpload} call, used by the TTL sweeper
  * @param parts           per-{@code partNumber} part records, sorted ascending by {@code partNumber}
  */
 public record MultipartUploadState(String uploadId, String key, String contentType,
-                                   Map<String, String> userMetadata, long createdAtMillis,
-                                   Map<Integer, Part> parts) {
+                                   Map<String, String> userMetadata, ObjectHeaders headers,
+                                   long createdAtMillis, Map<Integer, Part> parts) {
+
+    /** An upload without object headers. */
+    public MultipartUploadState(String uploadId, String key, String contentType,
+                                Map<String, String> userMetadata, long createdAtMillis,
+                                Map<Integer, Part> parts) {
+        this(uploadId, key, contentType, userMetadata, ObjectHeaders.EMPTY, createdAtMillis, parts);
+    }
 
     public MultipartUploadState {
         if (uploadId == null || uploadId.isEmpty()) {
@@ -44,6 +53,7 @@ public record MultipartUploadState(String uploadId, String key, String contentTy
             throw new IllegalArgumentException("key is required");
         }
         userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+        headers = ObjectHeaders.orEmpty(headers);
         // Preserve part-number ordering so Complete can iterate naturally and serialization is
         // deterministic across handovers.
         TreeMap<Integer, Part> sorted = new TreeMap<>();
@@ -60,7 +70,7 @@ public record MultipartUploadState(String uploadId, String key, String contentTy
         }
         TreeMap<Integer, Part> next = new TreeMap<>(parts);
         next.put(partNumber, part);
-        return new MultipartUploadState(uploadId, key, contentType, userMetadata, createdAtMillis,
-                next);
+        return new MultipartUploadState(uploadId, key, contentType, userMetadata, headers,
+                createdAtMillis, next);
     }
 }

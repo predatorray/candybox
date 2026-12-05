@@ -23,6 +23,8 @@ import me.predatorray.candybox.bookkeeper.LedgerStore;
 import me.predatorray.candybox.bookkeeper.ReadableLedger;
 import me.predatorray.candybox.bookkeeper.WritableLedger;
 import me.predatorray.candybox.common.exception.FencedException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The append-only manifest ledger (Pulsar managed-ledger style): each entry is one serialized
@@ -34,6 +36,8 @@ import me.predatorray.candybox.common.exception.FencedException;
  * fails with {@link FencedException} — the manifest's safety property.
  */
 public final class ManifestLog implements AutoCloseable {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ManifestLog.class);
 
     private final WritableLedger ledger;
 
@@ -52,7 +56,13 @@ public final class ManifestLog implements AutoCloseable {
      * @throws FencedException if this ledger has been fenced by another owner's recovery
      */
     public void append(ManifestEdit edit) {
-        ledger.append(ManifestSerializer.serialize(edit));
+        byte[] encoded = ManifestSerializer.serialize(edit);
+        ledger.append(encoded);
+        if (encoded[0] >= 9) {
+            // Binaries that predate manifest v9 cannot recover this manifest (see OPERATIONS.md).
+            LOG.info("Manifest ledger {} now holds a v9 edit (a multipart upload with object"
+                    + " headers); older binaries cannot recover it", ledger.ledgerId());
+        }
     }
 
     public long ledgerId() {
@@ -68,10 +78,19 @@ public final class ManifestLog implements AutoCloseable {
     public static List<ManifestEdit> replay(ReadableLedger ledger) {
         List<ManifestEdit> edits = new ArrayList<>();
         long lac = ledger.lastAddConfirmed();
+        int v9 = 0;
         if (lac >= 0) {
             for (LedgerEntry entry : ledger.readRange(0, lac)) {
-                edits.add(ManifestSerializer.deserialize(entry.data()));
+                byte[] data = entry.data();
+                if (data.length > 0 && data[0] >= 9) {
+                    v9++;
+                }
+                edits.add(ManifestSerializer.deserialize(data));
             }
+        }
+        if (v9 > 0) {
+            LOG.info("Replayed manifest ledger {} with {} v9 edit(s) (multipart uploads with object"
+                    + " headers)", ledger.ledgerId(), v9);
         }
         return edits;
     }
