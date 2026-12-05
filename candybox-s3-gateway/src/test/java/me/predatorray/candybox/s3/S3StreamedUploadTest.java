@@ -102,11 +102,22 @@ class S3StreamedUploadTest {
             var put = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/big/obj"))
                     .header("Content-MD5", S3ChecksumsTest.md5(object))
                     .header("x-amz-meta-color", "blue")
+                    .header("Cache-Control", "max-age=60")
+                    .header("Content-Disposition", "attachment; filename=\"obj.bin\"")
+                    .header("Content-Language", "en")
                     .PUT(BodyPublishers.ofByteArray(object)).build(), BodyHandlers.ofString());
             assertThat(put.statusCode()).isEqualTo(200);
             assertThat(put.headers().firstValue("ETag")).hasValue('"' + md5(object) + '"');
             assertThat(store.getCandy("big", "obj")).isEqualTo(object);
             assertThat(store.headCandy("big", "obj").userMetadata()).containsEntry("color", "blue");
+            // The standard object headers are stored exactly as on the buffered path.
+            assertThat(store.headCandy("big", "obj").headers().values())
+                    .containsEntry("cache-control", "max-age=60")
+                    .containsEntry("content-disposition", "attachment; filename=\"obj.bin\"")
+                    .containsEntry("content-language", "en");
+            var get = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/big/obj"))
+                    .GET().build(), BodyHandlers.ofByteArray());
+            assertThat(get.headers().firstValue("Cache-Control")).hasValue("max-age=60");
             assertThat(store.streamedPuts).isEqualTo(1);
 
             // A small PUT on the same connection still goes the aggregated way.
@@ -164,6 +175,37 @@ class S3StreamedUploadTest {
                     StandardCharsets.ISO_8859_1);
             assertThat(response).startsWith("HTTP/1.1 501").containsIgnoringCase("connection: close");
             assertThat(response.substring(12)).doesNotContain("HTTP/1.1"); // closed, nothing else
+        }
+    }
+
+    @Test
+    void aStreamedAwsChunkedPutIsUnframedAndKeepsOnlyTheRealContentEncoding() throws Exception {
+        try (S3GatewayServer server = new S3GatewayServer(
+                S3GatewayConfig.fromProperties(props(), Map.of()), store);
+             Socket socket = start(server)) {
+            byte[] object = random(INLINE * 5 + 1);
+            ByteArrayOutputStream framed = new ByteArrayOutputStream();
+            for (int pos = 0; pos < object.length; pos += 777) {
+                int n = Math.min(777, object.length - pos);
+                framed.writeBytes(ascii(Integer.toHexString(n) + "\r\n"));
+                framed.write(object, pos, n);
+                framed.writeBytes(ascii("\r\n"));
+            }
+            framed.writeBytes(ascii("0\r\n\r\n"));
+            OutputStream out = socket.getOutputStream();
+            out.write(ascii("PUT /big/gz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                    + "Content-Length: " + framed.size() + "\r\n"
+                    + "x-amz-decoded-content-length: " + object.length + "\r\n"
+                    + "Content-Encoding: aws-chunked,gzip\r\n"
+                    + "x-amz-content-sha256: STREAMING-UNSIGNED-PAYLOAD-TRAILER\r\n\r\n"));
+            out.write(framed.toByteArray());
+            String response = new String(socket.getInputStream().readAllBytes(),
+                    StandardCharsets.ISO_8859_1);
+            assertThat(response).startsWith("HTTP/1.1 200");
+            assertThat(store.streamedPuts).isEqualTo(1);
+            assertThat(store.getCandy("big", "gz")).isEqualTo(object);
+            assertThat(store.headCandy("big", "gz").headers().values())
+                    .containsEntry("content-encoding", "gzip");
         }
     }
 

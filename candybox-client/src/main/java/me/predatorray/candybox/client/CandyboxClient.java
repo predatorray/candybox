@@ -541,11 +541,21 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                                Map<String, String> userMetadata, String idempotencyToken,
                                String owner, List<String> grants, CandyPrecondition precondition,
                                int chunkBytes) {
+        putCandyStream(box, key, data, contentType, userMetadata, ObjectHeaders.EMPTY,
+                idempotencyToken, owner, grants, precondition, chunkBytes);
+    }
+
+    /** Streamed put also storing the standard object {@code headers} (see {@code putCandy}). */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers,
+                               String idempotencyToken, String owner, List<String> grants,
+                               CandyPrecondition precondition, int chunkBytes) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
+        ObjectHeaders.orEmpty(headers).validate();
         Message response = stream(box, candyKey.value(), Message.StreamBeginRequest.put(
-                BoxName.of(box).value(), candyKey.value(), contentType, userMetadata,
+                BoxName.of(box).value(), candyKey.value(), contentType, userMetadata, headers,
                 idempotencyToken, owner, grants, precondition), data, chunkBytes);
         expectOk(response);
     }

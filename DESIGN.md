@@ -276,7 +276,7 @@ consults range tombstones across all tables rather than pruning by point range.
 - **put**: validate → stream bytes into Syrups (`SyrupManager`) → stamp HLC → build `CandyLocator` →
   append to WAL → apply to memtable (LWW). Auto-flush when the memtable exceeds its byte threshold.
 - **streamed put / part** (#248): a body larger than one frame arrives as `STREAM_BEGIN` (key,
-  PUT fields or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
+  the PUT fields including the standard object headers, or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
   4 MiB from the client by default) and `STREAM_COMMIT` (total length), or `STREAM_ABORT`. The
   owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most 256 per node, aborted after
   5 minutes idle). Each append takes the partition write lock only while it writes whole 1 MiB

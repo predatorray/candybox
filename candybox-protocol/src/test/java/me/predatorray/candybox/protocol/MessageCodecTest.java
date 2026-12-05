@@ -903,6 +903,11 @@ class MessageCodecTest {
         Message.StreamBeginRequest put = Message.StreamBeginRequest.put("b", "k/é", "text/plain",
                 Map.of("m", "v"), "idem", "user:alice", List.of("*:READ"), condition);
         assertThat(roundTrip(put)).usingRecursiveComparison().isEqualTo(put);
+        Message.StreamBeginRequest withHeaders = Message.StreamBeginRequest.put("b", "k", null,
+                Map.of(), new me.predatorray.candybox.common.ObjectHeaders(
+                        Map.of("cache-control", "no-cache", "content-language", "en")),
+                null, null, List.of(), CandyPrecondition.NONE);
+        assertThat(roundTrip(withHeaders)).usingRecursiveComparison().isEqualTo(withHeaders);
         Message.StreamBeginRequest part = Message.StreamBeginRequest.part("b", "k", "up-1", 7);
         Message.StreamBeginRequest decodedPart = (Message.StreamBeginRequest) roundTrip(part);
         assertThat(decodedPart.uploadId()).isEqualTo("up-1");

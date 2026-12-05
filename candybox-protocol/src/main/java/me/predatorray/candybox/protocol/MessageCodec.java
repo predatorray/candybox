@@ -238,6 +238,7 @@ public final class MessageCodec {
             writePrecondition(w, m.precondition());
             writeNullable(w, m.uploadId());
             w.writeVarInt(m.partNumber());
+            m.headers().writeTo(w);
         } else if (message instanceof Message.StreamBeginResponse m) {
             w.writeString(m.streamId());
         } else if (message instanceof Message.StreamAppendRequest m) {
@@ -521,7 +522,8 @@ public final class MessageCodec {
                     r.readString(), r.readVarInt(), r.readBytes());
             case STREAM_BEGIN -> new Message.StreamBeginRequest(r.readString(), r.readString(),
                     readNullable(r), readMetadata(r), readNullable(r), readNullable(r),
-                    readStrings(r), readPrecondition(r, true), readNullable(r), r.readVarInt());
+                    readStrings(r), readPrecondition(r, true), readNullable(r), r.readVarInt(),
+                    readHeaders(r, true));
             case RESPONSE_STREAM_BEGIN -> new Message.StreamBeginResponse(r.readString());
             case STREAM_APPEND -> new Message.StreamAppendRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarLong(), r.readBytes());

@@ -788,11 +788,22 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
                                          Map<String, String> userMetadata, String idempotencyToken,
                                          ObjectAcl acl, CandyPrecondition precondition) {
+        return commitStagedPut(write, key, contentType, userMetadata, ObjectHeaders.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /** {@link #commitStagedPut} also storing the standard object {@code headers}. */
+    public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers,
+                                         String idempotencyToken, ObjectAcl acl,
+                                         CandyPrecondition precondition) {
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Map<String, String> metadata;
+        ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         try {
             Validation.checkCandyKey(key, config.sizeLimits());
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
+            objectHeaders.validate();
             metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         } catch (RuntimeException invalid) {
             abortStaged(write);
@@ -814,7 +825,7 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
                     clock.currentTimeMillis(), written.segments(), acl,
-                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())));
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders);
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);

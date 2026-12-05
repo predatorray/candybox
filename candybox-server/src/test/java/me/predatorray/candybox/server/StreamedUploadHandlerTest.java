@@ -102,7 +102,9 @@ class StreamedUploadHandlerTest {
     void streamedPutIsInvisibleUntilCommittedThenReadsBack() throws Exception {
         byte[] data = random(3 * (1 << 20) + 12_345); // several 1 MiB chunks, ragged slices
         String id = begin(Message.StreamBeginRequest.put(BOX, "big", "application/x-test",
-                Map.of("m", "v"), null, null, List.of(), CandyPrecondition.NONE));
+                Map.of("m", "v"), new me.predatorray.candybox.common.ObjectHeaders(
+                        Map.of("cache-control", "max-age=60")), null, null, List.of(),
+                CandyPrecondition.NONE));
         long sent = append("big", id, data, 700_001);
         assertThat(call(new Message.HeadCandyRequest(BOX, "big")))
                 .isInstanceOf(Message.NotFoundResponse.class);
@@ -114,6 +116,7 @@ class StreamedUploadHandlerTest {
         assertThat(head.contentLength()).isEqualTo(data.length);
         assertThat(head.contentType()).isEqualTo("application/x-test");
         assertThat(head.userMetadata()).containsEntry("m", "v");
+        assertThat(head.headers().values()).containsEntry("cache-control", "max-age=60");
         assertThat(head.etag().render()).isEqualTo(
                 HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(data)));
         Message.CandyDataResponse got =

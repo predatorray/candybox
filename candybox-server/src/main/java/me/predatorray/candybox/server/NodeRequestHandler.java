@@ -175,6 +175,7 @@ final class NodeRequestHandler implements RequestHandler {
         } else {
             me.predatorray.candybox.common.Validation.checkUserMetadata(m.userMetadata(),
                     node.config().sizeLimits());
+            m.headers().validate(); // fail before any byte is sent
             acl = effectiveAcl(principal, m.owner(), m.grants());
         }
         StreamedUploads.Upload upload = node.streamedUploads().open(principal, engine, m, acl);
@@ -252,8 +253,8 @@ final class NodeRequestHandler implements RequestHandler {
                     return new Message.UploadPartResponse(r.crc32c(), r.partLength(), r.md5Hex());
                 }
                 upload.engine.commitStagedPut(upload.write, CandyKey.of(begin.key()),
-                        begin.contentType(), begin.userMetadata(), begin.idempotencyToken(),
-                        upload.acl, begin.precondition());
+                        begin.contentType(), begin.userMetadata(), begin.headers(),
+                        begin.idempotencyToken(), upload.acl, begin.precondition());
                 return new Message.OkResponse();
             } finally {
                 upload.engine.abortStaged(upload.write); // no-op after a commit
