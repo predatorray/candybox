@@ -59,9 +59,10 @@ public final class ManifestLog implements AutoCloseable {
         byte[] encoded = ManifestSerializer.serialize(edit);
         ledger.append(encoded);
         if (encoded[0] >= 9) {
-            // Binaries that predate manifest v9 cannot recover this manifest (see OPERATIONS.md).
-            LOG.info("Manifest ledger {} now holds a v9 edit (a multipart upload with object"
-                    + " headers); older binaries cannot recover it", ledger.ledgerId());
+            // Binaries that predate manifest v9 (v10) cannot recover this manifest (OPERATIONS.md).
+            LOG.info("Manifest ledger {} now holds a v{} edit (a multipart upload with object"
+                    + " headers or tags); older binaries cannot recover it", ledger.ledgerId(),
+                    encoded[0]);
         }
     }
 
@@ -89,8 +90,8 @@ public final class ManifestLog implements AutoCloseable {
             }
         }
         if (v9 > 0) {
-            LOG.info("Replayed manifest ledger {} with {} v9 edit(s) (multipart uploads with object"
-                    + " headers)", ledger.ledgerId(), v9);
+            LOG.info("Replayed manifest ledger {} with {} v9+ edit(s) (multipart uploads with object"
+                    + " headers or tags)", ledger.ledgerId(), v9);
         }
         return edits;
     }

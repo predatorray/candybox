@@ -33,6 +33,7 @@ import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.SystemClock;
 import me.predatorray.candybox.common.Validation;
@@ -304,15 +305,29 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                          Map<String, String> userMetadata, ObjectHeaders headers,
                          String idempotencyToken, String owner, List<String> grants,
                          CandyPrecondition precondition) {
+        putCandy(box, key, data, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, owner, grants, precondition);
+    }
+
+    /**
+     * Conditional put also storing the object's tag set ({@code x-amz-tagging}). A put with tags
+     * uses a request body version that nodes predating object tags reject, so it fails rather than
+     * silently dropping them.
+     */
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers, ObjectTags tags,
+                         String idempotencyToken, String owner, List<String> grants,
+                         CandyPrecondition precondition) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
         ObjectHeaders.orEmpty(headers).validate();
+        ObjectTags.orEmpty(tags).validate();
         Validation.checkCandySize(data.length, limits);
         expectOk(callKey(box, key, new Message.PutCandyRequest(BoxName.of(box).value(),
                 candyKey.value(), contentType, userMetadata == null ? Map.of() : userMetadata,
                 idempotencyToken, data, owner, grants == null ? List.of() : grants,
-                precondition, headers)));
+                precondition, headers, tags)));
     }
 
     /** Streaming put (buffers the stream in memory for now — TODO(phase-2): true streaming). */
@@ -446,6 +461,20 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         }
     }
 
+    /**
+     * Replaces one object's tag set (S3 PutObjectTagging; {@link ObjectTags#EMPTY} removes every
+     * tag, DeleteObjectTagging) without changing its bytes, ETag or creation time. A node that
+     * predates object tags does not know the request and drops the connection, so it fails.
+     */
+    public void setCandyTags(String box, String key, ObjectTags tags) {
+        ObjectTags.orEmpty(tags).validate();
+        Message response = callKey(box, key, new Message.SetCandyTagsRequest(
+                BoxName.of(box).value(), CandyKey.of(key).value(), tags));
+        if (!(response instanceof Message.OkResponse)) {
+            throw mapUnexpected(response, box, key);
+        }
+    }
+
     public void deleteCandy(String box, String key) {
         deleteCandy(box, key, CandyPrecondition.NONE);
     }
@@ -476,13 +505,26 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      */
     public String createMultipartUpload(String box, String key, String contentType,
                                         Map<String, String> userMetadata, ObjectHeaders headers) {
+        return createMultipartUpload(box, key, contentType, userMetadata, headers,
+                ObjectTags.EMPTY);
+    }
+
+    /**
+     * Initiates a multipart upload whose completed object is stored with {@code headers} and the
+     * tag set {@code tags}. With tags it uses a request body version that nodes predating object
+     * tags reject.
+     */
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
         ObjectHeaders.orEmpty(headers).validate();
+        ObjectTags.orEmpty(tags).validate();
         Message response = callKey(box, key, new Message.CreateMultipartUploadRequest(
                 BoxName.of(box).value(), candyKey.value(), contentType,
-                userMetadata == null ? Map.of() : userMetadata, headers));
+                userMetadata == null ? Map.of() : userMetadata, headers, tags));
         if (response instanceof Message.CreateMultipartUploadResponse cr) {
             return cr.uploadId();
         }
@@ -883,17 +925,35 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                                String owner, List<String> grants, CandyPrecondition precondition,
                                CandyPrecondition sourcePrecondition, String contentType,
                                Map<String, String> userMetadata, ObjectHeaders headers) {
+        return copyCandy(box, srcKey, dstKey, idempotencyToken, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata, headers, null);
+    }
+
+    /**
+     * Copy as above that also replaces the source's tag set with {@code tags} when non-null (S3
+     * {@code x-amz-tagging-directive: REPLACE}, independent of the metadata replacement); a null
+     * {@code tags} keeps the source's tags. A tag-replacing copy uses a request body version that
+     * nodes predating object tags reject, since such a node would keep the source's tags.
+     */
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers,
+                               ObjectTags tags) {
         List<String> g = grants == null ? List.of() : grants;
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, limits);
             ObjectHeaders.orEmpty(headers).validate();
+        }
+        if (tags != null) {
+            tags.validate();
         }
         Message.MetadataReplacement replacement = userMetadata == null ? null
                 : new Message.MetadataReplacement(contentType, userMetadata, headers);
         if (partitionFor(box, srcKey) == partitionFor(box, dstKey)) {
             return copyOrRename(box, srcKey, new Message.CopyCandyRequest(BoxName.of(box).value(),
                     CandyKey.of(srcKey).value(), CandyKey.of(dstKey).value(), idempotencyToken,
-                    owner, g, precondition, sourcePrecondition, replacement));
+                    owner, g, precondition, sourcePrecondition, replacement, tags));
         }
         // Cross-partition zero-copy: the source owner stashes its locator, the destination owner
         // points the new key at the same segments.
@@ -902,7 +962,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                         CandyKey.of(srcKey).value(), sourcePrecondition));
         return zeroCopyPut(box, dstKey, new Message.ZeroCopyPutRequest(BoxName.of(box).value(),
                 CandyKey.of(dstKey).value(), partitionFor(box, srcKey), loc.relayToken(), owner, g,
-                idempotencyToken, precondition, replacement));
+                idempotencyToken, precondition, replacement, tags));
     }
 
     /**
@@ -1130,13 +1190,22 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      * ({@code > 1} only for a multipart Candy or a zero-copy copy/rename of one). {@code etag} is
      * the stored S3 ETag, or {@code null} for a Candy written before ETags were stored (or served
      * by a node that predates them). {@code headers} are the stored standard object headers (none
-     * from a node that predates them).
+     * from a node that predates them), and {@code tags} its tag set (none from such a node).
      */
     public record CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
                             int crc32c, long createdAtMillis, int partCount, ObjectEtag etag,
-                            ObjectHeaders headers) {
+                            ObjectHeaders headers, ObjectTags tags) {
         public CandyInfo {
             headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
+        }
+
+        /** Metadata without object tags. */
+        public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, long createdAtMillis, int partCount, ObjectEtag etag,
+                         ObjectHeaders headers) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, etag,
+                    headers, ObjectTags.EMPTY);
         }
 
         /** Metadata without stored object headers. */
@@ -1149,7 +1218,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         static CandyInfo of(Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
                     head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag(),
-                    head.headers());
+                    head.headers(), head.tags());
         }
 
         /** Single-part metadata (part count {@code 1}). */

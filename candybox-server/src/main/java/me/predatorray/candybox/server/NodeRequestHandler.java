@@ -151,7 +151,7 @@ final class NodeRequestHandler implements RequestHandler {
     private static Message.HeadCandyResponse headResponse(CandyMetadata meta) {
         return new Message.HeadCandyResponse(meta.contentLength(), meta.contentType(),
                 meta.userMetadata(), meta.crc32c(), meta.createdAtMillis(), meta.partCount(),
-                meta.etag(), meta.headers());
+                meta.etag(), meta.headers(), meta.tags());
     }
 
     // ---- streamed uploads (#248) ---------------------------------------------------------------
@@ -485,6 +485,8 @@ final class NodeRequestHandler implements RequestHandler {
             return m.box();
         } else if (message instanceof Message.SetCandyAclRequest m) {
             return m.box();
+        } else if (message instanceof Message.SetCandyTagsRequest m) {
+            return m.box();
         }
         return null;
     }
@@ -576,6 +578,8 @@ final class NodeRequestHandler implements RequestHandler {
             return m.key();
         } else if (message instanceof Message.SetCandyAclRequest m) {
             return m.key();
+        } else if (message instanceof Message.SetCandyTagsRequest m) {
+            return m.key();
         }
         return null;
     }
@@ -664,7 +668,7 @@ final class NodeRequestHandler implements RequestHandler {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             engine.putCandy(CandyKey.of(m.key()),
                     new java.io.ByteArrayInputStream(m.data() == null ? new byte[0] : m.data()),
-                    m.contentType(), m.userMetadata(), m.headers(), m.idempotencyToken(),
+                    m.contentType(), m.userMetadata(), m.headers(), m.tags(), m.idempotencyToken(),
                     effectiveAcl(principal, m.owner(), m.grants()), m.precondition());
             return new Message.OkResponse();
         } else if (message instanceof Message.GetCandyRequest m) {
@@ -706,7 +710,8 @@ final class NodeRequestHandler implements RequestHandler {
                             m.sourcePrecondition(),
                             m.replacement() == null ? null : m.replacement().contentType(),
                             m.replacement() == null ? null : m.replacement().userMetadata(),
-                            m.replacement() == null ? null : m.replacement().headers());
+                            m.replacement() == null ? null : m.replacement().headers(),
+                            m.replacementTags());
             return headResponse(meta);
         } else if (message instanceof Message.RenameCandyRequest m) {
             CandyMetadata meta = samePartitionEngine(m.box(), m.srcKey(), m.dstKey())
@@ -749,6 +754,9 @@ final class NodeRequestHandler implements RequestHandler {
                 Validation.checkUserMetadata(replacement.userMetadata(), node.config().sizeLimits());
                 replacement.headers().validate();
             }
+            if (m.replacementTags() != null) {
+                m.replacementTags().validate();
+            }
             // The parts and a rename's ACL come from the source owner's relay, never from the client.
             LocatorRelay relay = consumableRelay(m, principal, engine);
             CandyLocator source = relay.locator();
@@ -772,6 +780,7 @@ final class NodeRequestHandler implements RequestHandler {
                                     replacement == null ? source.userMetadata() : replacement.userMetadata(),
                                     0L, acl, source.etag(),
                                     replacement == null ? source.headers() : replacement.headers(),
+                                    m.replacementTags() == null ? source.tags() : m.replacementTags(),
                                     source.extensions(), m.idempotencyToken(), m.precondition());
                         } catch (PreconditionFailedException notCopied) {
                             // Rejected before any append, so no locator references the relayed
@@ -839,7 +848,7 @@ final class NodeRequestHandler implements RequestHandler {
         } else if (message instanceof Message.CreateMultipartUploadRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             String uploadId = engine.createMultipartUpload(CandyKey.of(m.key()), m.contentType(),
-                    m.userMetadata(), m.headers());
+                    m.userMetadata(), m.headers(), m.tags());
             return new Message.CreateMultipartUploadResponse(uploadId);
         } else if (message instanceof Message.UploadPartRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
@@ -937,6 +946,10 @@ final class NodeRequestHandler implements RequestHandler {
                 throw new ValidationException("Invalid object ACL: " + e.getMessage());
             }
             node.engine(BoxName.of(m.box()), m.key()).setCandyAcl(CandyKey.of(m.key()), acl);
+            return new Message.OkResponse();
+        } else if (message instanceof Message.SetCandyTagsRequest m) {
+            // PutObjectTagging / DeleteObjectTagging: Box WRITE (requiredAccess), like a put.
+            node.engine(BoxName.of(m.box()), m.key()).setCandyTags(CandyKey.of(m.key()), m.tags());
             return new Message.OkResponse();
         } else if (message instanceof Message.UploadPartCopyRequest m) {
             BoxEngine engine = samePartitionEngine(m.box(), m.srcKey(), m.key());
