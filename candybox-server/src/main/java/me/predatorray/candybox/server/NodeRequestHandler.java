@@ -218,6 +218,9 @@ final class NodeRequestHandler implements RequestHandler {
             return unknownStream(m.streamId());
         }
         synchronized (upload) {
+            if (upload.write.isDone()) {
+                return unknownStream(m.streamId()); // expired or aborted meanwhile
+            }
             try {
                 if (m.offset() != upload.write.length()) {
                     throw new ValidationException("Upload stream offset " + m.offset()
@@ -240,6 +243,9 @@ final class NodeRequestHandler implements RequestHandler {
             return unknownStream(m.streamId());
         }
         synchronized (upload) {
+            if (upload.write.isDone()) {
+                return unknownStream(m.streamId()); // expired or aborted meanwhile
+            }
             node.streamedUploads().remove(upload);
             try {
                 if (m.totalLength() != upload.write.length()) {

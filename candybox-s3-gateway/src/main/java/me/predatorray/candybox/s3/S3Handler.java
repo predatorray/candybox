@@ -1583,9 +1583,16 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
             closing = true;
             abandon();
+            boolean noBodyComing = unread.awaitingContinue();
             unread.discard();
-            ctx.writeAndFlush(response).addListener(
-                    f -> unread.received().whenComplete((v, t) -> ctx.channel().close()));
+            if (noBodyComing) {
+                // The client still waits for 100 Continue: it sends no body, so close now.
+                ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+            } else {
+                // Let a client still sending read the error, but drain at most DRAIN_LIMIT.
+                ctx.writeAndFlush(response).addListener(
+                        f -> unread.received().whenComplete((v, t) -> ctx.channel().close()));
+            }
         } else {
             response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
             ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);

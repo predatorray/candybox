@@ -224,4 +224,30 @@ class CandyboxClientBehaviourTest {
             assertThat(info.md5Hex()).isEqualTo("0123456789abcdef0123456789abcdef");
         }
     }
+
+    @Test
+    void aSlowSourceIsSentInPartialFramesOnceTheFlushIntervalPasses() {
+        java.io.InputStream slow = new java.io.InputStream() {
+            @Override
+            public int read() {
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return 1;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                b[off] = (byte) read();
+                return 1;
+            }
+        };
+        byte[] first = CandyboxClient.readChunk(slow, 1 << 20,
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(50));
+        assertThat(first.length).isBetween(1, 100);
+        assertThat(CandyboxClient.readChunk(new ByteArrayInputStream(new byte[0]), 10, 0)).isNull();
+        assertThat(CandyboxClient.readChunk(new ByteArrayInputStream(new byte[25]), 10, 0)).hasSize(10);
+    }
 }

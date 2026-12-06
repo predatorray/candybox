@@ -210,6 +210,52 @@ class S3StreamedUploadTest {
     }
 
     @Test
+    void aRefusedUploadWaitingForContinueGetsNoContinueAndIsClosedAtOnce() throws Exception {
+        try (S3GatewayServer server = new S3GatewayServer(
+                S3GatewayConfig.fromProperties(props(), Map.of()), store);
+             Socket socket = start(server)) {
+            // No such upload: refused by the node's stream begin, before any body is invited.
+            socket.getOutputStream().write(ascii("PUT /big/k?partNumber=1&uploadId=nope HTTP/1.1\r\n"
+                    + "Host: x\r\nContent-Length: 50000\r\nExpect: 100-continue\r\n\r\n"));
+            String response = new String(socket.getInputStream().readAllBytes(),
+                    StandardCharsets.ISO_8859_1);
+            assertThat(response).startsWith("HTTP/1.1 404").doesNotContain("100 Continue");
+            assertThat(store.streamedParts).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void aRefusedUploadIsDrainedOnlyUpToTheLimitBeforeTheConnectionCloses() throws Exception {
+        Properties props = props();
+        props.setProperty("s3.max-object-bytes", Long.toString(1L << 30));
+        try (S3GatewayServer server = new S3GatewayServer(
+                S3GatewayConfig.fromProperties(props, Map.of()), store);
+             Socket socket = start(server)) {
+            OutputStream out = socket.getOutputStream();
+            out.write(ascii("PUT /big/k HTTP/1.1\r\nHost: x\r\nContent-Length: " + (1L << 30)
+                    + "\r\nx-amz-server-side-encryption: AES256\r\n\r\n"));
+            CompletableFuture<Long> sent = CompletableFuture.supplyAsync(() -> {
+                byte[] block = new byte[64 << 10];
+                long total = 0;
+                try {
+                    while (total < (1L << 30)) {
+                        out.write(block);
+                        total += block.length;
+                    }
+                } catch (java.io.IOException closed) {
+                    // the gateway closed the connection
+                }
+                return total;
+            });
+            String response = new String(socket.getInputStream().readAllBytes(),
+                    StandardCharsets.ISO_8859_1);
+            assertThat(response).startsWith("HTTP/1.1 501");
+            // The writer stops long before the declared gigabyte.
+            assertThat(sent.get(20, TimeUnit.SECONDS)).isLessThan(256L << 20);
+        }
+    }
+
+    @Test
     void anUploadOverTheObjectLimitIsRefused() throws Exception {
         try (S3GatewayServer server = new S3GatewayServer(
                 S3GatewayConfig.fromProperties(props(), Map.of()), store)) {
@@ -326,15 +372,19 @@ class S3StreamedUploadTest {
         ch.writeInbound(put);
         S3UploadStreamer.Streamed streamed = ch.readInbound();
         assertThat(streamed.request().headers().contains(HttpHeaderNames.EXPECT)).isFalse();
-        FullHttpResponse proceed = ch.readOutbound();
-        assertThat(proceed.status().code()).isEqualTo(100);
-        proceed.release();
+        // 100 Continue waits until the handler reads the body (after auth and the node's begin).
+        assertThat((Object) ch.readOutbound()).isNull();
+        assertThat(streamed.body().awaitingContinue()).isTrue();
 
         ch.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(random(1500))));
         ch.writeInbound(new DefaultLastHttpContent(Unpooled.wrappedBuffer(new byte[1000])));
         assertThat((Object) ch.readInbound()).isNull();
         byte[] body = streamed.body().readAllBytes();
         assertThat(body).hasSize(2500);
+        ch.runPendingTasks();
+        FullHttpResponse proceed = ch.readOutbound();
+        assertThat(proceed.status().code()).isEqualTo(100);
+        proceed.release();
         assertThat(streamed.body().isComplete()).isTrue();
 
         // The next request is ordinary again.

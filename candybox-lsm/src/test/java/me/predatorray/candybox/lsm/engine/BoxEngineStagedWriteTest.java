@@ -206,4 +206,67 @@ class BoxEngineStagedWriteTest {
         assertThatThrownBy(() -> engine.appendStaged(write, new byte[5], 0, 5))
                 .isInstanceOf(ValidationException.class);
     }
+
+    /** Distinct Syrups among {@code segments}, in order. */
+    private static long syrupCount(java.util.List<me.predatorray.candybox.common.SegmentRef> segments) {
+        return segments.stream().map(me.predatorray.candybox.common.SegmentRef::syrupId).distinct()
+                .count();
+    }
+
+    @Test
+    void interleavedStagedPartsKeepOneSegmentPerSyrupNotPerAppend() {
+        String uploadId = engine.createMultipartUpload(CandyKey.of("mp"), null, Map.of());
+        StagedWrite a = engine.beginStagedWrite();
+        StagedWrite b = engine.beginStagedWrite();
+        byte[] dataA = random(25 * CHUNK, 8); // 25 chunks: three 200-byte Syrups
+        byte[] dataB = random(4 * CHUNK, 9);
+        for (int i = 0; i < 25; i++) {
+            engine.appendStaged(a, dataA, i * CHUNK, CHUNK);
+            if (i < 4) {
+                engine.appendStaged(b, dataB, i * CHUNK, CHUNK);
+            }
+            engine.putCandy(CandyKey.of("between-" + i), random(CHUNK, i), null, Map.of(), null);
+        }
+        engine.commitStagedPart(a, uploadId, 1);
+        engine.commitStagedPart(b, uploadId, 2);
+        var parts = engine.multipartUpload(uploadId).parts();
+        // One segment per Syrup the part filled, not one per append (25 and 4 appends here).
+        assertThat(parts.get(1).segments()).hasSize(3);
+        assertThat(syrupCount(parts.get(1).segments())).isEqualTo(3);
+        assertThat(parts.get(2).segments()).hasSize(1);
+    }
+
+    @Test
+    void tenThousandInterleavedStagedPartsComplete() {
+        CandyboxConfig many = CandyboxConfig.builder()
+                .sizeLimits(new SizeLimits(CHUNK, 1024, 8192, 256 << 10, 0))
+                .multipartMinPartBytes(1)
+                .build();
+        BoxEngine owner = BoxEngine.createNew(BoxName.of("many-parts"), many, store, 1, clock, 1L);
+        try {
+            String uploadId = owner.createMultipartUpload(CandyKey.of("big"), null, Map.of());
+            int partsCount = 10_000;
+            int chunksPerPart = 4; // like a 64 MiB part sent as 4 MiB appends, scaled down
+            java.util.List<BoxEngine.PartCompletion> completions = new java.util.ArrayList<>();
+            for (int n = 1; n <= partsCount; n += 2) {
+                // Two parts in flight at once, their appends alternating.
+                StagedWrite first = owner.beginStagedWrite();
+                StagedWrite second = owner.beginStagedWrite();
+                byte[] chunk = new byte[CHUNK];
+                for (int c = 0; c < chunksPerPart; c++) {
+                    owner.appendStaged(first, chunk, 0, CHUNK);
+                    owner.appendStaged(second, chunk, 0, CHUNK);
+                }
+                BoxEngine.PartUploadResult r1 = owner.commitStagedPart(first, uploadId, n);
+                BoxEngine.PartUploadResult r2 = owner.commitStagedPart(second, uploadId, n + 1);
+                completions.add(new BoxEngine.PartCompletion(n, r1.crc32c(), r1.md5Hex()));
+                completions.add(new BoxEngine.PartCompletion(n + 1, r2.crc32c(), r2.md5Hex()));
+            }
+            CandyMetadata meta = owner.completeMultipartUpload(uploadId, completions, null);
+            assertThat(meta.contentLength()).isEqualTo((long) partsCount * chunksPerPart * CHUNK);
+            assertThat(meta.partCount()).isEqualTo(partsCount);
+        } finally {
+            owner.close();
+        }
+    }
 }

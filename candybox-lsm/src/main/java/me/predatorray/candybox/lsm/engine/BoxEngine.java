@@ -745,7 +745,7 @@ public final class BoxEngine implements AutoCloseable {
         lock.writeLock().lock();
         try {
             checkNotClosed();
-            StagedWrite write = new StagedWrite(this);
+            StagedWrite write = new StagedWrite(this, syrupManager.newStagedStream());
             openStaged.add(write);
             return write;
         } finally {
@@ -905,7 +905,9 @@ public final class BoxEngine implements AutoCloseable {
 
     private void abortStagedLocked(StagedWrite write) {
         write.markDone();
-        openStaged.remove(write);
+        if (openStaged.remove(write)) {
+            syrupManager.release(write.stream); // a no-op once finished by a commit
+        }
     }
 
     private void checkStaged(StagedWrite write) {
@@ -2333,6 +2335,7 @@ public final class BoxEngine implements AutoCloseable {
             closed = true;
             for (StagedWrite write : openStaged) {
                 write.markDone();
+                syrupManager.release(write.stream);
             }
             openStaged.clear();
             for (SSTableReader r : readers.values()) {

@@ -27,17 +27,21 @@ import me.predatorray.candybox.lsm.syrup.SyrupManager;
  * once committed or aborted they follow the usual liveness rules, so the bytes of an abandoned write
  * become orphans for GC.
  *
+ * <p>Its chunks go to Syrups of its own ({@link SyrupManager#newStagedStream}), so it has one
+ * segment per Syrup it fills however many appends it took and however other writes interleave.
+ *
  * <p>Handles are bound to the engine that opened them: a new owner after handover never sees them,
  * and the bytes of a write lost that way are unreferenced, like those of a put that failed midway.
  */
 public final class StagedWrite {
 
-    final SyrupManager.Stream stream = new SyrupManager.Stream();
+    final SyrupManager.Stream stream;
     final BoxEngine engine;
     private boolean done;
 
-    StagedWrite(BoxEngine engine) {
+    StagedWrite(BoxEngine engine, SyrupManager.Stream stream) {
         this.engine = engine;
+        this.stream = stream;
     }
 
     /** Bytes accepted so far. */

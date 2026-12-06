@@ -279,10 +279,15 @@ consults range tombstones across all tables rather than pruning by point range.
   the PUT fields including the standard object headers, or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
   4 MiB from the client by default) and `STREAM_COMMIT` (total length), or `STREAM_ABORT`. The
   owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most 256 per node, aborted after
-  5 minutes idle). Each append takes the partition write lock only while it writes whole 1 MiB
-  chunks to the open Syrup (`SyrupManager.Stream`); a remainder under one chunk waits in memory,
-  so every chunk but the last is full and the object reads and range-reads like a single PUT.
-  Other writes may interleave in the same Syrup, so a stream can have several segments per Syrup.
+  5 minutes idle; exported as `candybox_upload_streams_*` metrics). Each append takes the partition
+  write lock only while it writes whole 1 MiB chunks; a remainder under one chunk waits in memory,
+  so every chunk but the last is full and the object reads and range-reads like a single PUT. A
+  stream writes to Syrups of its own (`SyrupManager.newStagedStream`, rolled at the usual size cap),
+  not the shared open Syrup, so interleaved writes cannot split it: it has one segment per Syrup it
+  fills, like a buffered put, and a multipart locator of streamed parts stays within the 256 KiB
+  cap at 10,000 parts. The cost is one Syrup ledger per streamed write (each over 16 MiB). The
+  client sends a partial append after 30 s, so a slow source does not hit the node's idle
+  timeout.
   The running CRC32C and MD5 cover the whole body. Commit is the ordinary put (precondition,
   HLC, WAL, memtable) or part upsert (manifest edit) under the write lock. While open, a stream's
   Syrups count as referenced (`referencedSyrups`, `heldSyrups`); after an abort, a failed commit or
@@ -827,7 +832,10 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   it to the handler as a stream that buffers at most about 1 MiB per connection (reading from the
   socket pauses above that), and the handler forwards it as a streamed upload while it verifies
   the framing, signatures, `x-amz-content-sha256`, `Content-MD5` and checksums. The commit is sent
-  only after the whole body passed, so a failed check publishes nothing. Gateway memory per such
+  only after the whole body passed, so a failed check publishes nothing. `100 Continue` is sent
+  only when the body is first read (after authentication, authorization and the node's stream
+  begin); a request refused earlier gets its final response and the connection closes, and a
+  refused body already on its way is drained for at most 4 MiB before the connection closes. Gateway memory per such
   upload is the socket buffer plus one 4 MiB append; latency is one synchronous node round trip
   (with its BookKeeper writes) per 4 MiB. A signed upload of this size must send
   `x-amz-content-sha256`, and a checksum trailer must be declared in `x-amz-trailer`.

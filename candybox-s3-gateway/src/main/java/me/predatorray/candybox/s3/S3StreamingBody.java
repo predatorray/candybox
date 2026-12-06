@@ -34,12 +34,19 @@ import java.util.concurrent.TimeUnit;
  * <p>A reader that waits {@code idleTimeoutMillis} with nothing to read fails with
  * {@code RequestTimeout}; a connection that closes mid-body fails it with {@code IncompleteBody}.
  * {@link #discard} drops whatever is buffered or still to come, for a request answered before its
- * body was read.
+ * body was read; once more than {@link #DRAIN_LIMIT} bytes have been dropped, {@link #received}
+ * completes anyway so the connection can be closed rather than drained for gigabytes.
+ *
+ * <p>For a client waiting on {@code Expect: 100-continue}, {@code 100 Continue} is sent only when
+ * the body is first read, that is after the request was authenticated, authorized and accepted by
+ * the node; a request refused before then gets its final response instead, and no body is sent.
  */
 final class S3StreamingBody extends InputStream {
 
     static final int HIGH_WATERMARK = 1 << 20;
     static final int LOW_WATERMARK = 256 << 10;
+    /** At most this much of a refused body is read and dropped before the connection closes. */
+    static final long DRAIN_LIMIT = 4L << 20;
 
     private final Channel channel;
     private final long idleTimeoutMillis;
@@ -50,10 +57,39 @@ final class S3StreamingBody extends InputStream {
     private boolean failed;
     private boolean discarding;
     private boolean paused;
+    private long drained;
+    /** The client waits for {@code 100 Continue}, which has not been sent yet. */
+    private boolean awaitingContinue;
 
     S3StreamingBody(Channel channel, long idleTimeoutMillis) {
+        this(channel, idleTimeoutMillis, false);
+    }
+
+    /** @param expectContinue the client waits for {@code 100 Continue} before sending the body */
+    S3StreamingBody(Channel channel, long idleTimeoutMillis, boolean expectContinue) {
         this.channel = channel;
         this.idleTimeoutMillis = idleTimeoutMillis;
+        this.awaitingContinue = expectContinue;
+    }
+
+    /** Whether the client is still waiting for {@code 100 Continue} (so it sent no body yet). */
+    synchronized boolean awaitingContinue() {
+        return awaitingContinue;
+    }
+
+    /** Sends {@code 100 Continue} if the client waits for it; called on the first read. */
+    private void proceed() {
+        boolean send;
+        synchronized (this) {
+            send = awaitingContinue && !discarding;
+            awaitingContinue = false;
+        }
+        if (send) {
+            channel.writeAndFlush(new io.netty.handler.codec.http.DefaultFullHttpResponse(
+                    io.netty.handler.codec.http.HttpVersion.HTTP_1_1,
+                    io.netty.handler.codec.http.HttpResponseStatus.CONTINUE,
+                    io.netty.buffer.Unpooled.EMPTY_BUFFER));
+        }
     }
 
     /** Completes when the client has sent the whole body (or the connection closed). */
@@ -64,8 +100,11 @@ final class S3StreamingBody extends InputStream {
     /** Event loop: the next body bytes ({@code buf} is taken over); {@code last} ends the body. */
     void offer(ByteBuf buf, boolean last) {
         boolean pause = false;
+        boolean drainedEnough = false;
         synchronized (this) {
             if (discarding || ended) {
+                drained += buf.readableBytes();
+                drainedEnough = discarding && drained > DRAIN_LIMIT;
                 buf.release();
             } else if (buf.isReadable()) {
                 buffers.add(buf);
@@ -84,7 +123,7 @@ final class S3StreamingBody extends InputStream {
         if (pause) {
             channel.config().setAutoRead(false);
         }
-        if (last) {
+        if (last || drainedEnough) {
             received.complete(null);
         }
     }
@@ -134,6 +173,7 @@ final class S3StreamingBody extends InputStream {
         if (len == 0) {
             return 0;
         }
+        proceed();
         boolean resume = false;
         int n;
         synchronized (this) {

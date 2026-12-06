@@ -99,6 +99,10 @@ public final class SyrupManager implements AutoCloseable {
      * serialize the calls for one stream.
      */
     public static final class Stream {
+        /** A staged stream writes to Syrups of its own (see {@link #newStagedStream}). */
+        private final boolean ownSyrups;
+        private WritableLedger ownSyrup;
+        private long bytesInOwnSyrup;
         private final Crc32c.Accumulator whole = new Crc32c.Accumulator();
         private final java.security.MessageDigest md5 = ObjectEtag.newMd5();
         private final List<SegmentRef> segments = new ArrayList<>();
@@ -109,6 +113,15 @@ public final class SyrupManager implements AutoCloseable {
         private byte[] tail;
         private int tailLength;
         private boolean finished;
+
+        /** A stream that shares the open Syrup with other writes ({@link #writeCandy}). */
+        public Stream() {
+            this(false);
+        }
+
+        private Stream(boolean ownSyrups) {
+            this.ownSyrups = ownSyrups;
+        }
 
         /** Bytes accepted so far, including the buffered tail. */
         public long length() {
@@ -125,6 +138,41 @@ public final class SyrupManager implements AutoCloseable {
                 ids.add(segSyrupId);
             }
             return ids;
+        }
+    }
+
+    /**
+     * A stream for a staged write whose bytes arrive over many calls, interleaved with other
+     * writes. It writes to Syrups of its own (rolled at the same size cap) rather than the shared
+     * open Syrup, so its chunks stay contiguous: it has one segment per Syrup it fills, however
+     * many appends it took, exactly like a {@link #writeCandy}. (Sharing the open Syrup would split
+     * it at every interleaved write, and a multipart locator of such parts could outgrow the
+     * locator cap.) The cost is one Syrup ledger per open staged write. {@link #finish} or
+     * {@link #release} closes it.
+     */
+    public Stream newStagedStream() {
+        return new Stream(true);
+    }
+
+    /**
+     * Closes a stream's own Syrup without finishing it (an abandoned staged write); its bytes stay
+     * in the ledger for GC. Idempotent; a no-op for a stream sharing the open Syrup.
+     */
+    public synchronized void release(Stream stream) {
+        stream.finished = true;
+        stream.tail = null;
+        closeOwnSyrup(stream);
+    }
+
+    private static void closeOwnSyrup(Stream stream) {
+        if (stream.ownSyrup != null) {
+            WritableLedger ledger = stream.ownSyrup;
+            stream.ownSyrup = null;
+            try {
+                ledger.close();
+            } catch (RuntimeException ignored) {
+                // Already fenced or failed: nothing more is written to it either way.
+            }
         }
     }
 
@@ -165,6 +213,7 @@ public final class SyrupManager implements AutoCloseable {
         }
         stream.finished = true;
         stream.tail = null;
+        closeOwnSyrup(stream);
         if (stream.segSyrupId != -1) {
             stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst, stream.segLast));
             stream.segSyrupId = -1;
@@ -175,9 +224,24 @@ public final class SyrupManager implements AutoCloseable {
 
     private void writeChunk(Stream stream, byte[] buf, int n) {
         int entryLength = n + CHUNK_HEADER_BYTES;
-        rollIfNeeded(entryLength);
+        WritableLedger target;
+        if (stream.ownSyrups) {
+            if (stream.ownSyrup != null && stream.bytesInOwnSyrup > 0
+                    && stream.bytesInOwnSyrup + entryLength > rolloverBytes) {
+                closeOwnSyrup(stream);
+            }
+            if (stream.ownSyrup == null) {
+                stream.ownSyrup = ledgerStore.createLedger(syrupConfig);
+                stream.bytesInOwnSyrup = 0;
+                onSyrupCreated.accept(stream.ownSyrup.ledgerId());
+            }
+            target = stream.ownSyrup;
+        } else {
+            rollIfNeeded(entryLength);
+            target = currentSyrup;
+        }
 
-        long syrupId = currentSyrup.ledgerId();
+        long syrupId = target.ledgerId();
         if (syrupId != stream.segSyrupId) {
             if (stream.segSyrupId != -1) {
                 stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst,
@@ -195,7 +259,19 @@ public final class SyrupManager implements AutoCloseable {
         entry[3] = (byte) crc;
         System.arraycopy(buf, 0, entry, CHUNK_HEADER_BYTES, n);
 
-        long entryId = appendOrAbandon(entry);
+        long entryId;
+        if (stream.ownSyrups) {
+            try {
+                entryId = target.append(entry);
+            } catch (RuntimeException e) {
+                closeOwnSyrup(stream); // the staged write fails; its partial chunks are orphans
+                throw e;
+            }
+            stream.bytesInOwnSyrup += entryLength;
+        } else {
+            entryId = appendOrAbandon(entry);
+            bytesInCurrentSyrup += entryLength;
+        }
         if (stream.segFirst == -1) {
             stream.segFirst = entryId;
         } else if (entryId != stream.segLast + 1) {
@@ -206,7 +282,6 @@ public final class SyrupManager implements AutoCloseable {
             stream.segFirst = entryId;
         }
         stream.segLast = entryId;
-        bytesInCurrentSyrup += entryLength;
 
         stream.whole.update(buf, 0, n);
         stream.md5.update(buf, 0, n);

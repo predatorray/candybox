@@ -204,6 +204,7 @@ class StreamedUploadHandlerTest {
         assertThat(node.streamedUploads().expireIdle()).isZero();
         clock.advance(2);
         assertThat(node.streamedUploads().expireIdle()).isEqualTo(1);
+        assertThat(node.streamedUploads().stats().expired()).isEqualTo(1);
         assertUnknownStream(call(new Message.StreamAppendRequest(BOX, "k", id, 10, new byte[1])));
         assertThat(node.engine(BoxName.of(BOX), "k").openStagedWrites()).isZero();
     }
@@ -216,6 +217,12 @@ class StreamedUploadHandlerTest {
         }
         assertThat(call(Message.StreamBeginRequest.put(BOX, "one-more", null, Map.of(), null,
                 null, List.of(), CandyPrecondition.NONE))).isInstanceOf(Message.BusyResponse.class);
+        StreamedUploads.Stats stats = node.streamedUploads().stats();
+        assertThat(stats.open()).isEqualTo(StreamedUploads.MAX_OPEN);
+        assertThat(stats.refused()).isEqualTo(1);
+        assertThat(HealthServer.renderStreamMetrics(stats))
+                .contains("candybox_upload_streams_open " + StreamedUploads.MAX_OPEN)
+                .contains("candybox_upload_streams_refused_total 1");
     }
 
     @Test
@@ -231,5 +238,18 @@ class StreamedUploadHandlerTest {
                 .isEqualTo("PreconditionFailedException");
         assertThat(((Message.CandyDataResponse) call(new Message.GetCandyRequest(BOX, "k"))).data())
                 .containsExactly(1);
+    }
+
+    @Test
+    void aCommitThatLosesTheRaceWithExpiryIsARetriableUnknownStream() throws Exception {
+        String id = begin(Message.StreamBeginRequest.put(BOX, "k", null, Map.of(), null, null,
+                List.of(), CandyPrecondition.NONE));
+        append("k", id, new byte[10], 10);
+        StreamedUploads.Upload upload = node.streamedUploads().find(id, BOX, "k",
+                me.predatorray.candybox.common.auth.Principal.ANONYMOUS);
+        // The sweeper aborted the write after the commit looked the stream up.
+        upload.engine.abortStaged(upload.write);
+        assertUnknownStream(call(new Message.StreamCommitRequest(BOX, "k", id, 10)));
+        assertUnknownStream(call(new Message.StreamAppendRequest(BOX, "k", id, 10, new byte[1])));
     }
 }

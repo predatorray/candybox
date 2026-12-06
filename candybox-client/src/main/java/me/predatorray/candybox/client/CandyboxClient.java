@@ -510,6 +510,11 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
 
     /** Bytes sent per streamed-upload append frame (capped by what fits in one frame). */
     public static final int STREAM_CHUNK_BYTES = 4 << 20;
+    /**
+     * A streamed upload sends what it has after this long even if the frame is not full, so a slow
+     * source still reaches the node well within its idle timeout.
+     */
+    static final long STREAM_FLUSH_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
     private static final String UNKNOWN_STREAM = "UnknownStream";
 
     /**
@@ -599,7 +604,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         try {
             long offset = 0;
             byte[] chunk;
-            while ((chunk = readChunk(data, chunkBytes)) != null) {
+            while ((chunk = readChunk(data, chunkBytes, STREAM_FLUSH_NANOS)) != null) {
                 Message appended = callPartition(box, partition,
                         new Message.StreamAppendRequest(boxName, key, streamId, offset, chunk));
                 if (!(appended instanceof Message.OkResponse)) {
@@ -633,12 +638,16 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         return mapUnexpected(response, box, key);
     }
 
-    /** The next up to {@code max} bytes of {@code in}, or null at EOF. */
-    private static byte[] readChunk(InputStream in, int max) {
+    /**
+     * The next up to {@code max} bytes of {@code in}, or null at EOF; fewer once {@code flushNanos}
+     * have passed with some bytes read (a slow source).
+     */
+    static byte[] readChunk(InputStream in, int max, long flushNanos) {
         byte[] buf = new byte[max];
         int off = 0;
+        long deadline = System.nanoTime() + flushNanos;
         try {
-            while (off < max) {
+            while (off < max && (off == 0 || System.nanoTime() - deadline < 0)) {
                 int r = in.read(buf, off, max - off);
                 if (r < 0) {
                     break;

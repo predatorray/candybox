@@ -481,7 +481,12 @@ authentication.
   and one larger than a frame is forwarded to the key's owner in 4 MiB appends while it is
   verified, instead of being held in memory. Each such upload holds about 1 MiB of socket buffer
   plus one 4 MiB append on the gateway, and one 1 MiB chunk on the node; a node keeps at most 256
-  open streams (more get `503 SlowDown`) and aborts one idle for 5 minutes. A client that sends no
+  open streams (more get `503 SlowDown`) and aborts one idle for 5 minutes. Both limits are fixed
+  for now. The node's `/metrics` exports `candybox_upload_streams_open`,
+  `candybox_upload_streams_opened_total`, `candybox_upload_streams_expired_total` and
+  `candybox_upload_streams_refused_total`. Each streamed write uses a Syrup ledger of its own, so a
+  multipart upload of large parts creates about one ledger per part (as many as its Syrup
+  rollovers). A client that sends no
   body bytes for 120 s gets `400 RequestTimeout`. An upload in flight during a partition handover
   or node restart fails with `503 ServiceUnavailable`, and the client retries it. A signed upload
   over one frame must send `x-amz-content-sha256` (the AWS SDKs do), and a checksum trailer must

@@ -75,6 +75,17 @@ final class StreamedUploads {
 
     private final ConcurrentMap<String, Upload> open = new ConcurrentHashMap<>();
     private final Clock clock;
+    private final java.util.concurrent.atomic.AtomicLong opened = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong expired = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong refused = new java.util.concurrent.atomic.AtomicLong();
+
+    /** A metrics snapshot: streams open now, and opened / idle-expired / refused-as-BUSY totals. */
+    record Stats(int open, long opened, long expired, long refused) {
+    }
+
+    Stats stats() {
+        return new Stats(open.size(), opened.get(), expired.get(), refused.get());
+    }
 
     StreamedUploads(Clock clock) {
         this.clock = clock;
@@ -86,12 +97,14 @@ final class StreamedUploads {
         if (open.size() >= MAX_OPEN) {
             expireIdle();
             if (open.size() >= MAX_OPEN) {
+                refused.incrementAndGet();
                 throw new BusyException("Too many open upload streams on this node");
             }
         }
         Upload upload = new Upload(UUID.randomUUID().toString(), principal, engine, begin, acl,
                 clock.currentTimeMillis());
         open.put(upload.id, upload);
+        opened.incrementAndGet();
         return upload;
     }
 
@@ -120,19 +133,32 @@ final class StreamedUploads {
         open.remove(upload.id, upload);
     }
 
-    /** Aborts the streams idle for longer than {@link #IDLE_TIMEOUT_MILLIS}; returns how many. */
+    /**
+     * Aborts the streams idle for longer than {@link #IDLE_TIMEOUT_MILLIS}; returns how many. Each
+     * is aborted under its lock, so a request already working on it finishes first; the next one
+     * finds the stream gone ({@code UnknownStream}).
+     */
     int expireIdle() {
         long cutoff = clock.currentTimeMillis() - IDLE_TIMEOUT_MILLIS;
-        int expired = 0;
+        int count = 0;
         for (Iterator<Map.Entry<String, Upload>> it = open.entrySet().iterator(); it.hasNext(); ) {
             Upload upload = it.next().getValue();
-            if (upload.lastActivityMillis < cutoff || upload.write.isDone()) {
-                it.remove();
-                upload.engine.abortStaged(upload.write);
-                expired++;
+            if (upload.lastActivityMillis >= cutoff && !upload.write.isDone()) {
+                continue;
+            }
+            synchronized (upload) {
+                boolean idle = upload.lastActivityMillis < cutoff;
+                if (idle || upload.write.isDone()) {
+                    open.remove(upload.id, upload);
+                    upload.engine.abortStaged(upload.write);
+                    if (idle) {
+                        count++;
+                    }
+                }
             }
         }
-        return expired;
+        expired.addAndGet(count);
+        return count;
     }
 
     /** Aborts every open stream (node shutdown). */

@@ -227,10 +227,12 @@ Client and server MUST enforce these baseline limits:
 - Keys use at most 1 KiB of UTF-8; user metadata totals at most 8 KiB.
 - Serialized locators have a 256 KiB cap; Syrup chunk payloads default to 1 MiB.
 - Protocol frames allow 16 MiB of data plus 64 KiB reserved for metadata.
-- Object size has no separate default cap, but buffered requests still obey
-  frame limits. A streamed upload carries a PUT or multipart part body across
-  several frames, each within the frame limit; the gateway accepts bodies up
-  to `s3.max-object-bytes` (default 5 GiB) for a single PUT or part.
+- Nodes have no default object size cap; the S3 gateway caps a single PUT or
+  part body at `s3.max-object-bytes` (default 5 GiB). Buffered requests still
+  obey frame limits. A streamed upload carries a PUT or multipart part body
+  across several frames, each within the frame limit, and keeps its bytes
+  contiguous (one Syrup segment per Syrup it fills), so a streamed part costs
+  the locator no more than a buffered one.
 - Multipart uploads allow up to 10,000 parts, require at least 5 MiB per part
   except the last, and expire after seven days by default.
 
@@ -372,9 +374,13 @@ this list does not promise their delivery.
 Amendment 1.1.0 (#248): adds streamed uploads (sections VI and Scope). Rationale:
 common S3 clients use 32–64 MiB parts and single PUTs above one frame. No
 guarantee is weakened: nothing is visible before the commit, commits keep their
-fencing, HLC and precondition rules, and unpublished bytes follow the existing
-orphan rules. The streaming opcodes are new; a node that predates them closes the
-connection, so nodes must be upgraded before gateways.
+fencing, HLC and precondition rules, unpublished bytes follow the existing
+orphan rules, and each stream writes to Syrups of its own so interleaved parts
+stay within the locator cap. The streaming opcodes are new; a node that predates
+them closes the connection, so nodes must be upgraded before gateways. Rollback:
+rolling back a gateway restores the one-frame body limit; rolling back nodes
+before gateways fails large uploads with a retriable 503 and stores nothing. No
+persisted format changes, so either rollback leaves stored data readable.
 
 Supporting documentation MUST explain this constitution consistently.
 Contradictions require explicit resolution, evidence, and an amendment when a

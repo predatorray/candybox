@@ -48,7 +48,10 @@ import java.util.stream.Collectors;
  * declared larger than {@code uploadLimit} (which {@link S3BodyLimitHandler} refuses), passes
  * through untouched.
  *
- * <p>Like the aggregator, it answers {@code Expect: 100-continue} itself for a request it takes.
+ * <p>For a streamed request it defers {@code 100 Continue} to the first read of the body (see
+ * {@link S3StreamingBody}), so a request refused on its headers never invites the body. An
+ * undeclared-length upload, which must be read to be classified, is answered at once, as the
+ * aggregator does.
  */
 final class S3UploadStreamer extends ChannelInboundHandlerAdapter {
 
@@ -152,8 +155,9 @@ final class S3UploadStreamer extends ChannelInboundHandlerAdapter {
     }
 
     private void startStreaming(ChannelHandlerContext ctx, HttpRequest request, ByteBuf buffered) {
-        continueIfExpected(ctx, request);
-        S3StreamingBody body = new S3StreamingBody(ctx.channel(), idleTimeoutMillis);
+        // An undeclared-length upload (buffered != null) was already sent 100 Continue.
+        S3StreamingBody body = new S3StreamingBody(ctx.channel(), idleTimeoutMillis,
+                buffered == null && HttpUtil.is100ContinueExpected(request));
         current = body;
         FullHttpRequest headers = new DefaultFullHttpRequest(request.protocolVersion(),
                 request.method(), request.uri(), Unpooled.EMPTY_BUFFER, headersOf(request),

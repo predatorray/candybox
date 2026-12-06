@@ -174,6 +174,7 @@ public final class CandyboxServer {
                 () -> ready.get() && node.isReady(),
                 node::ownedBoxStats, security.metricsAuthToken());
         health.retentionMetrics(node::enumerationReport);
+        health.streamMetrics(node.streamedUploads()::stats);
         health.start();
 
         LOG.info("Candybox node {} is up: serving on {}, health on {}", config.nodeId(),

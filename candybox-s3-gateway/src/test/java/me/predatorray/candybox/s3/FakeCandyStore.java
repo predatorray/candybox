@@ -80,6 +80,7 @@ final class FakeCandyStore implements CandyStore {
     public PartUploadInfo uploadPartStream(String box, String key, String uploadId,
                                            int partNumber, java.io.InputStream data) {
         streamedParts++;
+        upload(box, uploadId); // like the node's stream begin: a missing upload fails unread
         return CandyStore.super.uploadPartStream(box, key, uploadId, partNumber, data);
     }
 
