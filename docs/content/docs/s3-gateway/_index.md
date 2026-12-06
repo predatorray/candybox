@@ -57,6 +57,17 @@ Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `
 `ListParts`. Background TTL sweeps abandon stale uploads after `multipart.upload.ttl.millis` (7 days by
 default).
 
+## Object tagging
+
+`GetObjectTagging`, `PutObjectTagging` and `DeleteObjectTagging` (`?tagging` on an object) are
+supported, as is `x-amz-tagging` on `PutObject` and `CreateMultipartUpload` (applied when the
+upload completes). `CopyObject` keeps the source's tags unless `x-amz-tagging-directive: REPLACE`
+asks for the request's `x-amz-tagging`. GET and HEAD return `x-amz-tagging-count`. An object has at
+most 10 tags with keys of 1–128 and values of up to 256 characters; anything else is
+`400 InvalidTag`. Changing the tags keeps the object's ETag and `Last-Modified`. Reading tags needs
+read access to the object; changing them needs write access to the bucket. Bucket tagging is not
+supported.
+
 ## Upload integrity
 
 A `Content-MD5` header is verified against every request body (`400 InvalidDigest` when malformed,
@@ -78,9 +89,9 @@ that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket
 and bad-auth checks).
 
 The remaining gaps the v1 gateway does not yet implement are **versioning, SSE, POST object,
-lifecycle, bucket policy, CORS, tagging, and Object Lock** (conditional GET/HEAD and
-conditional writes are supported). Requests for these
-unimplemented subresources (for example `?tagging` or `?policy`) return `501 NotImplemented`
+lifecycle, bucket policy, CORS, bucket tagging, and Object Lock** (conditional GET/HEAD,
+conditional writes and object tagging are supported). Requests for these
+unimplemented subresources (for example bucket `?tagging` or `?policy`) return `501 NotImplemented`
 rather than falling through to the plain object or bucket operation. Requests that ask for SSE
 fail (`501 NotImplemented` for SSE-S3 / SSE-KMS, `400 InvalidArgument` for SSE-C) instead of
 storing the object unencrypted. See

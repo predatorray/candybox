@@ -25,7 +25,8 @@ The gateway supports path-style addressing only.
 | Object PUT / GET / HEAD / DELETE, multi-object delete; single PUT and upload part bodies up to `s3.max-object-bytes` (5 GiB), streamed when larger than one node frame (see below) | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
 | Conditional GET / HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) | |
 | Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | |
-| Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
+| Single-range GET, including open-ended and suffix ranges | Bucket tagging, lifecycle, CORS, server-side encryption |
+| Object tagging: Get/Put/DeleteObjectTagging; `x-amz-tagging` on PutObject and CreateMultipartUpload; `x-amz-tagging-directive` on CopyObject; `x-amz-tagging-count` on GET / HEAD (see below) | Tag conditions in bucket policies, versioned tagging (`?tagging&versionId=`) |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
 | `x-amz-meta-*` user metadata; stored `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`; GET/HEAD `response-*` overrides; MD5-based ETags (see below) | GetObjectAttributes, `x-amz-website-redirect-location` |
@@ -76,6 +77,23 @@ zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
 stored key. Objects are not versioned, so a source `?versionId=null` names the
 live object and any other source `?versionId=` returns `501 NotImplemented`.
+
+Object tags follow S3's limits: at most 10 tags, unique keys of 1–128 and values
+of up to 256 characters. Any violation, including more than 10 tags, is
+`400 InvalidTag` (as on Ceph RGW and in ceph/s3-tests; AWS documents
+`BadRequest` for too many tags), and a malformed PutObjectTagging body is
+`400 MalformedXML`. Tags are returned sorted by key. PutObjectTagging replaces
+the whole set and DeleteObjectTagging (204) removes it; neither changes the
+object's ETag or `Last-Modified`. An overwrite drops the tags unless it carries
+its own `x-amz-tagging`. GetObjectTagging needs `READ` (an object `READ` grant
+suffices, as for GetObject); Put/DeleteObjectTagging need bucket `WRITE`, like
+PutObject. CopyObject keeps the source's tags by default
+(`x-amz-tagging-directive: COPY`, independent of the metadata directive); with
+`REPLACE` the copy takes the request's `x-amz-tagging` (none clears them).
+Replacing only the tags does not make a copy onto its own source legal. A
+multipart upload's tags are given on CreateMultipartUpload and applied at
+completion. Bucket tagging (`/bucket?tagging`) and tagging a specific version
+remain `501 NotImplemented`.
 
 CopyObject keeps the source's `Content-Type` and `x-amz-meta-*` by default
 (`x-amz-metadata-directive: COPY`). With `REPLACE`, the copy takes the request's
@@ -180,7 +198,7 @@ it. These claims rest on gateway, node and integration tests, and on the
 conditional-write tests in the recorded calibration below.
 
 A request carrying an S3 subresource query parameter that the gateway does not
-implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
+implement (for example bucket `?tagging`, `?retention`, `?legal-hold`, `?policy`,
 `?lifecycle`, `?cors`, a `?versionId` other than `null`, or a `?partNumber`
 other than 1 without `?uploadId` on GET/HEAD) returns `501 NotImplemented`. It never falls
 through to the plain object or bucket operation. The only compatibility stubs

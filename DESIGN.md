@@ -136,6 +136,7 @@ varint  grant count      [+ string "grantee:OP[+OP...]"]
 varint  extension field count [+ {byte tag, bytes payload}]      (v4+)
   tag 1 = ETag: bytes md5 (16), varint multipartCount (0 = single PUT)
   tag 2 = object headers: varint count [+ {string lower-case name, string value}], name order
+  tag 3 = object tags: varint count [+ {string key, string value}], key order
 ```
 The locator is a list of *parts*. A single PUT produces a one-element list. Multipart completion
 assembles its parts in part-number order. Copy and rename preserve the source's parts. Each Part
@@ -175,6 +176,20 @@ none). Because it is non-critical, a v4 reader that predates it keeps it as an o
 headers, and a replacing copy on it would keep the source's headers, which is why replacing copies
 use a request body version such nodes reject (§6). No locator version bump is needed.
 
+Field 3 (non-critical, #250) holds the object's S3 tag set (`ObjectTags`): at most 10 tags with
+unique keys of 1–128 and values of 0–256 UTF-16 characters (S3's limits, so at most ~11.5 KiB of
+UTF-8), sorted by key, no control characters other than tab. It is written only when the object
+has a tag, so an untagged locator is byte-identical to before. The client and authoritatively the
+owner validate the set on PUT, CreateMultipartUpload, tag-replacing copies and PutObjectTagging.
+A plain copy, a metadata-replacing copy, a rename, an ACL change and a relay keep the field; a copy
+with `x-amz-tagging-directive: REPLACE` replaces it with the request's (possibly none); an
+overwrite or delete drops it with the version. **PutObjectTagging / DeleteObjectTagging** are a
+metadata-only rewrite like PutObjectAcl (`BoxEngine.setCandyTags`): a new locator with a fresh HLC
+over the same parts, keeping the ETag, `createdAtMillis` (S3 `Last-Modified`), ACL, metadata and
+every other field, so tag changes order with every other write of the key by LWW. Like field 2, a
+v4 reader that predates the field keeps it opaque and writes it back unchanged (it serves the
+object without tags), so no locator version bump is needed.
+
 **Mutation** (`MutationSerializer`, version 1) — point WAL record and SSTable record: `version |
 bytes(key) | bytes(serialized CandyLocator)`.
 
@@ -197,7 +212,7 @@ See OPERATIONS.md for the required coordinated upgrade before writing kinds 3/4 
 
 **Syrup chunk entry**: `int crc32c | payload[<= chunkSize]`. The crc covers the payload only.
 
-**ManifestEdit** (`ManifestSerializer`, **version 9**): `version | addedTables[]
+**ManifestEdit** (`ManifestSerializer`, **version 10**): `version | addedTables[]
 | removedTableLedgerIds[] | addedSyrups[] | removedSyrups[] | (bool, varlong) newWalLedgerId
 | ownerFencingToken | addedUploads[] | upsertParts[] | removedUploads[] | addedRenameIntents[]
 | removedRenameIntents[] | (bool, hlc) maxHlc | addedPendingDeletes[(varlong id, varlong since)]
@@ -222,7 +237,11 @@ in-flight part's S3 ETag; v2–v7 parts read back without one. Version 9 adds to
 field 2 encoding), applied to the object at completion. An edit is written as v9 only when one of
 its added uploads (a CreateMultipartUpload or a checkpoint re-adding it) carries headers, and as a
 byte-identical v8 otherwise, so a binary that predates v9 can still recover every partition with no
-such upload in its current manifest; v2–v8 uploads read back without headers. WAL kind 4 uses version 1 and encodes the
+such upload in its current manifest; v2–v8 uploads read back without headers. Version 10 adds to
+each `addedUploads` record, after its headers, the upload's tag set (the locator field 3
+encoding, `x-amz-tagging` on CreateMultipartUpload), applied at completion; an edit is written as
+v10 only when one of its added uploads carries tags (else v9 or v8 as above), and v2–v9 uploads
+read back without tags. WAL kind 4 uses version 1 and encodes the
 mutation and receipt in the same BookKeeper entry. A receipt carries the rename token, Box
 incarnation, relay token, source partition/key/HLC, destination key, and full resulting locator.
 Flush and recovery checkpoint receipts in the same manifest edit that rotates away their WAL.
@@ -473,9 +492,34 @@ consults range tombstones across all tables rather than pruning by point range.
   next checkpoint after it completes or is aborted). The failure is loud and loses nothing. Roll
   back in this order: gateways first (no new header-carrying uploads), then complete or abort such
   uploads, then rolling-restart the upgraded nodes so each partition re-checkpoints between upgraded
-  owners (a handover writes a fresh v8 manifest), then roll the nodes back (OPERATIONS.md). A node
+  owners (a handover writes a fresh manifest, v8 when no header- or tag-carrying upload is left),
+  then roll the nodes back (OPERATIONS.md). A node
   logs at INFO when it writes or replays a v9 manifest edit. Header values containing a control
   character other than tab are rejected (`ValidationException`) before they are stored.
+- **Object tags** (#250): `PUT_CANDY` and `CREATE_MULTIPART_UPLOAD` may carry the tag set stored
+  in locator field 3 (§2), and `COPY_CANDY` / `ZERO_COPY_PUT` may carry replacement tags
+  (`x-amz-tagging-directive: REPLACE`, independent of the metadata replacement). They use request
+  body v6, accepted only for those four opcodes: a put's or create's v5 layout (headers always
+  written) then the tags; a tag-replacing copy's v1 fields, its precondition(s), a `bool` for the
+  optional metadata replacement (in the v5 encoding), then the replacement tags (possibly none). A
+  request without tags, and a copy that keeps the source's tags, keeps its earlier version. A
+  tag-replacing copy is v6 even when it clears the tags, because a node that predates tags keeps
+  field 3 opaque and would keep the source's. `RESPONSE_HEAD` appends the tags after the headers as
+  an optional trailing field (older decoders ignore it; its absence decodes as none), and a
+  committed locator relay appends them likewise. A new opcode `SET_CANDY_TAGS` (63; Box `WRITE`,
+  like a put) carries `box | key | tags` and answers `OK` (PutObjectTagging, and
+  DeleteObjectTagging with an empty set); GetObjectTagging reads the tags from `HEAD_CANDY`, so it
+  needs `READ` and honours object grants like HeadObject. The owner rejects an invalid tag set with
+  `ValidationException` before writing. **Upgrade order:** nodes before gateways. An older gateway
+  against new nodes never sends tags (it answers `?tagging` with 501); a new gateway against an
+  older node serves objects without tags (GetObjectTagging returns an empty set and HEAD/GET no
+  `x-amz-tagging-count`), its puts/creates with tags and tag-replacing copies fail with an
+  unsupported-body-version error, and its Put/DeleteObjectTagging fail because the older node does
+  not know `SET_CANDY_TAGS` and closes the connection: a request error, never a silent drop.
+  **Rollback:** as for headers, an older node keeps field 3 opaque and preserved, but cannot
+  recover a partition whose current manifest holds a v10 edit (a multipart upload created with
+  tags, in flight or not yet re-checkpointed); the same procedure applies (OPERATIONS.md), and a
+  node logs at INFO when it writes or replays a v9+ edit.
 
 The merged read path spans **all levels** (L0 plus the compaction-produced L1+); within a level keys
 are non-overlapping, while L0 tables may overlap, so L0 is consulted table-by-table. Under
@@ -864,9 +908,10 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 
 The S3 gateway covers bucket and object operations, prefix/delimiter listings, single-range GET,
 conditional GET/HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`,
-evaluated before `Range` against the returned ETag and Last-Modified), multipart uploads, and
-same-bucket copies. A request carrying an S3 subresource query parameter
-that the gateway does not implement (for example `?tagging` or `?policy`) is rejected with
+evaluated before `Range` against the returned ETag and Last-Modified), multipart uploads,
+same-bucket copies, and object tagging (Get/Put/DeleteObjectTagging, `x-amz-tagging` on PUT,
+CreateMultipartUpload and copy). A request carrying an S3 subresource query parameter
+that the gateway does not implement (for example bucket `?tagging` or `?policy`) is rejected with
 `501 NotImplemented`; it never falls through to the plain object or bucket operation. With
 authentication enabled it verifies SigV4 header and presigned requests and enforces bucket and
 object ACLs. Optionally (`s3.sts.enabled`) it serves STS `AssumeRole` and `GetSessionToken` on
