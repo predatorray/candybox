@@ -27,6 +27,7 @@ import me.predatorray.candybox.common.BoxName;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.auth.Principal;
 import me.predatorray.candybox.common.auth.StandardAuthorizer;
 import me.predatorray.candybox.common.exception.CandyboxException;
@@ -469,6 +470,81 @@ class NodeRequestHandlerTest {
                             List.of(new Message.CompletedPart(1, part.crc32c(), part.md5Hex())),
                             null));
             assertThat(done.headers()).isEqualTo(headers);
+        }
+    }
+
+    @Test
+    void objectTagsArePutRetaggedCopiedAndReplacedOnEveryPath() {
+        ObjectTags tags = new ObjectTags(Map.of("project", "candy", "team", "s3"));
+        ObjectTags replaced = new ObjectTags(Map.of("k", "v"));
+        try (CandyboxNode node = new CandyboxNode(1, config(), new InMemoryLedgerStore(),
+                new InMemoryCoordinationService(), new ManualClock(1000))) {
+            RequestHandler handler = node.requestHandler();
+            roundTrip(handler, new Message.CreateBoxRequest("tag-box", 4));
+            String src = keyInPartition(0, 4);
+            String dst = keyInPartition(3, 4);
+            String other = keyInPartition(2, 4);
+            roundTrip(handler, new Message.PutCandyRequest("tag-box", src, "text/plain", Map.of(),
+                    null, bytes("payload"), null, List.of(), CandyPrecondition.NONE,
+                    ObjectHeaders.EMPTY, tags));
+            Message.HeadCandyResponse head = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("tag-box", src));
+            assertThat(head.tags()).isEqualTo(tags);
+
+            // A plain cross-partition copy keeps the source's tags ...
+            String relay = ((Message.CandyLocatorResponse) roundTrip(handler,
+                    new Message.GetCandyLocatorRequest("tag-box", src))).relayToken();
+            assertThat(((Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.ZeroCopyPutRequest("tag-box", dst, 0, relay, null, List.of(),
+                            null))).tags()).isEqualTo(tags);
+            // ... and a tag-replacing one takes the request's, keeping the source's metadata.
+            relay = ((Message.CandyLocatorResponse) roundTrip(handler,
+                    new Message.GetCandyLocatorRequest("tag-box", src))).relayToken();
+            Message.HeadCandyResponse retagged = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.ZeroCopyPutRequest("tag-box", other, 0, relay, null, List.of(),
+                            null, CandyPrecondition.NONE, null, replaced));
+            assertThat(retagged.tags()).isEqualTo(replaced);
+            assertThat(retagged.contentType()).isEqualTo("text/plain");
+
+            // PutObjectTagging keeps the ETag and Last-Modified; an empty set deletes the tags.
+            assertThat(roundTrip(handler, new Message.SetCandyTagsRequest("tag-box", src,
+                    replaced))).isInstanceOf(Message.OkResponse.class);
+            Message.HeadCandyResponse after = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("tag-box", src));
+            assertThat(after.tags()).isEqualTo(replaced);
+            assertThat(after.etag()).isEqualTo(head.etag());
+            assertThat(after.createdAtMillis()).isEqualTo(head.createdAtMillis());
+            roundTrip(handler, new Message.SetCandyTagsRequest("tag-box", src, ObjectTags.EMPTY));
+            assertThat(((Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.HeadCandyRequest("tag-box", src))).tags().isEmpty()).isTrue();
+            // Over-limit tags and a missing object are refused by the owner.
+            Message tooLong = roundTrip(handler, new Message.SetCandyTagsRequest("tag-box", src,
+                    new ObjectTags(Map.of("k".repeat(129), "v"))));
+            assertThat(tooLong).isInstanceOf(Message.ErrorResponse.class);
+            assertThat(((Message.ErrorResponse) tooLong).errorType())
+                    .isEqualTo("ValidationException");
+            assertThat(roundTrip(handler, new Message.SetCandyTagsRequest("tag-box", "missing",
+                    replaced))).isInstanceOf(Message.NotFoundResponse.class);
+
+            // An in-place copy replacing the tags with none clears them.
+            Message.HeadCandyResponse cleared = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.CopyCandyRequest("tag-box", dst, dst,
+                            null, null, List.of(), CandyPrecondition.NONE, CandyPrecondition.NONE,
+                            new Message.MetadataReplacement("text/plain", Map.of()),
+                            ObjectTags.EMPTY));
+            assertThat(cleared.tags().isEmpty()).isTrue();
+
+            // A multipart upload records its tags for the completed object.
+            String uploadId = ((Message.CreateMultipartUploadResponse) roundTrip(handler,
+                    new Message.CreateMultipartUploadRequest("tag-box", "mp", null, Map.of(),
+                            ObjectHeaders.EMPTY, tags))).uploadId();
+            Message.UploadPartResponse part = (Message.UploadPartResponse) roundTrip(handler,
+                    new Message.UploadPartRequest("tag-box", "mp", uploadId, 1, bytes("abc")));
+            Message.HeadCandyResponse done = (Message.HeadCandyResponse) roundTrip(handler,
+                    new Message.CompleteMultipartUploadRequest("tag-box", "mp", uploadId,
+                            List.of(new Message.CompletedPart(1, part.crc32c(), part.md5Hex())),
+                            null));
+            assertThat(done.tags()).isEqualTo(tags);
         }
     }
 

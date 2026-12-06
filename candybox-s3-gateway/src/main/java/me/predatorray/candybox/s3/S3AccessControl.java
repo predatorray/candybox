@@ -95,7 +95,7 @@ final class S3AccessControl {
                     Resource.box(parts.bucket()), null, null);
             case PUT_BUCKET_ACL -> require(principal, Operation.WRITE_ACP,
                     Resource.box(parts.bucket()), null, null);
-            case GET_OBJECT, HEAD_OBJECT -> require(principal, Operation.READ,
+            case GET_OBJECT, HEAD_OBJECT, GET_OBJECT_TAGGING -> require(principal, Operation.READ,
                     Resource.box(parts.bucket()), parts.bucket(), parts.key());
             case GET_OBJECT_ACL -> require(principal, Operation.READ_ACP,
                     Resource.box(parts.bucket()), parts.bucket(), parts.key());
@@ -104,8 +104,11 @@ final class S3AccessControl {
             case HEAD_BUCKET, LIST_OBJECTS, LIST_OBJECT_VERSIONS, GET_BUCKET_LOCATION,
                     GET_BUCKET_VERSIONING, LIST_MULTIPART_UPLOADS, LIST_PARTS ->
                     require(principal, Operation.READ, Resource.box(parts.bucket()), null, null);
+            // Object tagging maps onto the ACL model like the data operations: reading the tags
+            // needs READ (object grants included), changing them WRITE on the bucket.
             case PUT_OBJECT, DELETE_OBJECT, DELETE_OBJECTS, CREATE_MULTIPART_UPLOAD, UPLOAD_PART,
-                    COMPLETE_MULTIPART_UPLOAD, ABORT_MULTIPART_UPLOAD ->
+                    COMPLETE_MULTIPART_UPLOAD, ABORT_MULTIPART_UPLOAD, PUT_OBJECT_TAGGING,
+                    DELETE_OBJECT_TAGGING ->
                     require(principal, Operation.WRITE, Resource.box(parts.bucket()), null, null);
             default -> {
                 // UNSUPPORTED falls through to the 501 path without an authorization decision.

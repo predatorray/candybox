@@ -56,6 +56,7 @@ import me.predatorray.candybox.client.CandyboxClient.UploadEntry;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -408,6 +409,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             case PUT_BUCKET_ACL -> putBucketAcl(ctx, request, parts, requestId, auth);
             case GET_OBJECT_ACL -> getObjectAcl(ctx, request, parts, requestId);
             case PUT_OBJECT_ACL -> putObjectAcl(ctx, request, parts, requestId, auth);
+            case GET_OBJECT_TAGGING -> getObjectTagging(ctx, request, parts, requestId);
+            case PUT_OBJECT_TAGGING -> putObjectTagging(ctx, request, parts, requestId, auth);
+            case DELETE_OBJECT_TAGGING -> {
+                requireKey(parts);
+                store.setCandyTags(parts.bucket(), parts.key(), ObjectTags.EMPTY);
+                send(ctx, request, empty(HttpResponseStatus.NO_CONTENT), requestId);
+            }
             case PUT_OBJECT -> putOrCopy(ctx, request, parts, requestId, auth);
             case GET_OBJECT -> getObject(ctx, request, parts, decoder, requestId, auth);
             case HEAD_OBJECT -> headObject(ctx, request, parts, decoder, requestId, auth);
@@ -480,6 +488,26 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         send(ctx, request, empty(HttpResponseStatus.OK), requestId);
     }
 
+    // ---- object tagging ----------------------------------------------------------------------
+
+    /** GetObjectTagging: the tag set from a HEAD, so it needs READ like HeadObject. */
+    private void getObjectTagging(ChannelHandlerContext ctx, FullHttpRequest request,
+                                  PathParts parts, String requestId) {
+        requireKey(parts);
+        CandyInfo info = store.headCandy(parts.bucket(), parts.key());
+        sendXml(ctx, request, HttpResponseStatus.OK, S3Xml.tagging(info.tags().values()),
+                requestId);
+    }
+
+    /** PutObjectTagging: replaces the whole tag set; the ETag and Last-Modified are unchanged. */
+    private void putObjectTagging(ChannelHandlerContext ctx, FullHttpRequest request,
+                                  PathParts parts, String requestId, S3Authenticator.S3Auth auth) {
+        requireKey(parts);
+        ObjectTags tags = S3Tagging.fromXml(bodyBytes(request, auth));
+        store.setCandyTags(parts.bucket(), parts.key(), tags);
+        send(ctx, request, empty(HttpResponseStatus.OK), requestId);
+    }
+
     /** The grants a PUT ?acl asks for: the {@code x-amz-acl} canned header, else the XML body. */
     private List<Grant> requestedGrants(FullHttpRequest request, S3Authenticator.S3Auth auth) {
         String canned = request.headers().get("x-amz-acl");
@@ -546,10 +574,11 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 upload.trailers());
         Map<String, String> userMeta = userMetadata(request);
         ObjectHeaders headers = objectHeaders(request);
+        ObjectTags tags = S3Tagging.fromHeader(request.headers());
         CandyPrecondition precondition = S3Preconditions.destination(request.headers());
         String storedType = contentType;
         putIfAbsentAware(() -> {
-            store.putCandy(parts.bucket(), parts.key(), body, storedType, userMeta, headers,
+            store.putCandy(parts.bucket(), parts.key(), body, storedType, userMeta, headers, tags,
                     ownerOf(auth), cannedGrantTexts(request), precondition);
             return null;
         });
@@ -626,13 +655,32 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED, "Cross-bucket copy is not supported");
         }
         boolean replaceMetadata = metadataDirectiveIsReplace(request);
+        // x-amz-tagging-directive is independent of the metadata directive: REPLACE takes this
+        // request's x-amz-tagging (none clears the tags), COPY keeps the source's.
+        ObjectTags replacementTags = S3Tagging.directiveIsReplace(request.headers())
+                ? S3Tagging.fromHeader(request.headers()) : null;
         // Per S3 the requester owns the copy; check READ on the source (Box ACL or object grant).
         if (access.enabled()) {
             access.authorize(S3Action.GET_OBJECT, new PathParts(src.bucket(), src.key()),
                     auth.principal());
         }
+        if (!replaceMetadata && src.key().equals(parts.key())) {
+            throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "This copy request is illegal "
+                    + "because it is trying to copy an object to itself without changing the "
+                    + "object's metadata, storage class, website redirect location or "
+                    + "encryption attributes.");
+        }
         CandyInfo info;
-        if (replaceMetadata) {
+        if (replacementTags != null) {
+            info = store.copyCandyReplacingTags(parts.bucket(), src.key(), parts.key(),
+                    ownerOf(auth), cannedGrantTexts(request),
+                    S3Preconditions.destination(request.headers()),
+                    S3Preconditions.copySource(request.headers()),
+                    replaceMetadata ? requestContentType(request) : null,
+                    replaceMetadata ? userMetadata(request) : null,
+                    replaceMetadata ? objectHeaders(request) : ObjectHeaders.EMPTY,
+                    replacementTags);
+        } else if (replaceMetadata) {
             // REPLACE: the copy takes this request's Content-Type, x-amz-meta-* and standard
             // object headers (Cache-Control, ...), as a PUT would; COPY keeps the source's.
             // It may target its own source: that is S3's way to update metadata in place.
@@ -642,12 +690,6 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                     S3Preconditions.copySource(request.headers()), requestContentType(request),
                     userMetadata(request), objectHeaders(request));
         } else {
-            if (src.key().equals(parts.key())) {
-                throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "This copy request is illegal "
-                        + "because it is trying to copy an object to itself without changing the "
-                        + "object's metadata, storage class, website redirect location or "
-                        + "encryption attributes.");
-            }
             info = store.copyCandy(parts.bucket(), src.key(), parts.key(), ownerOf(auth),
                     cannedGrantTexts(request), S3Preconditions.destination(request.headers()),
                     S3Preconditions.copySource(request.headers()));
@@ -988,6 +1030,9 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         if (info.userMetadata() != null) {
             info.userMetadata().forEach((k, v) -> r.headers().set(META_PREFIX + k, v));
         }
+        if (!info.tags().isEmpty()) {
+            r.headers().set(S3Tagging.COUNT_HEADER, Integer.toString(info.tags().size()));
+        }
         overrides.forEach((name, value) -> r.headers().set(name, value));
     }
 
@@ -1039,7 +1084,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
         Map<String, String> userMeta = userMetadata(request);
         String uploadId = store.createMultipartUpload(parts.bucket(), parts.key(), contentType,
-                userMeta, objectHeaders(request));
+                userMeta, objectHeaders(request), S3Tagging.fromHeader(request.headers()));
         sendXml(ctx, request, HttpResponseStatus.OK,
                 S3Xml.initiateMultipartUploadResult(parts.bucket(), parts.key(), uploadId), requestId);
     }

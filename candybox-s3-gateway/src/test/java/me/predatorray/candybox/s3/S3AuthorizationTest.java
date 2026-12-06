@@ -309,6 +309,36 @@ class S3AuthorizationTest {
     }
 
     @Test
+    void objectTaggingNeedsReadToGetAndBucketWriteToChange() {
+        EmbeddedChannel ch = channel(true);
+        signedPut(ch, "/tags", null, ALICE_KEY);
+        signedPut(ch, "/tags/private", "p".getBytes(StandardCharsets.UTF_8), ALICE_KEY);
+        Response pub = exchange(ch, HttpMethod.PUT, "/tags/public",
+                "v".getBytes(StandardCharsets.UTF_8), ALICE_KEY,
+                Map.of("x-amz-acl", "public-read", "x-amz-tagging", "a=1"));
+        assertThat(pub.status()).isEqualTo(200);
+        byte[] body = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>"
+                .getBytes(StandardCharsets.UTF_8);
+        assertThat(exchange(ch, HttpMethod.PUT, "/tags/private?tagging", body, ALICE_KEY, Map.of())
+                .status()).isEqualTo(200);
+
+        // GetObjectTagging is a read: the object's own public-read grant opens it, like GET.
+        assertThat(anonymousGet(ch, "/tags/public?tagging").body()).contains("<Key>a</Key>");
+        assertThat(anonymousGet(ch, "/tags/private?tagging").status()).isEqualTo(403);
+        assertThat(signedGet(ch, "/tags/private?tagging", BOB_KEY).status()).isEqualTo(403);
+        // Changing tags needs WRITE on the bucket; an object READ grant is not enough.
+        assertThat(exchange(ch, HttpMethod.PUT, "/tags/public?tagging", body, BOB_KEY, Map.of())
+                .status()).isEqualTo(403);
+        assertThat(exchange(ch, HttpMethod.DELETE, "/tags/public?tagging", null, BOB_KEY,
+                Map.of()).status()).isEqualTo(403);
+        assertThat(anonymousGet(ch, "/tags/public?tagging").body()).contains("<Key>a</Key>");
+        assertThat(exchange(ch, HttpMethod.DELETE, "/tags/public?tagging", null, ALICE_KEY,
+                Map.of()).status()).isEqualTo(204);
+        assertThat(signedGet(ch, "/tags/private?tagging", ALICE_KEY).body())
+                .contains("<Key>k</Key>");
+    }
+
+    @Test
     void presignedUrlGrantsTimeBoundedAccess() {
         EmbeddedChannel ch = channel(true);
         signedPut(ch, "/pre", null, ALICE_KEY);

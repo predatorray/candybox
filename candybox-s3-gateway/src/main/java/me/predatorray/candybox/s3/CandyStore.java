@@ -21,6 +21,7 @@ import java.util.Optional;
 import me.predatorray.candybox.client.CandyboxClient.CandyInfo;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.client.CandyboxClient.Listing;
 import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
@@ -76,6 +77,25 @@ interface CandyStore {
                           List<String> grants, CandyPrecondition precondition) {
         requireNoHeaders(headers);
         putCandy(box, key, data, contentType, userMetadata, owner, grants, precondition);
+    }
+
+    /**
+     * Conditional put also storing the object's tag set ({@code x-amz-tagging}). A store that
+     * cannot store tags rejects a put that carries some rather than silently dropping them.
+     */
+    default void putCandy(String box, String key, byte[] data, String contentType,
+                          Map<String, String> userMetadata, ObjectHeaders headers, ObjectTags tags,
+                          String owner, List<String> grants, CandyPrecondition precondition) {
+        requireNoTags(tags);
+        putCandy(box, key, data, contentType, userMetadata, headers, owner, grants, precondition);
+    }
+
+    /** Rejects object tags a store cannot keep (never silently drop them). */
+    private static void requireNoTags(ObjectTags tags) {
+        if (tags != null && !tags.isEmpty()) {
+            throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                    "Object tags are not supported by this store");
+        }
     }
 
     /** Rejects object headers a store cannot keep (never silently drop them). */
@@ -194,6 +214,22 @@ interface CandyStore {
     }
 
     /**
+     * Copy that replaces the source's tag set with {@code tags} (S3
+     * {@code x-amz-tagging-directive: REPLACE}); its metadata is replaced as in
+     * {@link #copyCandyReplacingMetadata} when {@code userMetadata} is non-null and kept otherwise.
+     * The default cannot replace tags, so a store must override it.
+     */
+    default CandyInfo copyCandyReplacingTags(String box, String srcKey, String dstKey,
+                                             String owner, List<String> grants,
+                                             CandyPrecondition precondition,
+                                             CandyPrecondition sourcePrecondition,
+                                             String contentType, Map<String, String> userMetadata,
+                                             ObjectHeaders headers, ObjectTags tags) {
+        throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                "Tag replacement on copy is not supported by this store");
+    }
+
+    /**
      * Lists keys after {@code startAfter}; with a {@code delimiter} (nullable) keys roll up into
      * common prefixes that count toward {@code maxKeys}, and a {@code startAfter} equal to a common
      * prefix resumes past every key under it.
@@ -219,6 +255,15 @@ interface CandyStore {
         throw new UnsupportedOperationException("ACLs are not supported by this store");
     }
 
+    /**
+     * Replaces an object's tag set (PutObjectTagging; empty is DeleteObjectTagging) without
+     * changing its bytes, ETag or Last-Modified.
+     */
+    default void setCandyTags(String box, String key, ObjectTags tags) {
+        throw new S3Exception(S3ErrorCode.NOT_IMPLEMENTED,
+                "Object tagging is not supported by this store");
+    }
+
     // ---- multipart upload -------------------------------------------------------------------
 
     String createMultipartUpload(String box, String key, String contentType,
@@ -229,6 +274,14 @@ interface CandyStore {
                                          Map<String, String> userMetadata, ObjectHeaders headers) {
         requireNoHeaders(headers);
         return createMultipartUpload(box, key, contentType, userMetadata);
+    }
+
+    /** A multipart upload whose completed object is stored with {@code headers} and {@code tags}. */
+    default String createMultipartUpload(String box, String key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers,
+                                         ObjectTags tags) {
+        requireNoTags(tags);
+        return createMultipartUpload(box, key, contentType, userMetadata, headers);
     }
 
     PartUploadInfo uploadPart(String box, String key, String uploadId, int partNumber, byte[] data);

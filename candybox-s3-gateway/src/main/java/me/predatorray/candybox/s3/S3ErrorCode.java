@@ -57,6 +57,7 @@ enum S3ErrorCode {
     PRECONDITION_FAILED(412, "PreconditionFailed",
             "At least one of the pre-conditions you specified did not hold"),
     INVALID_RANGE(416, "InvalidRange", "The requested range is not satisfiable."),
+    INVALID_TAG(400, "InvalidTag", "The tag provided was not a valid tag."),
     MALFORMED_XML(400, "MalformedXML", "The XML you provided was not well-formed or did not validate."),
     METHOD_NOT_ALLOWED(405, "MethodNotAllowed", "The specified method is not allowed against this resource."),
     NOT_IMPLEMENTED(501, "NotImplemented", "A header or operation you provided is not implemented."),

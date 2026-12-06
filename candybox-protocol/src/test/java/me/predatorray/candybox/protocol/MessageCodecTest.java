@@ -23,6 +23,7 @@ import java.util.Map;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.serial.BinaryWriter;
 import org.junit.jupiter.api.Test;
 
@@ -299,6 +300,75 @@ class MessageCodecTest {
         assertThat(roundTrip(head)).isEqualTo(head);
     }
 
+    private static final ObjectTags TAGS = new ObjectTags(Map.of("project", "candy", "e", ""));
+
+    @Test
+    void objectTagsRideInBodyV6OnlyWhenPresentOrReplaced() {
+        CandyPrecondition none = CandyPrecondition.NONE;
+        for (ObjectHeaders headers : List.of(ObjectHeaders.EMPTY, HEADERS)) {
+            Message.PutCandyRequest put = new Message.PutCandyRequest("box", "k", "text/plain",
+                    Map.of("a", "1"), "t", "x".getBytes(), "User:alice", List.of(), none, headers,
+                    TAGS);
+            assertThat(codec.encode(put).payload()[0]).isEqualTo((byte) 6);
+            assertThat(roundTrip(put)).usingRecursiveComparison().isEqualTo(put);
+            Message.CreateMultipartUploadRequest create = new Message.CreateMultipartUploadRequest(
+                    "box", "k", null, Map.of(), headers, TAGS);
+            assertThat(codec.encode(create).payload()[0]).isEqualTo((byte) 6);
+            assertThat(roundTrip(create)).isEqualTo(create);
+        }
+        // Without tags nothing changes: a put with headers stays v5.
+        Message.PutCandyRequest untagged = new Message.PutCandyRequest("box", "k", null, Map.of(),
+                null, new byte[0], null, List.of(), none, HEADERS, ObjectTags.EMPTY);
+        assertThat(codec.encode(untagged).payload()[0]).isEqualTo((byte) 5);
+
+        // A copy replacing the tags is v6 with or without a metadata replacement (and even with
+        // an empty tag set, which clears them); one keeping them keeps its earlier version.
+        var replacement = new Message.MetadataReplacement("text/html", Map.of("b", "2"), HEADERS);
+        for (Message.MetadataReplacement r : java.util.Arrays.asList(null, replacement)) {
+            for (ObjectTags tags : List.of(TAGS, ObjectTags.EMPTY)) {
+                Message.CopyCandyRequest copy = new Message.CopyCandyRequest("box", "k", "d", null,
+                        null, List.of(), none, CandyPrecondition.MUST_NOT_EXIST, r, tags);
+                assertThat(codec.encode(copy).payload()[0]).isEqualTo((byte) 6);
+                assertThat(roundTrip(copy)).isEqualTo(copy);
+                Message.ZeroCopyPutRequest relayed = new Message.ZeroCopyPutRequest("box", "d", 1,
+                        "relay", null, List.of(), null, none, r, tags);
+                assertThat(codec.encode(relayed).payload()[0]).isEqualTo((byte) 6);
+                assertThat(roundTrip(relayed)).isEqualTo(relayed);
+            }
+        }
+        Message.CopyCandyRequest keeping = new Message.CopyCandyRequest("box", "k", "d", null,
+                null, List.of(), none, none, replacement);
+        assertThat(codec.encode(keeping).payload()[0]).isEqualTo((byte) 5);
+        assertThat(((Message.CopyCandyRequest) roundTrip(keeping)).replacementTags()).isNull();
+
+        Message.SetCandyTagsRequest set = new Message.SetCandyTagsRequest("box", "k", TAGS);
+        assertThat(codec.encode(set).payload()[0]).isEqualTo((byte) 1);
+        assertThat(roundTrip(set)).isEqualTo(set);
+        Message.HeadCandyResponse head = new Message.HeadCandyResponse(3, "text/html", Map.of(),
+                42, 1000L, 1, null, HEADERS, TAGS);
+        assertThat(roundTrip(head)).isEqualTo(head);
+        // A HEAD from a node that predates tags (no trailing tag count) decodes as untagged.
+        Frame full = codec.encode(new Message.HeadCandyResponse(3, null, Map.of(), 42, 1000L, 1,
+                null, HEADERS));
+        Message.HeadCandyResponse older = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
+                full, 1));
+        assertThat(older.headers()).isEqualTo(HEADERS);
+        assertThat(older.tags().isEmpty()).isTrue();
+    }
+
+    @Test
+    void objectTagsVersionIsRejectedForOtherOpcodes() {
+        for (Message request : List.of(new Message.DeleteCandyRequest("box", "k"),
+                new Message.SetCandyAclRequest("box", "k", null, List.of()),
+                new Message.RenameCandyRequest("box", "a", "b", null))) {
+            byte[] payload = codec.encode(request).payload().clone();
+            payload[0] = 6;
+            assertThatThrownBy(() -> codec.decode(new Frame(request.opcode(), payload)))
+                    .isInstanceOf(ProtocolException.class)
+                    .hasMessageContaining("Unsupported message body version: 6");
+        }
+    }
+
     @Test
     void aV4ReplacingCopyFromAnOlderGatewayDecodesAsClearingTheHeaders() {
         // A v4 body is the v5 one without the trailing header count (0 here).
@@ -476,11 +546,11 @@ class MessageCodecTest {
         assertThat(list.commonPrefixes()).containsExactly("p/");
         assertThat(list.entries().get(0)).isEqualTo(new Message.ListedCandy("a", 1, 1));
 
-        // A HEAD response without the trailing part count (nor the later ETag and headers)
-        // decodes as a single-part object.
+        // A HEAD response without the trailing part count (nor the later ETag, headers and
+        // tags) decodes as a single-part object.
         Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
                 codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 3)),
-                1 + 1 + 1));
+                1 + 1 + 1 + 1));
         assertThat(head.crc32c()).isEqualTo(0x55);
         assertThat(head.partCount()).isEqualTo(1);
     }
@@ -537,10 +607,10 @@ class MessageCodecTest {
     @Test
     void etagFieldsFromAPeerThatPredatesThemDecodeAsAbsent() {
         // Each older body is the current one without its trailing ETag / MD5 bytes (and, for
-        // HEAD, the object-header count after them).
+        // HEAD, the object-header and tag counts after them).
         Message.HeadCandyResponse head = (Message.HeadCandyResponse) codec.decode(withoutLastBytes(
                 codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 0x55, 9, 2, MULTI)),
-                1 + 1 + 16 + 1 + 1));
+                1 + 1 + 16 + 1 + 1 + 1));
         assertThat(head.partCount()).isEqualTo(2);
         assertThat(head.etag()).isNull();
 
@@ -582,8 +652,8 @@ class MessageCodecTest {
 
         Frame head = codec.encode(new Message.HeadCandyResponse(5, null, Map.of(), 1, 9, 1, SINGLE));
         byte[] shortDigest = head.payload().clone();
-        // the digest's length prefix, before the multipart count and the object-header count
-        shortDigest[shortDigest.length - 1 - 1 - 16 - 1] = 15;
+        // the digest's length prefix, before the multipart count and the header and tag counts
+        shortDigest[shortDigest.length - 1 - 1 - 1 - 16 - 1] = 15;
         assertThatThrownBy(() -> codec.decode(new Frame(head.opcode(), shortDigest)))
                 .isInstanceOf(ProtocolException.class);
     }

@@ -119,7 +119,7 @@ class BoxEngineObjectHeadersTest {
         engine.setCandyAcl(CandyKey.of("moved"), new ObjectAcl("User:alice", List.of()));
         CandyLocator source = engine.resolveLocator(CandyKey.of("moved"));
         engine.zeroCopyPut(CandyKey.of("relayed"), source.parts(), source.contentType(),
-                source.userMetadata(), 0, ObjectAcl.NONE, source.etag(), source.headers(),
+                source.userMetadata(), 0, ObjectAcl.NONE, source.etag(), source.headers(), source.tags(),
                 source.extensions(), null, CandyPrecondition.NONE);
         for (String key : List.of("src", "moved", "relayed")) {
             assertThat(engine.headCandy(CandyKey.of(key)).headers()).as(key).isEqualTo(HEADERS);
@@ -146,7 +146,7 @@ class BoxEngineObjectHeadersTest {
         LocatorExtension unknown = new LocatorExtension(9, new byte[] {7});
         CandyLocator put = engine.resolveLocator(CandyKey.of("src"));
         engine.zeroCopyPut(CandyKey.of("k"), put.parts(), null, Map.of(), 0, ObjectAcl.NONE,
-                put.etag(), put.headers(), List.of(unknown), null, CandyPrecondition.NONE);
+                put.etag(), put.headers(), put.tags(), List.of(unknown), null, CandyPrecondition.NONE);
         engine.copyCandy(CandyKey.of("k"), CandyKey.of("k"), null, ObjectAcl.NONE, acl -> { },
                 CandyPrecondition.NONE, CandyPrecondition.NONE, null, Map.of(), OTHER);
         CandyLocator replaced = engine.resolveLocator(CandyKey.of("k"));

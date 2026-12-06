@@ -62,7 +62,7 @@ import me.predatorray.candybox.common.exception.SerializationException;
  *     field 2 (non-critical) = object headers ({@link ObjectHeaders}, written only when non-empty):
  *                              varint count, {string lower-case name, string value} in name order
  *     field 3 (non-critical) = object tags ({@link ObjectTags}, written only when non-empty):
- *                              varint count, {string key, string value} in the stored order
+ *                              varint count, {string key, string value} in key order
  * </pre>
  *
  * <p>Extension fields are written in ascending field-number order, each at most once. A reader

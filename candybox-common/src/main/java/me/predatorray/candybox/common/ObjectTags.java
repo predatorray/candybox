@@ -16,7 +16,7 @@
 package me.predatorray.candybox.common;
 
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.TreeMap;
 import java.util.Map;
 import me.predatorray.candybox.common.exception.SerializationException;
 import me.predatorray.candybox.common.exception.ValidationException;
@@ -25,14 +25,14 @@ import me.predatorray.candybox.common.serial.BinaryWriter;
 
 /**
  * An object's S3 tag set (object tagging, #250): up to {@link #MAX_TAGS} key/value pairs with
- * unique keys, kept in the order they were given.
+ * unique keys, kept sorted by key (as Ceph RGW returns them).
  *
  * <p>Stored in a {@link CandyLocator} as a non-critical extension field (format v4, field 3), so a
  * reader that predates it keeps the field opaque and writes it back unchanged. The limits follow
  * S3: a key is 1 to {@link #MAX_KEY_LENGTH} and a value 0 to {@link #MAX_VALUE_LENGTH} UTF-16
  * characters, so a full tag set is at most ~11.5 KiB of UTF-8.
  *
- * @param values tag key to value, in the given order; never null, empty when none
+ * @param values tag key to value, sorted by key; never null, empty when none
  */
 public record ObjectTags(Map<String, String> values) {
 
@@ -46,7 +46,7 @@ public record ObjectTags(Map<String, String> values) {
     public static final ObjectTags EMPTY = new ObjectTags(Map.of());
 
     public ObjectTags {
-        LinkedHashMap<String, String> copy = new LinkedHashMap<>();
+        TreeMap<String, String> copy = new TreeMap<>();
         if (values != null) {
             for (Map.Entry<String, String> e : values.entrySet()) {
                 if (e.getKey() == null || e.getValue() == null) {
@@ -97,7 +97,7 @@ public record ObjectTags(Map<String, String> values) {
         }
     }
 
-    /** Writes {@code varint count, {string key, string value}...} in order. */
+    /** Writes {@code varint count, {string key, string value}...} in key order. */
     public void writeTo(BinaryWriter w) {
         w.writeVarInt(values.size());
         for (Map.Entry<String, String> e : values.entrySet()) {
@@ -112,7 +112,7 @@ public record ObjectTags(Map<String, String> values) {
         if (count < 0 || count > r.remaining()) {
             throw new SerializationException("Invalid object tag count: " + count);
         }
-        LinkedHashMap<String, String> values = new LinkedHashMap<>();
+        TreeMap<String, String> values = new TreeMap<>();
         for (int i = 0; i < count; i++) {
             String key = r.readString();
             String value = r.readString();
