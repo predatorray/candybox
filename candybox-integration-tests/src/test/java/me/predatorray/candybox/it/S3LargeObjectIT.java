@@ -49,7 +49,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Objects larger than one protocol frame through the full stack, with the frame cap shrunk so
  * "large" stays small: a multipart object bigger than a frame is readable with a plain GET and a
- * wide Range GET, and a single PUT bigger than a frame is refused up front.
+ * wide Range GET, and a single PUT bigger than a frame is streamed to the node in frame-sized
+ * appends (#248).
  */
 class S3LargeObjectIT {
 
@@ -158,11 +159,22 @@ class S3LargeObjectIT {
     }
 
     @Test
-    void singlePutLargerThanAFrameIsRefusedUpFront() throws Exception {
+    void singlePutLargerThanAFrameIsStreamed() throws Exception {
         assertThat(send("PUT", "/single", null).statusCode()).isEqualTo(200);
-        HttpResponse<String> put = send("PUT", "/single/obj", new byte[INLINE + 1]);
-        assertThat(put.statusCode()).isEqualTo(400);
-        assertThat(put.body()).contains("<Code>EntityTooLarge</Code>");
+        byte[] object = new byte[7 * INLINE + 13]; // several append frames, the last one partial
+        new Random(11).nextBytes(object);
+        HttpResponse<String> put = send("PUT", "/single/obj", object);
+        assertThat(put.statusCode()).isEqualTo(200);
+        String md5 = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("MD5").digest(object));
+        assertThat(put.headers().firstValue("ETag")).hasValue('"' + md5 + '"');
+        HttpResponse<byte[]> get = http.send(HttpRequest.newBuilder(URI.create(baseUri + "/single/obj"))
+                .GET().build(), BodyHandlers.ofByteArray());
+        assertThat(get.headers().firstValue("ETag")).hasValue('"' + md5 + '"');
+        assertThat(get.body()).isEqualTo(object);
+        HttpResponse<byte[]> range = http.send(HttpRequest.newBuilder(URI.create(baseUri + "/single/obj"))
+                .header("Range", "bytes=99990-300009").GET().build(), BodyHandlers.ofByteArray());
+        assertThat(range.body()).isEqualTo(Arrays.copyOfRange(object, 99_990, 300_010));
         assertThat(send("PUT", "/single/obj", new byte[INLINE]).statusCode()).isEqualTo(200);
         assertThat(send("HEAD", "/single/obj", null).headers().firstValue("Content-Length"))
                 .hasValue(Integer.toString(INLINE));

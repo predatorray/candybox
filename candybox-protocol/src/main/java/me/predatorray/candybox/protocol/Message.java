@@ -401,6 +401,92 @@ public sealed interface Message {
         }
     }
 
+    // ---- streamed uploads (#248) ---------------------------------------------------------------
+
+    /**
+     * Opens a streamed upload of {@code key} on its owner. With a null {@code uploadId} the stream
+     * becomes a single PUT of the Candy, taking {@code contentType} .. {@code precondition} exactly
+     * like {@link PutCandyRequest} (the precondition is evaluated at commit). With an
+     * {@code uploadId} it becomes part {@code partNumber} of that multipart upload, and the PUT
+     * fields are ignored.
+     */
+    record StreamBeginRequest(String box, String key, String contentType,
+                              Map<String, String> userMetadata, String idempotencyToken,
+                              String owner, List<String> grants, CandyPrecondition precondition,
+                              String uploadId, int partNumber, ObjectHeaders headers)
+            implements Message {
+        public StreamBeginRequest {
+            headers = ObjectHeaders.orEmpty(headers);
+            userMetadata = userMetadata == null ? Map.of() : userMetadata;
+            grants = grants == null ? List.of() : grants;
+            precondition = CandyPrecondition.orNone(precondition);
+        }
+
+        /** A stream that becomes a single PUT of {@code key}. */
+        public static StreamBeginRequest put(String box, String key, String contentType,
+                                             Map<String, String> userMetadata,
+                                             String idempotencyToken, String owner,
+                                             List<String> grants, CandyPrecondition precondition) {
+            return put(box, key, contentType, userMetadata, ObjectHeaders.EMPTY, idempotencyToken,
+                    owner, grants, precondition);
+        }
+
+        /** A stream that becomes a single PUT of {@code key}, storing object {@code headers}. */
+        public static StreamBeginRequest put(String box, String key, String contentType,
+                                             Map<String, String> userMetadata,
+                                             ObjectHeaders headers, String idempotencyToken,
+                                             String owner, List<String> grants,
+                                             CandyPrecondition precondition) {
+            return new StreamBeginRequest(box, key, contentType, userMetadata, idempotencyToken,
+                    owner, grants, precondition, null, 0, headers);
+        }
+
+        /** A stream that becomes part {@code partNumber} of upload {@code uploadId}. */
+        public static StreamBeginRequest part(String box, String key, String uploadId,
+                                              int partNumber) {
+            return new StreamBeginRequest(box, key, null, Map.of(), null, null, List.of(),
+                    CandyPrecondition.NONE, uploadId, partNumber, ObjectHeaders.EMPTY);
+        }
+
+        public Opcode opcode() {
+            return Opcode.STREAM_BEGIN;
+        }
+    }
+
+    record StreamBeginResponse(String streamId) implements Message {
+        public Opcode opcode() {
+            return Opcode.RESPONSE_STREAM_BEGIN;
+        }
+    }
+
+    /**
+     * The next bytes of an open stream. {@code offset} must equal the bytes the stream has
+     * accepted so far, so a lost or replayed append fails the stream instead of corrupting it.
+     */
+    record StreamAppendRequest(String box, String key, String streamId, long offset, byte[] data)
+            implements Message {
+        public Opcode opcode() {
+            return Opcode.STREAM_APPEND;
+        }
+    }
+
+    /**
+     * Publishes an open stream of exactly {@code totalLength} bytes. Answers {@link OkResponse} for
+     * a PUT stream and {@link UploadPartResponse} for a part stream.
+     */
+    record StreamCommitRequest(String box, String key, String streamId, long totalLength)
+            implements Message {
+        public Opcode opcode() {
+            return Opcode.STREAM_COMMIT;
+        }
+    }
+
+    record StreamAbortRequest(String box, String key, String streamId) implements Message {
+        public Opcode opcode() {
+            return Opcode.STREAM_ABORT;
+        }
+    }
+
     /**
      * A part as named by the client in CompleteMultipartUpload: its number, the CRC32C its ETag
      * encodes, and the 32 hex digits of that ETag ({@code md5Hex}, nullable: an older client sends

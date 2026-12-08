@@ -42,6 +42,10 @@ enum S3ErrorCode {
     INVALID_PART(400, "InvalidPart",
             "One or more of the specified parts could not be found or the ETag did not match."),
     INVALID_REQUEST(400, "InvalidRequest", "Invalid Request."),
+    INCOMPLETE_BODY(400, "IncompleteBody",
+            "You did not provide the number of bytes specified by the Content-Length HTTP header."),
+    REQUEST_TIMEOUT(400, "RequestTimeout", "Your socket connection to the server was not read "
+            + "from or written to within the timeout period."),
     BAD_DIGEST(400, "BadDigest", "The Content-MD5 or checksum value you specified did not match what we received."),
     INVALID_DIGEST(400, "InvalidDigest", "The Content-MD5 you specified was invalid."),
     KEY_TOO_LONG(400, "KeyTooLongError", "Your key is too long."),

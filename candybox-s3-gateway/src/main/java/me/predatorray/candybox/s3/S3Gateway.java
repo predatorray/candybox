@@ -28,7 +28,8 @@ public final class S3Gateway implements AutoCloseable {
     private final S3GatewayServer server;
 
     public S3Gateway(S3GatewayConfig config, CandyboxClient client) {
-        this.server = new S3GatewayServer(config, new CandyboxClientStore(client));
+        this.server = new S3GatewayServer(config,
+                new CandyboxClientStore(client, config.streamChunkBytes()));
     }
 
     /** Binds and starts serving. */
