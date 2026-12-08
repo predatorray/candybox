@@ -92,7 +92,7 @@ final class S3GatewayServer implements AutoCloseable {
         }
         this.credentialLoadErrors = credentialErrors;
         this.authenticator = new S3Authenticator(authEnabled, config.s3AllowAnonymous(), keys,
-                config.region(), clock, sessions);
+                config.region(), config.s3AuthAnyRegion(), clock, sessions);
         this.access = new S3AccessControl(authEnabled, store);
         this.sts = sessions == null ? null
                 : new S3Sts(authenticator, sessions, clock, config.s3StsMaxDurationSeconds());

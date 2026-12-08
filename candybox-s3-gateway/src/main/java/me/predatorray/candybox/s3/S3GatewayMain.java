@@ -95,6 +95,12 @@ public final class S3GatewayMain {
         LOG.info("Starting Candybox S3 gateway (bind={}:{}, zk={}, region={}, node-tls={}, node-auth={})",
                 config.bindHost(), config.bindPort(), config.zookeeperConnect(), config.region(),
                 security.tlsEnabled(), security.clientUsername() != null);
+        if (config.s3AuthEnabled() && config.s3AuthAnyRegion()) {
+            LOG.warn("s3.auth.any-region=true: accepting SigV4 requests signed for any region "
+                    + "(not only {})", config.region());
+        } else if (config.s3AuthAnyRegion()) {
+            LOG.info("s3.auth.any-region ignored: s3.auth.enabled=false");
+        }
 
         Transport tcp = new TcpTransport(new FrameCodec(config.maxFrameSizeBytes()),
                 security.clientSslContext(),
