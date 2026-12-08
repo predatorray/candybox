@@ -39,22 +39,34 @@ import me.predatorray.candybox.common.serial.BinaryWriter;
  * <p>Wire form (base64url, no padding):
  * {@code version(1) | varint keyIdLength | keyId | nonce(12) | ciphertext+tag}, with the bytes
  * before the nonce bound as AEAD associated data. The plaintext is itself versioned:
- * {@code version(1) | accessKeyId | secretKey | principalType | principalName | parentAccessKeyId |
- * issuedAtMillis | expiresAtMillis}. The AES key is {@code HMAC-SHA256(rawKey,
- * "candybox-s3-session-token-v1")}, so raw keys of any length {@code >= 32} bytes work.
+ * {@code version(2) | accessKeyId | secretKey | principalType | principalName | parentAccessKeyId |
+ * parentSecretFingerprint | issuedAtMillis | expiresAtMillis}. The AES key is
+ * {@code HMAC-SHA256(rawKey, "candybox-s3-session-token-v1")}, so raw keys of any length
+ * {@code >= 32} bytes work. The parent fingerprint is the first 16 bytes of
+ * {@code HMAC-SHA256(HMAC-SHA256(rawKey, "candybox-s3-session-parent-v1"), parentSecret)}: it lets
+ * the verifier notice that the parent key's secret was rotated in place, without the token
+ * carrying anything derived from that secret outside the ciphertext. Plaintext version 1 was never
+ * released and is rejected, because it has no fingerprint.
  *
- * <p>Expiry is not checked here (the caller owns the clock); revocation through the parent key is
- * checked by {@link S3Authenticator}.
+ * <p>Nonces are 96 random bits per token, so one sealing key must not seal more than about
+ * 2<sup>32</sup> tokens (the GCM random-nonce bound); rotate the active key well before that, for
+ * example periodically.
+ *
+ * <p>Expiry is not checked here (the caller owns the clock); revocation through the parent key
+ * (existence, principal and secret fingerprint) is checked by {@link S3Authenticator}.
  */
 final class S3SessionTokens {
 
     static final int FORMAT_VERSION = 1;
-    static final int PLAINTEXT_VERSION = 1;
+    static final int PLAINTEXT_VERSION = 2;
     /** Tokens longer than this are rejected before any decoding. */
     static final int MAX_TOKEN_CHARS = 4096;
 
     private static final byte[] KDF_LABEL =
             "candybox-s3-session-token-v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] PARENT_LABEL =
+            "candybox-s3-session-parent-v1".getBytes(StandardCharsets.UTF_8);
+    private static final int FINGERPRINT_BYTES = 16;
     private static final int NONCE_BYTES = 12;
     private static final int TAG_BITS = 128;
     private static final char[] KEY_ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".toCharArray();
@@ -71,9 +83,13 @@ final class S3SessionTokens {
         this.random = random;
     }
 
-    /** One temporary credential. {@link #toString()} never renders the secret. */
-    record Session(String accessKeyId, String secretKey, Principal principal,
-                   String parentAccessKeyId, long issuedAtMillis, long expiresAtMillis) {
+    /**
+     * One temporary credential. {@code keyId} is the sealing key; {@code parentFingerprint} (hex)
+     * binds the parent key's secret. {@link #toString()} never renders the secret.
+     */
+    record Session(String keyId, String accessKeyId, String secretKey, Principal principal,
+                   String parentAccessKeyId, String parentFingerprint, long issuedAtMillis,
+                   long expiresAtMillis) {
 
         @Override
         public String toString() {
@@ -87,25 +103,47 @@ final class S3SessionTokens {
         return keys.get().activeKeyId() != null;
     }
 
-    /** A fresh credential for {@code principal}, derived from the long-term {@code parentAccessKeyId}. */
-    Session newSession(Principal principal, String parentAccessKeyId, long issuedAtMillis,
-                       long expiresAtMillis) {
+    /**
+     * A fresh credential for {@code principal}, derived from the long-term key
+     * {@code parentAccessKeyId} whose current secret is {@code parentSecret}; it will be sealed
+     * under the currently active key.
+     */
+    Session newSession(Principal principal, String parentAccessKeyId, String parentSecret,
+                       long issuedAtMillis, long expiresAtMillis) {
+        SessionTokenKeys current = keys.get();
+        String keyId = current.activeKeyId();
+        if (keyId == null) {
+            throw new IllegalStateException("No active session-token key is configured");
+        }
         StringBuilder id = new StringBuilder("ASIA");
         for (int i = 0; i < 16; i++) {
             id.append(KEY_ID_ALPHABET[random.nextInt(KEY_ID_ALPHABET.length)]);
         }
         byte[] secret = new byte[30];
         random.nextBytes(secret);
-        return new Session(id.toString(), Base64.getEncoder().encodeToString(secret), principal,
-                parentAccessKeyId, issuedAtMillis, expiresAtMillis);
+        String fingerprint = fingerprint(current.key(keyId).orElseThrow(), parentSecret);
+        return new Session(keyId, id.toString(), Base64.getEncoder().encodeToString(secret),
+                principal, parentAccessKeyId, fingerprint, issuedAtMillis, expiresAtMillis);
     }
 
-    /** Seals {@code session} under the active key. */
+    /**
+     * Whether {@code parentSecret} is the secret {@code session} was issued from, compared in
+     * constant time. False when the session's sealing key is no longer configured.
+     */
+    boolean parentMatches(Session session, String parentSecret) {
+        return keys.get().key(session.keyId())
+                .map(key -> java.security.MessageDigest.isEqual(
+                        fingerprint(key, parentSecret).getBytes(StandardCharsets.US_ASCII),
+                        session.parentFingerprint().getBytes(StandardCharsets.US_ASCII)))
+                .orElse(false);
+    }
+
+    /** Seals {@code session} under the key it was created for. */
     String seal(Session session) {
         SessionTokenKeys current = keys.get();
-        String keyId = current.activeKeyId();
-        if (keyId == null) {
-            throw new IllegalStateException("No active session-token key is configured");
+        String keyId = session.keyId();
+        if (current.key(keyId).isEmpty()) {
+            throw new IllegalStateException("Session-token key '" + keyId + "' is not configured");
         }
         byte[] header = header(keyId);
         byte[] nonce = new byte[NONCE_BYTES];
@@ -117,6 +155,7 @@ final class S3SessionTokens {
                 .writeString(session.principal().type())
                 .writeString(session.principal().name())
                 .writeString(session.parentAccessKeyId())
+                .writeBytes(java.util.HexFormat.of().parseHex(session.parentFingerprint()))
                 .writeLong(session.issuedAtMillis())
                 .writeLong(session.expiresAtMillis())
                 .toByteArray();
@@ -170,9 +209,17 @@ final class S3SessionTokens {
             if (body.readByte() != PLAINTEXT_VERSION) {
                 throw invalid();
             }
-            Session session = new Session(body.readString(), body.readString(),
-                    new Principal(body.readString(), body.readString()), body.readString(),
-                    body.readLong(), body.readLong());
+            String accessKeyId = body.readString();
+            String secretKey = body.readString();
+            Principal principal = new Principal(body.readString(), body.readString());
+            String parent = body.readString();
+            byte[] fingerprint = body.readBytes();
+            if (fingerprint.length != FINGERPRINT_BYTES) {
+                throw invalid();
+            }
+            Session session = new Session(keyId, accessKeyId, secretKey, principal, parent,
+                    java.util.HexFormat.of().formatHex(fingerprint), body.readLong(),
+                    body.readLong());
             if (body.hasRemaining()) {
                 throw invalid();
             }
@@ -182,6 +229,19 @@ final class S3SessionTokens {
         } catch (GeneralSecurityException | RuntimeException e) {
             // Tampered, truncated, sealed under an unknown/removed key, or malformed.
             throw invalid();
+        }
+    }
+
+    private static String fingerprint(byte[] rawKey, String parentSecret) {
+        try {
+            Mac kdf = Mac.getInstance("HmacSHA256");
+            kdf.init(new SecretKeySpec(rawKey, "HmacSHA256"));
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(kdf.doFinal(PARENT_LABEL), "HmacSHA256"));
+            byte[] full = mac.doFinal(parentSecret.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(full, 0, FINGERPRINT_BYTES);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 unavailable", e);
         }
     }
 

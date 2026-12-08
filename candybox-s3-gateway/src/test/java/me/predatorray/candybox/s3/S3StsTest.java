@@ -154,8 +154,39 @@ class S3StsTest {
         reject(s3Get("/photos/cat.jpg", creds), 400, "InvalidToken");
         stored.remove("AKIDALICE");
         reject(s3Get("/photos/cat.jpg", creds), 400, "InvalidToken");
-        stored.put("AKIDALICE", new S3Key("AKIDALICE", "rotated-secret", ALICE));
+        // Restoring the same key (id, secret, principal) restores its unexpired sessions.
+        stored.put("AKIDALICE", new S3Key("AKIDALICE", "alice-secret", ALICE));
         assertThat(exchange(s3Get("/photos/cat.jpg", creds)).status()).isEqualTo(200);
+    }
+
+    @Test
+    void rotatingTheParentSecretInPlaceRevokesItsSessions() {
+        Creds creds = Creds.parse(assumeRole("AKIDALICE", "alice-secret", "").body());
+        assertThat(exchange(s3Get("/photos/cat.jpg", creds)).status()).isEqualTo(200);
+        stored.put("AKIDALICE", new S3Key("AKIDALICE", "rotated-secret", ALICE));
+        reject(s3Get("/photos/cat.jpg", creds), 400, "InvalidToken");
+        reject(presignedGet("/photos/cat.jpg", creds), 400, "InvalidToken");
+        // Sessions issued from the new secret work.
+        Creds fresh = Creds.parse(assumeRole("AKIDALICE", "rotated-secret", "").body());
+        assertThat(exchange(s3Get("/photos/cat.jpg", fresh)).status()).isEqualTo(200);
+    }
+
+    @Test
+    void aSessionTokenHeaderMustBeSigned() {
+        Creds creds = Creds.parse(assumeRole("AKIDALICE", "alice-secret", "").body());
+        DefaultFullHttpRequest get = s3Get("/photos/cat.jpg", new Creds(creds.accessKeyId(),
+                creds.secret(), null));
+        get.headers().set("x-amz-security-token", creds.token());
+        reject(get, 403, "AccessDenied");
+        DefaultFullHttpRequest sts = stsRequest(creds.accessKeyId(), creds.secret(), null,
+                "Action=GetSessionToken", "sts");
+        sts.headers().set("x-amz-security-token", creds.token());
+        assertStsError(sts, 403, "AccessDenied");
+        // A presigned URL may carry the token as a signed header instead of a query parameter.
+        DefaultFullHttpRequest presigned = presignedGet("/photos/cat.jpg", creds);
+        presigned.setUri(presigned.uri().replaceAll("&X-Amz-Security-Token=[^&]*", ""));
+        presigned.headers().set("x-amz-security-token", creds.token());
+        reject(presigned, 403, "AccessDenied");
     }
 
     @Test

@@ -49,6 +49,12 @@ final class GatewayHealthServer implements AutoCloseable {
 
     /** @param metricsToken when non-null, {@code /metrics} demands a Bearer token (probes stay open) */
     GatewayHealthServer(int port, BooleanSupplier ready, String metricsToken) {
+        this(port, ready, metricsToken, () -> 0L);
+    }
+
+    /** @param credentialLoadErrors exported as {@code candybox_s3_gateway_credential_load_errors_total} */
+    GatewayHealthServer(int port, BooleanSupplier ready, String metricsToken,
+                        java.util.function.LongSupplier credentialLoadErrors) {
         try {
             this.http = HttpServer.create(new InetSocketAddress(port), 0);
         } catch (IOException e) {
@@ -67,7 +73,12 @@ final class GatewayHealthServer implements AutoCloseable {
             respond(exchange, 200,
                     "# HELP candybox_s3_gateway_up Gateway process up.\n"
                             + "# TYPE candybox_s3_gateway_up gauge\n"
-                            + "candybox_s3_gateway_up 1\n");
+                            + "candybox_s3_gateway_up 1\n"
+                            + "# HELP candybox_s3_gateway_credential_load_errors_total Failed"
+                            + " credentials-file reloads and rejected s3.sts.* sections.\n"
+                            + "# TYPE candybox_s3_gateway_credential_load_errors_total counter\n"
+                            + "candybox_s3_gateway_credential_load_errors_total "
+                            + credentialLoadErrors.getAsLong() + "\n");
         });
         http.setExecutor(null);
     }

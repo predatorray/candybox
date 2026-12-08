@@ -98,7 +98,15 @@ final class S3Authenticator {
      * A verified signer: the key that verified the signature ({@code temporary} when it came from
      * a session token) and the long-term access key it ultimately derives from.
      */
-    record Caller(S3Auth auth, boolean temporary, String longTermAccessKeyId) {
+    record Caller(S3Auth auth, boolean temporary, String longTermAccessKeyId,
+                  String signingSecret) {
+
+        /** Never renders the secret. */
+        @Override
+        public String toString() {
+            return "Caller[principal=" + auth.principal() + ", temporary=" + temporary
+                    + ", longTermAccessKeyId=" + longTermAccessKeyId + "]";
+        }
     }
 
     /**
@@ -166,8 +174,9 @@ final class S3Authenticator {
         }
         checkSkew(amzDate);
         checkScope(header.credential(), service);
-        Resolved caller = resolve(header.credential().accessKeyId(),
-                request.headers().get("x-amz-security-token"));
+        String headerToken = request.headers().get("x-amz-security-token");
+        requireSignedToken(headerToken, header.signedHeaders());
+        Resolved caller = resolve(header.credential().accessKeyId(), headerToken);
         S3Key key = caller.key();
 
         String payloadSha = request.headers().get("x-amz-content-sha256");
@@ -214,6 +223,11 @@ final class S3Authenticator {
         checkScope(credential, "s3");
         checkExpiry(amzDate, expiresRaw);
         String tokenParam = first(rawQuery, "X-Amz-Security-Token");
+        // A query token is part of the canonical query string, so it is always signed.
+        if (tokenParam == null) {
+            requireSignedToken(request.headers().get("x-amz-security-token"),
+                    List.of(signedHeadersRaw.toLowerCase(Locale.ROOT).split(";")));
+        }
         Resolved caller = resolve(credential.accessKeyId(), tokenParam != null
                 ? uriDecode(tokenParam) : request.headers().get("x-amz-security-token"));
         S3Key key = caller.key();
@@ -269,9 +283,11 @@ final class S3Authenticator {
         if (clock.currentTimeMillis() >= session.expiresAtMillis()) {
             throw new S3Exception(S3ErrorCode.EXPIRED_TOKEN, "The provided token has expired.");
         }
-        // Revocation: the session lives only as long as its parent key keeps the same identity.
+        // Revocation: the session lives only as long as its parent key keeps the same identity
+        // and the same secret (rotating the secret in place revokes it too).
         boolean parentValid = keys.s3Key(session.parentAccessKeyId())
-                .map(parent -> parent.principal().equals(session.principal()))
+                .map(parent -> parent.principal().equals(session.principal())
+                        && sessions.parentMatches(session, parent.secretKey()))
                 .orElse(false);
         if (!parentValid) {
             throw new S3Exception(S3ErrorCode.INVALID_TOKEN,
@@ -281,9 +297,17 @@ final class S3Authenticator {
                 session.principal()), true, session.parentAccessKeyId());
     }
 
+    /** A session token sent as a header must be covered by the signature (as AWS SDKs do). */
+    private static void requireSignedToken(String headerToken, List<String> signedHeaders) {
+        if (headerToken != null && !signedHeaders.contains("x-amz-security-token")) {
+            throw new S3Exception(S3ErrorCode.ACCESS_DENIED,
+                    "x-amz-security-token must be included in SignedHeaders");
+        }
+    }
+
     private record Resolved(S3Key key, boolean temporary, String longTermAccessKeyId) {
         Caller verified(S3Auth auth) {
-            return new Caller(auth, temporary, longTermAccessKeyId);
+            return new Caller(auth, temporary, longTermAccessKeyId, key.secretKey());
         }
     }
 

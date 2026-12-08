@@ -43,7 +43,9 @@ public record SessionTokenKeys(String activeKeyId, Map<String, byte[]> keys) {
     private static final Pattern KEY_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     public SessionTokenKeys {
-        keys = Map.copyOf(keys);
+        Map<String, byte[]> copied = new java.util.LinkedHashMap<>();
+        keys.forEach((id, key) -> copied.put(id, key.clone()));
+        keys = Map.copyOf(copied);
         for (Map.Entry<String, byte[]> e : keys.entrySet()) {
             if (!KEY_ID.matcher(e.getKey()).matches()) {
                 throw new IllegalArgumentException(
@@ -58,6 +60,14 @@ public record SessionTokenKeys(String activeKeyId, Map<String, byte[]> keys) {
             throw new IllegalArgumentException(
                     "active session-token key '" + activeKeyId + "' is not defined");
         }
+    }
+
+    /** Key id to a copy of its key material (the record never hands out its own arrays). */
+    @Override
+    public Map<String, byte[]> keys() {
+        Map<String, byte[]> copy = new java.util.LinkedHashMap<>();
+        keys.forEach((id, key) -> copy.put(id, key.clone()));
+        return copy;
     }
 
     /** The key material for {@code keyId}, if that key is (still) configured. */

@@ -52,6 +52,7 @@ final class S3GatewayServer implements AutoCloseable {
     private final S3Authenticator authenticator;
     private final S3AccessControl access;
     private final S3Sts sts;
+    private final java.util.function.LongSupplier credentialLoadErrors;
 
     private EventLoopGroup boss;
     private EventLoopGroup workers;
@@ -63,13 +64,17 @@ final class S3GatewayServer implements AutoCloseable {
         this.store = store;
         boolean authEnabled = config.s3AuthEnabled();
         me.predatorray.candybox.common.auth.S3KeyStore keys;
+        java.util.function.LongSupplier credentialErrors = () -> 0L;
         if (authEnabled) {
             if (config.security().credentialsFile() == null) {
                 throw new IllegalArgumentException(
                         "s3.auth.enabled=true requires auth.credentials.file (the s3.key.* entries)");
             }
-            keys = new me.predatorray.candybox.common.auth.FileCredentialStore(
-                    config.security().credentialsFile());
+            me.predatorray.candybox.common.auth.FileCredentialStore file =
+                    new me.predatorray.candybox.common.auth.FileCredentialStore(
+                            config.security().credentialsFile());
+            keys = file;
+            credentialErrors = file::loadErrors;
         } else {
             keys = accessKeyId -> java.util.Optional.empty();
         }
@@ -85,6 +90,7 @@ final class S3GatewayServer implements AutoCloseable {
                         + " key (s3.sts.key.<id> / s3.sts.active-key in the credentials file)");
             }
         }
+        this.credentialLoadErrors = credentialErrors;
         this.authenticator = new S3Authenticator(authEnabled, config.s3AllowAnonymous(), keys,
                 config.region(), clock, sessions);
         this.access = new S3AccessControl(authEnabled, store);
@@ -129,6 +135,11 @@ final class S3GatewayServer implements AutoCloseable {
         channel = bootstrap.bind(new InetSocketAddress(config.bindHost(), config.bindPort()))
                 .syncUninterruptibly().channel();
         LOG.info("S3 gateway listening on {}:{}", config.bindHost(), port());
+    }
+
+    /** Failed credentials-file reloads and rejected {@code s3.sts.*} sections (a metric). */
+    long credentialLoadErrors() {
+        return credentialLoadErrors.getAsLong();
     }
 
     int port() {

@@ -38,7 +38,7 @@ class S3SessionTokensTest {
     @Test
     void sealedTokenRoundTripsWithoutExposingTheSecret() {
         S3SessionTokens.Session session = tokens.newSession(Principal.user("alice"), "AKIDALICE",
-                1_000L, 901_000L);
+                "parent-secret", 1_000L, 901_000L);
         assertThat(session.accessKeyId()).startsWith("ASIA").hasSize(20);
         assertThat(session.secretKey()).hasSize(40);
         String token = tokens.seal(session);
@@ -47,7 +47,7 @@ class S3SessionTokensTest {
         assertThat(tokens.open(token)).isEqualTo(session);
         // Fresh randomness: a second session has a distinct key, secret and token.
         S3SessionTokens.Session other = tokens.newSession(Principal.user("alice"), "AKIDALICE",
-                1_000L, 901_000L);
+                "parent-secret", 1_000L, 901_000L);
         assertThat(other.accessKeyId()).isNotEqualTo(session.accessKeyId());
         assertThat(other.secretKey()).isNotEqualTo(session.secretKey());
         assertThat(tokens.seal(session)).isNotEqualTo(token);
@@ -55,7 +55,7 @@ class S3SessionTokensTest {
 
     @Test
     void everyAlteredByteIsRejected() {
-        String token = tokens.seal(tokens.newSession(Principal.user("alice"), "AKID", 0, 1));
+        String token = tokens.seal(session("alice"));
         byte[] raw = Base64.getUrlDecoder().decode(token);
         for (int i = 0; i < raw.length; i++) {
             byte[] tampered = raw.clone();
@@ -76,12 +76,12 @@ class S3SessionTokensTest {
 
     @Test
     void rotationKeepsOldKeysOpeningUntilRemoved() {
-        String old = tokens.seal(tokens.newSession(Principal.user("alice"), "AKID", 0, 1));
+        String old = tokens.seal(session("alice"));
         Map<String, byte[]> both = new LinkedHashMap<>();
         both.put("k1", K1);
         both.put("k2", K2);
         keys.set(new SessionTokenKeys("k2", both));
-        String fresh = tokens.seal(tokens.newSession(Principal.user("alice"), "AKID", 0, 1));
+        String fresh = tokens.seal(session("alice"));
         assertThat(tokens.open(old).principal()).isEqualTo(Principal.user("alice"));
         assertThat(tokens.open(fresh).principal()).isEqualTo(Principal.user("alice"));
         keys.set(new SessionTokenKeys("k2", Map.of("k2", K2)));
@@ -96,7 +96,7 @@ class S3SessionTokensTest {
     void issuingNeedsAnActiveKey() {
         keys.set(new SessionTokenKeys(null, Map.of("k1", K1)));
         assertThat(tokens.canIssue()).isFalse();
-        assertThatThrownBy(() -> tokens.seal(tokens.newSession(Principal.user("a"), "AKID", 0, 1)))
+        assertThatThrownBy(() -> tokens.seal(session("a")))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -110,6 +110,31 @@ class S3SessionTokensTest {
                 .hasMessageContaining("not defined");
         assertThat(new SessionTokenKeys("k1", Map.of("k1", K1)).toString())
                 .doesNotContain(Base64.getEncoder().encodeToString(K1));
+    }
+
+    @Test
+    void parentSecretFingerprintDetectsInPlaceRotation() {
+        S3SessionTokens.Session session = tokens.open(tokens.seal(session("alice")));
+        assertThat(session.parentFingerprint()).hasSize(32);
+        assertThat(tokens.parentMatches(session, "parent-secret")).isTrue();
+        assertThat(tokens.parentMatches(session, "rotated-secret")).isFalse();
+        // The fingerprint is keyed: once its sealing key is gone nothing matches.
+        keys.set(new SessionTokenKeys("k2", Map.of("k2", K2)));
+        assertThat(tokens.parentMatches(session, "parent-secret")).isFalse();
+    }
+
+    @Test
+    void sealedKeyMaterialIsCopied() {
+        byte[] raw = K1.clone();
+        SessionTokenKeys set = new SessionTokenKeys("k1", Map.of("k1", raw));
+        raw[0] ^= 1;
+        set.keys().get("k1")[1] ^= 1;
+        set.key("k1").orElseThrow()[2] ^= 1;
+        assertThat(set.key("k1").orElseThrow()).isEqualTo(K1);
+    }
+
+    private S3SessionTokens.Session session(String user) {
+        return tokens.newSession(Principal.user(user), "AKID", "parent-secret", 0, 1);
     }
 
     private void assertInvalid(String token) {

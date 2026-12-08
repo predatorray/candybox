@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicLong;
 import me.predatorray.candybox.common.SystemClock;
 import me.predatorray.candybox.common.concurrent.PeriodicGate;
 import org.slf4j.Logger;
@@ -50,6 +51,13 @@ import org.slf4j.LoggerFactory;
  *   s3.sts.key.k1 = &lt;base64&gt;
  *   s3.sts.active-key = k1
  * </pre>
+ *
+ * <p>The {@code s3.sts.*} section is validated on its own: an invalid entry there (bad base64, a
+ * short key, an undefined active key, several keys with no {@code s3.sts.active-key} and no still
+ * present previous active key) keeps the previously loaded session-token keys (none at first load)
+ * while every other credential in the file still loads, so it can never freeze rotation of SASL
+ * users or S3 access keys. Each such rejection, like a failed whole-file reload, is logged at WARN
+ * and counted by {@link #loadErrors()}.
  */
 public final class FileCredentialStore implements CredentialStore, S3KeyStore {
 
@@ -66,10 +74,11 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
     private final Path file;
     private volatile Snapshot snapshot;
     private final PeriodicGate recheckGate;
+    private final AtomicLong loadErrors = new AtomicLong();
 
     public FileCredentialStore(Path file) {
         this.file = file;
-        this.snapshot = Snapshot.load(file);
+        this.snapshot = load(file, SessionTokenKeys.NONE);
         this.recheckGate = new PeriodicGate(SystemClock.INSTANCE, RECHECK_INTERVAL_MILLIS);
     }
 
@@ -98,6 +107,11 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
         return current().sessionTokenKeys;
     }
 
+    /** Failed reloads plus rejected {@code s3.sts.*} sections since construction (a metric). */
+    public long loadErrors() {
+        return loadErrors.get();
+    }
+
     private Snapshot current() {
         // Re-stat the file at most once per interval (off the hot read path) and reload on change.
         recheckGate.runIfDue(this::reloadIfChanged);
@@ -108,23 +122,34 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
         try {
             Instant mtime = Files.getLastModifiedTime(file).toInstant();
             if (!mtime.equals(snapshot.mtime)) {
-                snapshot = Snapshot.load(file);
+                snapshot = load(file, snapshot.sessionTokenKeys);
                 LOG.info("Reloaded credentials from {} ({} PLAIN user(s), {} SCRAM user(s))", file,
                         snapshot.plainVerifiers.size(), snapshot.scramCredentials.size());
             }
         } catch (IOException | RuntimeException e) {
+            loadErrors.incrementAndGet();
             // Keep serving the last good snapshot; a half-written rotation must not lock everyone out.
             LOG.warn("Failed to reload credentials from {}; keeping previous set: {}", file,
                     e.toString());
         }
     }
 
+    private Snapshot load(Path file, SessionTokenKeys previousSts) {
+        Snapshot loaded = Snapshot.load(file, previousSts);
+        if (loaded.stsError != null) {
+            loadErrors.incrementAndGet();
+            LOG.warn("Ignoring the s3.sts.* section of {} ({}); keeping the previous session-token"
+                    + " keys {}", file, loaded.stsError, previousSts);
+        }
+        return loaded;
+    }
+
     private record Snapshot(Instant mtime, Map<String, String> plainVerifiers,
                             Map<String, ScramCredential> scramCredentials,
                             Map<String, Principal> principals, Map<String, S3Key> s3Keys,
-                            SessionTokenKeys sessionTokenKeys) {
+                            SessionTokenKeys sessionTokenKeys, String stsError) {
 
-        static Snapshot load(Path file) {
+        static Snapshot load(Path file, SessionTokenKeys previousSts) {
             Properties props = new Properties();
             Instant mtime;
             try (InputStream in = Files.newInputStream(file)) {
@@ -138,7 +163,7 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
             Map<String, Principal> principals = new LinkedHashMap<>();
             Map<String, String> s3Secrets = new LinkedHashMap<>();
             Map<String, Principal> s3Principals = new LinkedHashMap<>();
-            Map<String, byte[]> stsKeys = new LinkedHashMap<>();
+            Map<String, String> stsKeys = new LinkedHashMap<>();
             String stsActiveKey = null;
             for (String key : props.stringPropertyNames()) {
                 String value = props.getProperty(key).trim();
@@ -150,14 +175,7 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
                     principals.put(key.substring(PRINCIPAL_PREFIX.length()),
                             Principal.parse(value));
                 } else if (key.startsWith(STS_KEY_PREFIX)) {
-                    String keyId = key.substring(STS_KEY_PREFIX.length());
-                    try {
-                        stsKeys.put(keyId, Base64.getDecoder().decode(value));
-                    } catch (IllegalArgumentException e) {
-                        // Never echo the value: it is key material.
-                        throw new IllegalArgumentException(
-                                "session-token key '" + keyId + "' is not valid base64");
-                    }
+                    stsKeys.put(key.substring(STS_KEY_PREFIX.length()), value);
                 } else if (key.equals(STS_ACTIVE_KEY)) {
                     stsActiveKey = value.isEmpty() ? null : value;
                 } else if (key.startsWith(S3_KEY_PREFIX)) {
@@ -177,12 +195,45 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
                         Principal.user(e.getKey()));
                 s3Keys.put(e.getKey(), new S3Key(e.getKey(), e.getValue(), principal));
             }
-            if (stsActiveKey == null && stsKeys.size() == 1) {
-                stsActiveKey = stsKeys.keySet().iterator().next();
+            SessionTokenKeys sts = previousSts;
+            String stsError = null;
+            try {
+                sts = sessionTokenKeys(stsKeys, stsActiveKey, previousSts);
+            } catch (IllegalArgumentException e) {
+                stsError = e.getMessage();
             }
             return new Snapshot(mtime, Map.copyOf(plain), Map.copyOf(scram),
-                    Map.copyOf(principals), Map.copyOf(s3Keys),
-                    new SessionTokenKeys(stsActiveKey, stsKeys));
+                    Map.copyOf(principals), Map.copyOf(s3Keys), sts, stsError);
+        }
+
+        /**
+         * The {@code s3.sts.*} section. Without {@code s3.sts.active-key}, a single key is active;
+         * with several, the previously active key stays active while it is still defined (so adding
+         * a rotation key cannot silently stop issuance), and otherwise the section is rejected.
+         */
+        private static SessionTokenKeys sessionTokenKeys(Map<String, String> encoded,
+                                                         String activeKey,
+                                                         SessionTokenKeys previous) {
+            Map<String, byte[]> keys = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : encoded.entrySet()) {
+                try {
+                    keys.put(e.getKey(), Base64.getDecoder().decode(e.getValue()));
+                } catch (IllegalArgumentException ex) {
+                    // Never echo the value: it is key material.
+                    throw new IllegalArgumentException(
+                            "session-token key '" + e.getKey() + "' is not valid base64");
+                }
+            }
+            if (activeKey == null && keys.size() == 1) {
+                activeKey = keys.keySet().iterator().next();
+            } else if (activeKey == null && keys.size() > 1) {
+                if (previous.activeKeyId() == null || !keys.containsKey(previous.activeKeyId())) {
+                    throw new IllegalArgumentException("s3.sts.active-key is required when several"
+                            + " s3.sts.key.<id> entries are defined");
+                }
+                activeKey = previous.activeKeyId();
+            }
+            return new SessionTokenKeys(activeKey, keys);
         }
     }
 }

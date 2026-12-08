@@ -133,10 +133,17 @@ class S3StsServerTest {
         Files.writeString(credentials, "s3.sts.key.k1=" + KEY + "\ns3.sts.key.k2=" + KEY + "\n");
         assertThatThrownBy(() -> new S3GatewayServer(S3GatewayConfig.fromProperties(props(credentials),
                 Map.of()), new FakeCandyStore())).hasMessageContaining("active session-token key");
+        // A bad STS section leaves no active key (logged and counted, never echoing the value).
         Files.writeString(credentials, "s3.sts.key.k1=not*base64\n");
         assertThatThrownBy(() -> new S3GatewayServer(S3GatewayConfig.fromProperties(props(credentials),
-                Map.of()), new FakeCandyStore())).hasMessageContaining("not valid base64")
+                Map.of()), new FakeCandyStore())).hasMessageContaining("active session-token key")
                 .hasMessageNotContaining("not*base64");
+        Properties stsOff = props(credentials);
+        stsOff.setProperty("s3.sts.enabled", "false");
+        try (S3GatewayServer server = new S3GatewayServer(
+                S3GatewayConfig.fromProperties(stsOff, Map.of()), new FakeCandyStore())) {
+            assertThat(server.credentialLoadErrors()).isEqualTo(1);
+        }
         Properties badDuration = props(credentials);
         badDuration.setProperty("s3.sts.max-duration-seconds", "600");
         assertThatThrownBy(() -> S3GatewayConfig.fromProperties(badDuration, Map.of()))

@@ -161,7 +161,7 @@ final class S3Sts {
         long now = clock.currentTimeMillis();
         long expires = now + duration * 1000L;
         S3SessionTokens.Session session = tokens.newSession(caller.auth().principal(),
-                caller.longTermAccessKeyId(), now, expires);
+                caller.longTermAccessKeyId(), caller.signingSecret(), now, expires);
         String token = tokens.seal(session);
         LOG.info("STS {} issued {} for {} (parent key {}, expires {})", action,
                 session.accessKeyId(), session.principal(), session.parentAccessKeyId(),
