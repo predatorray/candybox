@@ -29,14 +29,15 @@ import me.predatorray.candybox.server.ServerConfig;
 /**
  * The standalone launcher's settings, read from the environment. The launcher-specific variables
  * are listed below; every other {@code CANDYBOX_*} variable keeps its usual meaning for the node
- * and the gateway (for example {@code CANDYBOX_S3_REGION} or {@code CANDYBOX_S3_MAX_OBJECT_BYTES}),
+ * and the gateway (for example {@code CANDYBOX_S3_REGION} or {@code CANDYBOX_PARTITIONS_PER_BOX_DEFAULT}),
  * except the addresses and ports the launcher wires itself.
  *
  * <ul>
  *   <li>{@code CANDYBOX_S3_ACCESS_KEY} / {@code CANDYBOX_S3_SECRET_KEY}: the S3 credentials
  *       (default {@code candybox} / {@code candyboxsecret}), mapped to principal
- *       {@code User:<access key>}. Ignored when {@code CANDYBOX_AUTH_CREDENTIALS_FILE} names a
- *       credentials file of your own.</li>
+ *       {@code User:<access key>}. When {@code CANDYBOX_AUTH_CREDENTIALS_FILE} names a credentials
+ *       file of your own, that file is used instead and the access key only names the owner of
+ *       the initial buckets.</li>
  *   <li>{@code CANDYBOX_S3_INITIAL_BUCKETS}: comma-separated buckets to create before readiness,
  *       owned by the access key's principal.</li>
  *   <li>{@code CANDYBOX_STANDALONE_BOOKIES}: in-process bookies (default 1). Every ledger uses all

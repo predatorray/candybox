@@ -598,6 +598,49 @@ Kubernetes probes them directly.
 shared secret among the candybox nodes — keep it secret, but do not mistake it for user
 authentication.
 
+## Standalone dev/test mode
+
+**For development and CI only; never use it for data you need.** `candybox-standalone`
+(`bin/candybox-standalone` in the distribution, and the default command of the
+`zetaplusae/candybox:<tag>-standalone` image) runs a whole cluster in one JVM, like `minio server`:
+an embedded ZooKeeper, in-process BookKeeper bookies (`LocalBookKeeperCluster`), one storage node
+and the SigV4 S3 gateway. It is meant as a drop-in S3 endpoint for test suites (Testcontainers,
+GitHub Actions `services:`, a pytest fixture that spawns a binary).
+
+- **Throwaway data.** Bookie and ZooKeeper data go to fresh directories under
+  `CANDYBOX_STANDALONE_DATA_DIR` (the JVM temp directory when unset; `/opt/candybox/data` in the
+  image), are not fsynced (`journalSyncData=false`), and are deleted on a clean shutdown. Every start
+  is an empty cluster; there is no persistence across restarts. Mount a tmpfs there to keep the
+  data in memory (`--tmpfs /opt/candybox/data:uid=10001,gid=10001`).
+- **No redundancy.** One bookie by default, so every ledger uses quorum 1/1/1; with
+  `CANDYBOX_STANDALONE_BOOKIES=N` ledgers use `N/N/majority`, all in the same process. One node, no
+  failover.
+- **Startup order.** BookKeeper/ZooKeeper, the node, the initial buckets, then the gateway, so
+  `GET :9712/readyz` answering 200 means the initial buckets exist. The image's `HEALTHCHECK` probes
+  `/readyz`. Startup takes a few seconds (well under Testcontainers' 60 s default).
+- **Ports.** S3 on `9711` and gateway health/metrics on `9712` (the only ones the image exposes).
+  The node (`9709`, loopback only), its health server (`9710`) and ZooKeeper (`2181`) are also
+  bound; with the binary outside a container, move them if they clash.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CANDYBOX_S3_ACCESS_KEY` / `CANDYBOX_S3_SECRET_KEY` | `candybox` / `candyboxsecret` | The S3 credentials; the key maps to principal `User:<access key>`. |
+| `CANDYBOX_S3_INITIAL_BUCKETS` | _(none)_ | Comma-separated buckets created before readiness, owned by the access key's principal (like SeaweedFS's `-bucket`). |
+| `CANDYBOX_S3_REGION` | `us-east-1` | The region clients must sign with (SigV4 checks it). |
+| `CANDYBOX_S3_AUTH_ENABLED` | `true` | Set `false` for an unauthenticated gateway. |
+| `CANDYBOX_AUTH_CREDENTIALS_FILE` | _(generated)_ | Use your own credentials file (several `s3.key.*` accounts) instead of the generated one. `CANDYBOX_S3_ACCESS_KEY` then only names the owner of the initial buckets and must be in the file. |
+| `CANDYBOX_S3_BIND` | `0.0.0.0:9711` | The S3 listener. |
+| `CANDYBOX_STANDALONE_DATA_DIR` | JVM temp dir | Where the throwaway data lives (`/opt/candybox/data` in the image). |
+| `CANDYBOX_STANDALONE_BOOKIES` | `1` | In-process bookies. |
+| `CANDYBOX_STANDALONE_ZK_PORT` / `_NODE_PORT` / `_NODE_HEALTH_PORT` / `_S3_HEALTH_PORT` | `2181` / `9709` / `9710` / `9712` | Internal ports. |
+| `CANDYBOX_HEAP_OPTS` | `-Xms128m -Xmx512m` in the image | JVM heap for the single process. |
+
+Other gateway and node keys keep their usual `CANDYBOX_*` overrides (for example
+`CANDYBOX_PARTITIONS_PER_BOX_DEFAULT` or `CANDYBOX_MULTIPART_MIN_PART_BYTES`), except the addresses, ports
+and ZooKeeper/BookKeeper locations, which the launcher always wires itself. The gateway accepts only
+requests signed for `CANDYBOX_S3_REGION`; an option to accept any signing region is proposed in #240
+and is not enabled here.
+
 ## Known limitations / deferred work
 
 - **Streaming on the wire:** a native protocol GET carries the whole object in one frame

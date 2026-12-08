@@ -46,11 +46,15 @@ jobs:
           echo "sha=sha-$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build ${{ matrix.arch }} image
+    name: Build ${{ matrix.variant }} ${{ matrix.arch }} image
     needs: prepare
     strategy:
       fail-fast: false
       matrix:
+        # `node` is the default Dockerfile target (the storage node image, tags as before);
+        # `standalone` is the single-container dev/test image, published with a -standalone suffix.
+        variant: [node, standalone]
+        arch: [amd64, arm64]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -81,7 +85,9 @@ jobs:
           # SHA-pinned checkouts have detached HEADs with no branch/tag ref.
           context: workflow
           images: ${{ secrets.DOCKERHUB_USERNAME }}/candybox
-          flavor: latest=false
+          flavor: |
+            latest=false
+            suffix=${{ matrix.variant == 'standalone' && '-standalone' || '' }}
           # Manual release publication may build a different commit than the workflow.
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
@@ -95,11 +101,15 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: ${{ matrix.variant }}
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ secrets.DOCKERHUB_USERNAME }}/candybox,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=candybox-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=candybox-${{ matrix.arch }}
+          # Both variants share the Maven build stage; read the node cache, write per variant.
+          cache-from: |
+            type=gha,scope=candybox-${{ matrix.arch }}
+            type=gha,scope=candybox-${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant == 'node' && format('candybox-{0}', matrix.arch) || format('candybox-{0}-{1}', matrix.variant, matrix.arch) }}
 
       - name: Export digest
         env:
@@ -111,14 +121,18 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@v4
         with:
-          name: image-digest-${{ matrix.arch }}
+          name: image-digest-${{ matrix.variant }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    name: Publish multi-platform image and chart
+    name: Publish multi-platform ${{ matrix.variant }} image${{ matrix.variant == 'node' && ' and chart' || '' }}
     needs: [prepare, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [node, standalone]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -144,7 +158,9 @@ jobs:
           # SHA-pinned checkouts have detached HEADs with no branch/tag ref.
           context: workflow
           images: ${{ secrets.DOCKERHUB_USERNAME }}/candybox
-          flavor: latest=false
+          flavor: |
+            latest=false
+            suffix=${{ matrix.variant == 'standalone' && '-standalone' || '' }}
           # Manual release publication may build a different commit than the workflow.
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
@@ -157,7 +173,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/digests
-          pattern: image-digest-*
+          pattern: image-digest-${{ matrix.variant }}-*
           merge-multiple: true
 
       - name: Publish multi-platform manifest
@@ -184,7 +200,7 @@ jobs:
       # The release workflow dispatches this publisher explicitly. Publish the chart only
       # after its matching image is available. Older release tags may not contain a chart.
       - name: Set up JDK for release chart
-        if: ${{ needs.prepare.outputs.tag != '' && hashFiles('candybox-charts/pom.xml') != '' }}
+        if: ${{ matrix.variant == 'node' && needs.prepare.outputs.tag != '' && hashFiles('candybox-charts/pom.xml') != '' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -192,13 +208,13 @@ jobs:
           cache: maven
 
       - name: Set up Helm for release chart
-        if: ${{ needs.prepare.outputs.tag != '' && hashFiles('candybox-charts/pom.xml') != '' }}
+        if: ${{ matrix.variant == 'node' && needs.prepare.outputs.tag != '' && hashFiles('candybox-charts/pom.xml') != '' }}
         uses: azure/setup-helm@v4.3.0
         with:
           version: v3.17.3
 
       - name: Build and publish release chart
-        if: ${{ needs.prepare.outputs.tag != '' && hashFiles('candybox-charts/pom.xml') != '' }}
+        if: ${{ matrix.variant == 'node' && needs.prepare.outputs.tag != '' && hashFiles('candybox-charts/pom.xml') != '' }}
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.tag }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}

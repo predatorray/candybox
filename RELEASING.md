@@ -250,6 +250,12 @@ checked-out release commit. `latest` continues to track `main`; publishing an ol
 release does not move it. Configure repository secrets `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` for the publisher.
 
+The same run also builds the Dockerfile's `standalone` target, the single-container
+development and test image, and publishes it to the same repository with a
+`-standalone` suffix on every tag: `X.Y.Z-standalone`, `sha-<commit>-standalone`,
+and `latest-standalone` from `main`. Both variants are multi-platform and are
+published independently, so one variant's failure does not block the other's manifest.
+
 Pushing a `v*` tag starts the publisher. The Release workflow explicitly dispatches
 it after pushing its tag, since pushes made with `GITHUB_TOKEN` do not trigger other
 workflows. Check the separate Docker Publish run for completion. Cherry-pick the

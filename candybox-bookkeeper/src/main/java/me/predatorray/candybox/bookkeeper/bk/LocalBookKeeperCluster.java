@@ -17,6 +17,7 @@ package me.predatorray.candybox.bookkeeper.bk;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.bookkeeper.client.BookKeeper;
 import org.apache.bookkeeper.conf.ClientConfiguration;
 import org.apache.bookkeeper.conf.ServerConfiguration;
@@ -41,6 +42,7 @@ public final class LocalBookKeeperCluster implements AutoCloseable {
     private final int zkPort;
     private final int bookies;
     private final LocalBookKeeper local;
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     private LocalBookKeeperCluster(int zkPort, int bookies, LocalBookKeeper local) {
         this.zkPort = zkPort;
@@ -155,6 +157,9 @@ public final class LocalBookKeeperCluster implements AutoCloseable {
     /** Stops the bookies and ZooKeeper and deletes their directories. Idempotent, best-effort. */
     @Override
     public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         try {
             local.close();
         } catch (Exception e) {

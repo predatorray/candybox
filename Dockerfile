@@ -98,7 +98,7 @@ EXPOSE 9711 9712
 
 # /readyz answers 200 once the gateway can route to the node (initial buckets already exist).
 # Plain bash so the check needs no curl/wget in the image.
-HEALTHCHECK --interval=2s --timeout=3s --start-period=60s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --start-interval=1s --retries=3 \
   CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9712 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200'"]
 
 ENTRYPOINT ["docker-entrypoint.sh"]

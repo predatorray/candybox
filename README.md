@@ -101,6 +101,49 @@ SSE are rejected rather than stored unencrypted. The per-family breakdown
 is in [`compat/s3-tests/README.md`](compat/s3-tests/README.md#latest-calibration), and the
 [S3 gateway docs](https://www.predatorray.me/candybox/docs/s3-gateway/) cover usage, range GET and multipart upload.
 
+## Use Candybox in your CI
+
+For tests that need an S3 endpoint, the `-standalone` image runs the whole cluster (ZooKeeper,
+an in-process bookie, one node and the SigV4 S3 gateway) in a single container, like
+`minio server`. **It is for development and testing only:** data is throwaway and is deleted when
+the container stops. It is published as `zetaplusae/candybox:latest-standalone` (built from `main`)
+and as `<version>-standalone` starting with the next release, or build it yourself with
+`docker build --target standalone -t candybox:standalone .`.
+
+```bash
+docker run -d -p 9711:9711 -e CANDYBOX_S3_INITIAL_BUCKETS=test-bucket \
+  zetaplusae/candybox:latest-standalone
+# S3 at http://127.0.0.1:9711 (path-style), access key candybox, secret candyboxsecret,
+# region us-east-1. The image's health check turns healthy once :9712/readyz returns 200.
+```
+
+GitHub Actions service container (the runner waits for the image's health check):
+
+```yaml
+services:
+  s3:
+    image: zetaplusae/candybox:latest-standalone
+    ports: ["9711:9711"]
+    env:
+      CANDYBOX_S3_ACCESS_KEY: test
+      CANDYBOX_S3_SECRET_KEY: test-secret
+      CANDYBOX_S3_INITIAL_BUCKETS: test-bucket
+```
+
+Testcontainers (Java):
+
+```java
+GenericContainer<?> s3 = new GenericContainer<>("zetaplusae/candybox:latest-standalone")
+        .withExposedPorts(9711)
+        .withEnv("CANDYBOX_S3_INITIAL_BUCKETS", "test-bucket")
+        .waitingFor(Wait.forHealthcheck());
+s3.start();
+String endpoint = "http://" + s3.getHost() + ":" + s3.getMappedPort(9711); // path-style access
+```
+
+Without Docker, `bin/candybox-standalone` from the distribution starts the same single process.
+See [Standalone dev/test mode](OPERATIONS.md#standalone-devtest-mode) for every setting.
+
 ## Storing and retrieving objects
 
 The `zetaplusae/candybox` image doubles as the command-line client: `candybox <args>` runs the CLI
