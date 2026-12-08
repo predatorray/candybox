@@ -16,6 +16,7 @@
 package me.predatorray.candybox.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.protocol.Message;
@@ -368,6 +370,42 @@ class PartitionedRoutingClientTest {
                 .isEqualTo(headers);
         assertThat(node.recorded(Message.ZeroCopyPutRequest.class).get(0).replacement().headers())
                 .isEqualTo(headers);
+    }
+
+    @Test
+    void objectTagsRideOnPutMultipartBothTagReplacingCopyPathsAndRetagging() {
+        String src = keyIn(0, "tsrc");
+        String other = keyIn(1, "tdst");
+        ObjectTags tags = new ObjectTags(Map.of("k", "v"));
+        StubNode node = new StubNode();
+        try (CandyboxClient client = new CandyboxClient(new LoopbackTransport(node), "x", 0)) {
+            client.putCandy("box", src, new byte[] {1}, null, Map.of(), ObjectHeaders.EMPTY, tags,
+                    null, null, List.of(), CandyPrecondition.NONE);
+            client.createMultipartUpload("box", src, null, Map.of(), ObjectHeaders.EMPTY, tags);
+            client.copyCandy("box", src, keyIn(0, "tsame"), null, null, List.of(),
+                    CandyPrecondition.NONE, CandyPrecondition.NONE, null, null, null, tags);
+            client.copyCandy("box", src, other, null, null, List.of(), CandyPrecondition.NONE,
+                    CandyPrecondition.NONE, null, null, null, tags);
+            client.setCandyTags("box", src, tags);
+            // A copy keeping the tags sends none.
+            client.copyCandy("box", src, other, null, null, List.of(), CandyPrecondition.NONE,
+                    CandyPrecondition.NONE, null, null);
+            // Over-limit tags never leave the client.
+            assertThatThrownBy(() -> client.setCandyTags("box", src,
+                    new ObjectTags(Map.of("k", "v".repeat(257)))))
+                    .isInstanceOf(me.predatorray.candybox.common.exception.ValidationException.class);
+        }
+        assertThat(node.recorded(Message.PutCandyRequest.class).get(0).tags()).isEqualTo(tags);
+        assertThat(node.recorded(Message.CreateMultipartUploadRequest.class).get(0).tags())
+                .isEqualTo(tags);
+        assertThat(node.recorded(Message.CopyCandyRequest.class).get(0).replacementTags())
+                .isEqualTo(tags);
+        assertThat(node.recorded(Message.CopyCandyRequest.class).get(0).replacement()).isNull();
+        assertThat(node.recorded(Message.ZeroCopyPutRequest.class).get(0).replacementTags())
+                .isEqualTo(tags);
+        assertThat(node.recorded(Message.ZeroCopyPutRequest.class).get(1).replacementTags())
+                .isNull();
+        assertThat(node.recorded(Message.SetCandyTagsRequest.class).get(0).tags()).isEqualTo(tags);
     }
 
     @Test

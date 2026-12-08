@@ -21,6 +21,7 @@ import me.predatorray.candybox.client.CandyboxClient;
 import me.predatorray.candybox.client.CandyboxClient.CandyInfo;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.client.CandyboxClient.Listing;
 import me.predatorray.candybox.client.CandyboxClient.MultipartListing;
 import me.predatorray.candybox.client.CandyboxClient.PartListing;
@@ -54,6 +55,15 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
                                CandyPrecondition precondition) {
         client.putCandyStream(box, key, data, contentType, userMetadata, headers, null, owner,
                 grants, precondition, streamChunkBytes);
+    }
+
+    @Override
+    public void putCandyStream(String box, String key, java.io.InputStream data,
+                               String contentType, Map<String, String> userMetadata,
+                               ObjectHeaders headers, ObjectTags tags, String owner,
+                               List<String> grants, CandyPrecondition precondition) {
+        client.putCandyStream(box, key, data, contentType, userMetadata, headers, tags, null,
+                owner, grants, precondition, streamChunkBytes);
     }
 
     @Override
@@ -194,6 +204,38 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
                                                 ObjectHeaders headers) {
         return client.copyCandy(box, srcKey, dstKey, null, owner, grants, precondition,
                 sourcePrecondition, contentType, userMetadata, headers);
+    }
+
+    @Override
+    public CandyInfo copyCandyReplacingTags(String box, String srcKey, String dstKey,
+                                            String owner, List<String> grants,
+                                            CandyPrecondition precondition,
+                                            CandyPrecondition sourcePrecondition,
+                                            String contentType, Map<String, String> userMetadata,
+                                            ObjectHeaders headers, ObjectTags tags) {
+        return client.copyCandy(box, srcKey, dstKey, null, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata, headers,
+                ObjectTags.orEmpty(tags));
+    }
+
+    @Override
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers, ObjectTags tags,
+                         String owner, List<String> grants, CandyPrecondition precondition) {
+        client.putCandy(box, key, data, contentType, userMetadata, headers, tags, null, owner,
+                grants, precondition);
+    }
+
+    @Override
+    public void setCandyTags(String box, String key, ObjectTags tags) {
+        client.setCandyTags(box, key, tags);
+    }
+
+    @Override
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags) {
+        return client.createMultipartUpload(box, key, contentType, userMetadata, headers, tags);
     }
 
     @Override

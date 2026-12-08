@@ -32,6 +32,7 @@ import me.predatorray.candybox.client.CandyboxClient.UploadEntry;
 import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.auth.BoxAcl;
 import me.predatorray.candybox.common.auth.Grant;
 import me.predatorray.candybox.common.auth.ObjectAcl;
@@ -77,6 +78,16 @@ final class FakeCandyStore implements CandyStore {
     }
 
     @Override
+    public void putCandyStream(String box, String key, java.io.InputStream data,
+                               String contentType, Map<String, String> userMetadata,
+                               ObjectHeaders headers, ObjectTags tags, String owner,
+                               List<String> grants, CandyPrecondition precondition) {
+        putCandyStream(box, key, data, contentType, userMetadata, headers, owner, grants,
+                precondition);
+        setTags(box, key, tags);
+    }
+
+    @Override
     public PartUploadInfo uploadPartStream(String box, String key, String uploadId,
                                            int partNumber, java.io.InputStream data) {
         streamedParts++;
@@ -93,6 +104,60 @@ final class FakeCandyStore implements CandyStore {
     // ---- ACL state (simple maps, mirroring the node-side stores) ----------------------------
     private final Map<String, BoxAcl> boxAcls = new LinkedHashMap<>();
     private final Map<String, ObjectAcl> objectAcls = new LinkedHashMap<>();
+    /** Per-object tag sets (box/key), kept beside the objects like the ACLs. */
+    private final Map<String, ObjectTags> objectTags = new LinkedHashMap<>();
+
+    private ObjectTags tagsOf(String box, String key) {
+        return objectTags.getOrDefault(box + "/" + key, ObjectTags.EMPTY);
+    }
+
+    private void setTags(String box, String key, ObjectTags tags) {
+        if (tags == null || tags.isEmpty()) {
+            objectTags.remove(box + "/" + key);
+        } else {
+            objectTags.put(box + "/" + key, tags);
+        }
+    }
+
+    @Override
+    public void setCandyTags(String box, String key, ObjectTags tags) {
+        obj(box, key);
+        setTags(box, key, tags);
+    }
+
+    @Override
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers, ObjectTags tags,
+                         String owner, List<String> grants, CandyPrecondition precondition) {
+        putCandy(box, key, data, contentType, userMetadata, headers, owner, grants, precondition);
+        setTags(box, key, tags);
+    }
+
+    @Override
+    public CandyInfo copyCandyReplacingTags(String box, String srcKey, String dstKey,
+                                            String owner, List<String> grants,
+                                            CandyPrecondition precondition,
+                                            CandyPrecondition sourcePrecondition,
+                                            String contentType, Map<String, String> userMetadata,
+                                            ObjectHeaders headers, ObjectTags tags) {
+        if (userMetadata != null) {
+            copyCandyReplacingMetadata(box, srcKey, dstKey, owner, grants, precondition,
+                    sourcePrecondition, contentType, userMetadata, headers);
+        } else {
+            copyCandy(box, srcKey, dstKey, owner, grants, precondition, sourcePrecondition);
+        }
+        setTags(box, dstKey, tags);
+        return headCandy(box, dstKey);
+    }
+
+    @Override
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags) {
+        String uploadId = createMultipartUpload(box, key, contentType, userMetadata, headers);
+        uploads.get(box).get(uploadId).tags = ObjectTags.orEmpty(tags);
+        return uploadId;
+    }
 
     @Override
     public java.util.Optional<BoxAcl> getBoxAcl(String box) {
@@ -206,6 +271,7 @@ final class FakeCandyStore implements CandyStore {
         box(box).put(dstKey, new Obj(src.data(), contentType, Map.copyOf(userMetadata),
                 src.crc32c(), System.currentTimeMillis(), src.partCount(), src.etag(),
                 ObjectHeaders.orEmpty(headers)));
+        setTags(box, dstKey, tagsOf(box, srcKey));
         objectAcls.put(box + "/" + dstKey,
                 new ObjectAcl(owner, grants.stream().map(Grant::parse).toList()));
         return headCandy(box, dstKey);
@@ -248,6 +314,7 @@ final class FakeCandyStore implements CandyStore {
         final String contentType;
         final Map<String, String> meta;
         ObjectHeaders headers = ObjectHeaders.EMPTY;
+        ObjectTags tags = ObjectTags.EMPTY;
         final long createdAtMillis;
         final java.util.TreeMap<Integer, byte[]> parts = new java.util.TreeMap<>();
         /** Each part's recorded MD5 ({@code null} when uploaded with {@link #legacyEtags}). */
@@ -296,6 +363,7 @@ final class FakeCandyStore implements CandyStore {
     public void putCandy(String box, String key, byte[] data, String contentType,
                          Map<String, String> userMetadata) {
         String md5 = md5Hex(data);
+        setTags(box, key, ObjectTags.EMPTY);
         box(box).put(key, new Obj(data.clone(), contentType,
                 userMetadata == null ? Map.of() : new LinkedHashMap<>(userMetadata),
                 Crc32c.of(data), System.currentTimeMillis(), 1,
@@ -349,7 +417,7 @@ final class FakeCandyStore implements CandyStore {
     public CandyInfo headCandy(String box, String key) {
         Obj o = obj(box, key);
         return new CandyInfo(o.data().length, o.contentType(), o.meta(), o.crc32c(), o.created(),
-                o.partCount(), o.etag(), o.headers());
+                o.partCount(), o.etag(), o.headers(), tagsOf(box, key));
     }
 
     @Override
@@ -358,6 +426,7 @@ final class FakeCandyStore implements CandyStore {
         if (b.remove(key) == null) {
             throw new CandyNotFoundException(box, key);
         }
+        setTags(box, key, ObjectTags.EMPTY);
     }
 
     @Override
@@ -366,6 +435,7 @@ final class FakeCandyStore implements CandyStore {
         // Zero-copy: the copy shares the source's parts, so it keeps the content tag, count and ETag.
         box(box).put(dstKey, new Obj(src.data(), src.contentType(), src.meta(), src.crc32c(),
                 System.currentTimeMillis(), src.partCount(), src.etag(), src.headers()));
+        setTags(box, dstKey, tagsOf(box, srcKey));
         return headCandy(box, dstKey);
     }
 
@@ -513,6 +583,7 @@ final class FakeCandyStore implements CandyStore {
         ObjectEtag etag = md5s.contains(null) ? null : ObjectEtag.multipart(md5s);
         box(box).put(key, new Obj(full, upload.contentType, upload.meta, tag,
                 System.currentTimeMillis(), parts.size(), etag, upload.headers));
+        setTags(box, key, upload.tags);
         return headCandy(box, key);
     }
 

@@ -128,6 +128,27 @@ class StreamedUploadHandlerTest {
     }
 
     @Test
+    void streamedPutStoresItsTagsAndRejectsInvalidOnesBeforeAnyByte() {
+        me.predatorray.candybox.common.ObjectTags tags =
+                new me.predatorray.candybox.common.ObjectTags(Map.of("team", "s3"));
+        String id = begin(Message.StreamBeginRequest.put(BOX, "tagged", null, Map.of(),
+                me.predatorray.candybox.common.ObjectHeaders.EMPTY, tags, null, null, List.of(),
+                CandyPrecondition.NONE));
+        long sent = append("tagged", id, random(5000), 1000);
+        assertThat(call(new Message.StreamCommitRequest(BOX, "tagged", id, sent)))
+                .isInstanceOf(Message.OkResponse.class);
+        assertThat(((Message.HeadCandyResponse) call(new Message.HeadCandyRequest(BOX, "tagged")))
+                .tags()).isEqualTo(tags);
+
+        Message refused = call(Message.StreamBeginRequest.put(BOX, "bad", null, Map.of(),
+                me.predatorray.candybox.common.ObjectHeaders.EMPTY,
+                new me.predatorray.candybox.common.ObjectTags(Map.of("k", "v".repeat(257))),
+                null, null, List.of(), CandyPrecondition.NONE));
+        assertThat(refused).isInstanceOf(Message.ErrorResponse.class);
+        assertThat(node.streamedUploads().size()).isZero();
+    }
+
+    @Test
     void streamedPartJoinsItsUpload() {
         String uploadId = ((Message.CreateMultipartUploadResponse) call(
                 new Message.CreateMultipartUploadRequest(BOX, "mp", null, Map.of()))).uploadId();

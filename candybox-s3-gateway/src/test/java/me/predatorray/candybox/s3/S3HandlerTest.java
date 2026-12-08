@@ -425,8 +425,8 @@ class S3HandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/photos/victim?tagging", "/photos/victim?retention",
-        "/photos/victim?legal-hold", "/photos/victim?versionId=abc", "/photos/victim?Tagging"})
+    @ValueSource(strings = {"/photos/victim?tagging&versionId=abc", "/photos/victim?retention",
+        "/photos/victim?legal-hold", "/photos/victim?versionId=abc", "/photos/victim?Torrent"})
     void unsupportedObjectSubresourcePutLeavesObjectUnchanged(String uri) {
         put("/photos");
         put("/photos/victim", "original".getBytes(StandardCharsets.UTF_8), null);
@@ -436,7 +436,7 @@ class S3HandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/photos/victim?tagging", "/photos/victim?versionId=abc",
+    @ValueSource(strings = {"/photos/victim?tagging&versionId=abc", "/photos/victim?versionId=abc",
         "/photos/victim?retention"})
     void unsupportedObjectSubresourceDeleteLeavesObjectInPlace(String uri) {
         put("/photos");
@@ -446,7 +446,7 @@ class S3HandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/photos/victim?tagging", "/photos/victim?versionId=abc",
+    @ValueSource(strings = {"/photos/victim?tagging&versionId=abc", "/photos/victim?versionId=abc",
         "/photos/victim?partNumber=2", "/photos/victim?partNumber=x",
         "/photos/victim?partNumber=1&partNumber=2", "/photos/victim?attributes",
         "/photos/victim?renameObject"})

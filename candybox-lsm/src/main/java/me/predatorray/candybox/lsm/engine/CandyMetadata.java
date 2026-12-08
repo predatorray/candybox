@@ -20,6 +20,7 @@ import me.predatorray.candybox.common.CandyLocator;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 
 /**
  * Metadata about a live Candy, returned by {@code headCandy} and as part of {@code putCandy}/
@@ -39,6 +40,7 @@ import me.predatorray.candybox.common.ObjectHeaders;
  *                        Candy written before ETags were stored
  * @param headers         the stored standard object headers ({@link CandyLocator#headers()});
  *                        never null
+ * @param tags            the object's tag set ({@link CandyLocator#tags()}); never null
  */
 public record CandyMetadata(
         long contentLength,
@@ -49,10 +51,20 @@ public record CandyMetadata(
         long createdAtMillis,
         int partCount,
         ObjectEtag etag,
-        ObjectHeaders headers) {
+        ObjectHeaders headers,
+        ObjectTags tags) {
 
     public CandyMetadata {
         headers = ObjectHeaders.orEmpty(headers);
+        tags = ObjectTags.orEmpty(tags);
+    }
+
+    /** Metadata without object tags. */
+    public CandyMetadata(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, Hlc hlc, long createdAtMillis, int partCount, ObjectEtag etag,
+                         ObjectHeaders headers) {
+        this(contentLength, contentType, userMetadata, crc32c, hlc, createdAtMillis, partCount, etag,
+                headers, ObjectTags.EMPTY);
     }
 
     /** Metadata without stored object headers. */
@@ -78,6 +90,6 @@ public record CandyMetadata(
         return new CandyMetadata(locator.contentLength(), locator.contentType(),
                 locator.userMetadata(), locator.etagCrc32c(), locator.hlc(),
                 locator.createdAtMillis(), Math.max(1, locator.partCount()), locator.etag(),
-                locator.headers());
+                locator.headers(), locator.tags());
     }
 }
