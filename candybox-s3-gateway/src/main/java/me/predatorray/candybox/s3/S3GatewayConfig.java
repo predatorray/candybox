@@ -158,11 +158,28 @@ public final class S3GatewayConfig {
     }
 
     /**
-     * The largest PUT / UploadPart body accepted: {@code s3.max-object-bytes}, capped by what fits
-     * in a single node frame. Larger objects need multipart upload.
+     * The largest request body aggregated in memory and sent to a node in one frame:
+     * {@code s3.max-object-bytes}, capped by what fits in a single node frame. A larger PUT /
+     * UploadPart body is streamed instead (up to {@link #maxUploadBodyBytes()}); any other request
+     * body must fit this.
      */
     public long maxRequestBodyBytes() {
         return Math.min(maxObjectBytes, Message.maxInlineDataBytes(maxFrameSizeBytes));
+    }
+
+    /**
+     * The largest PUT / UploadPart body accepted (#248): {@code s3.max-object-bytes}. Bodies over
+     * {@link #maxRequestBodyBytes()} are streamed to the node in frames of
+     * {@link #streamChunkBytes()} instead of being aggregated.
+     */
+    public long maxUploadBodyBytes() {
+        return maxObjectBytes;
+    }
+
+    /** Object bytes per streamed-upload frame: the client default, capped to fit one frame. */
+    public int streamChunkBytes() {
+        return Math.min(me.predatorray.candybox.client.CandyboxClient.STREAM_CHUNK_BYTES,
+                Message.maxInlineDataBytes(maxFrameSizeBytes));
     }
 
     public int workerThreads() {

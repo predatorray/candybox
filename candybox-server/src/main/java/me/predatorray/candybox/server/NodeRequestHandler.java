@@ -154,6 +154,120 @@ final class NodeRequestHandler implements RequestHandler {
                 meta.etag(), meta.headers());
     }
 
+    // ---- streamed uploads (#248) ---------------------------------------------------------------
+
+    /** The error type of a request naming a stream this node does not have (any more). */
+    static final String UNKNOWN_STREAM = "UnknownStream";
+
+    private Message beginStream(Message.StreamBeginRequest m, Principal principal) {
+        BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
+        CandyKey key = CandyKey.of(m.key());
+        me.predatorray.candybox.common.Validation.checkCandyKey(key, node.config().sizeLimits());
+        ObjectAcl acl = ObjectAcl.NONE;
+        if (m.uploadId() != null) {
+            if (m.partNumber() < 1 || m.partNumber() > node.config().multipartMaxParts()) {
+                throw new ValidationException("partNumber must be in [1, "
+                        + node.config().multipartMaxParts() + "]");
+            }
+            if (engine.multipartUpload(m.uploadId()) == null) {
+                return new Message.NotFoundResponse(); // fail before any byte is sent
+            }
+        } else {
+            me.predatorray.candybox.common.Validation.checkUserMetadata(m.userMetadata(),
+                    node.config().sizeLimits());
+            m.headers().validate(); // fail before any byte is sent
+            acl = effectiveAcl(principal, m.owner(), m.grants());
+        }
+        StreamedUploads.Upload upload = node.streamedUploads().open(principal, engine, m, acl);
+        return new Message.StreamBeginResponse(upload.id);
+    }
+
+    /**
+     * The stream a request names, checked to still be on the partition's current engine. A stream
+     * whose engine was replaced (ownership moved away and back) is aborted: its bytes may not be
+     * pinned by anything the new engine knows.
+     */
+    private StreamedUploads.Upload openStream(String box, String key, String streamId,
+                                              Principal principal) {
+        StreamedUploads.Upload upload = node.streamedUploads().find(streamId, box, key, principal);
+        if (upload == null) {
+            return null;
+        }
+        BoxEngine current;
+        try {
+            current = node.engine(BoxName.of(box), key);
+        } catch (RuntimeException notOwner) {
+            node.streamedUploads().abort(upload);
+            throw notOwner;
+        }
+        if (current != upload.engine || upload.write.isDone()) {
+            node.streamedUploads().abort(upload);
+            return null;
+        }
+        return upload;
+    }
+
+    private static Message.ErrorResponse unknownStream(String streamId) {
+        return new Message.ErrorResponse(UNKNOWN_STREAM, "Upload stream " + safe(streamId)
+                + " is unknown, expired or lost to an ownership change; restart the upload");
+    }
+
+    private Message appendStream(Message.StreamAppendRequest m, Principal principal) {
+        StreamedUploads.Upload upload = openStream(m.box(), m.key(), m.streamId(), principal);
+        if (upload == null) {
+            return unknownStream(m.streamId());
+        }
+        synchronized (upload) {
+            if (upload.write.isDone()) {
+                return unknownStream(m.streamId()); // expired or aborted meanwhile
+            }
+            try {
+                if (m.offset() != upload.write.length()) {
+                    throw new ValidationException("Upload stream offset " + m.offset()
+                            + " does not match the " + upload.write.length()
+                            + " bytes received; restart the upload");
+                }
+                byte[] data = m.data() == null ? new byte[0] : m.data();
+                upload.engine.appendStaged(upload.write, data, 0, data.length);
+            } catch (RuntimeException failure) {
+                node.streamedUploads().abort(upload);
+                throw failure;
+            }
+        }
+        return new Message.OkResponse();
+    }
+
+    private Message commitStream(Message.StreamCommitRequest m, Principal principal) {
+        StreamedUploads.Upload upload = openStream(m.box(), m.key(), m.streamId(), principal);
+        if (upload == null) {
+            return unknownStream(m.streamId());
+        }
+        synchronized (upload) {
+            if (upload.write.isDone()) {
+                return unknownStream(m.streamId()); // expired or aborted meanwhile
+            }
+            node.streamedUploads().remove(upload);
+            try {
+                if (m.totalLength() != upload.write.length()) {
+                    throw new ValidationException("Upload stream received " + upload.write.length()
+                            + " bytes, not the " + m.totalLength() + " committed");
+                }
+                Message.StreamBeginRequest begin = upload.begin;
+                if (upload.isPart()) {
+                    BoxEngine.PartUploadResult r = upload.engine.commitStagedPart(upload.write,
+                            begin.uploadId(), begin.partNumber());
+                    return new Message.UploadPartResponse(r.crc32c(), r.partLength(), r.md5Hex());
+                }
+                upload.engine.commitStagedPut(upload.write, CandyKey.of(begin.key()),
+                        begin.contentType(), begin.userMetadata(), begin.headers(),
+                        begin.idempotencyToken(), upload.acl, begin.precondition());
+                return new Message.OkResponse();
+            } finally {
+                upload.engine.abortStaged(upload.write); // no-op after a commit
+            }
+        }
+    }
+
     /** Internal details stay in the server log; the reference lets operators find the failure. */
     private static Message.ErrorResponse internalError(String errorType, RuntimeException cause) {
         String reference = UUID.randomUUID().toString();
@@ -349,6 +463,14 @@ final class NodeRequestHandler implements RequestHandler {
             return m.box();
         } else if (message instanceof Message.UploadPartRequest m) {
             return m.box();
+        } else if (message instanceof Message.StreamBeginRequest m) {
+            return m.box();
+        } else if (message instanceof Message.StreamAppendRequest m) {
+            return m.box();
+        } else if (message instanceof Message.StreamCommitRequest m) {
+            return m.box();
+        } else if (message instanceof Message.StreamAbortRequest m) {
+            return m.box();
         } else if (message instanceof Message.CompleteMultipartUploadRequest m) {
             return m.box();
         } else if (message instanceof Message.AbortMultipartUploadRequest m) {
@@ -433,6 +555,14 @@ final class NodeRequestHandler implements RequestHandler {
         } else if (message instanceof Message.CreateMultipartUploadRequest m) {
             return m.key();
         } else if (message instanceof Message.UploadPartRequest m) {
+            return m.key();
+        } else if (message instanceof Message.StreamBeginRequest m) {
+            return m.key();
+        } else if (message instanceof Message.StreamAppendRequest m) {
+            return m.key();
+        } else if (message instanceof Message.StreamCommitRequest m) {
+            return m.key();
+        } else if (message instanceof Message.StreamAbortRequest m) {
             return m.key();
         } else if (message instanceof Message.CompleteMultipartUploadRequest m) {
             return m.key();
@@ -715,6 +845,19 @@ final class NodeRequestHandler implements RequestHandler {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             BoxEngine.PartUploadResult r = engine.uploadPart(m.uploadId(), m.partNumber(), m.data());
             return new Message.UploadPartResponse(r.crc32c(), r.partLength(), r.md5Hex());
+        } else if (message instanceof Message.StreamBeginRequest m) {
+            return beginStream(m, principal);
+        } else if (message instanceof Message.StreamAppendRequest m) {
+            return appendStream(m, principal);
+        } else if (message instanceof Message.StreamCommitRequest m) {
+            return commitStream(m, principal);
+        } else if (message instanceof Message.StreamAbortRequest m) {
+            StreamedUploads.Upload upload = node.streamedUploads().find(m.streamId(), m.box(),
+                    m.key(), principal);
+            if (upload != null) {
+                node.streamedUploads().abort(upload);
+            }
+            return new Message.OkResponse();
         } else if (message instanceof Message.CompleteMultipartUploadRequest m) {
             BoxEngine engine = node.engine(BoxName.of(m.box()), m.key());
             java.util.List<BoxEngine.PartCompletion> parts = new java.util.ArrayList<>(m.parts().size());

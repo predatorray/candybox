@@ -51,6 +51,29 @@ public final class HealthServer implements AutoCloseable {
         retentionMetrics = source;
     }
 
+    private java.util.function.Supplier<StreamedUploads.Stats> streamMetrics;
+
+    /** Also exports the streamed-upload gauges and counters (#248). */
+    void streamMetrics(java.util.function.Supplier<StreamedUploads.Stats> source) {
+        streamMetrics = source;
+    }
+
+    static String renderStreamMetrics(StreamedUploads.Stats stats) {
+        return "# HELP candybox_upload_streams_open Streamed uploads open on this node.\n"
+                + "# TYPE candybox_upload_streams_open gauge\n"
+                + "candybox_upload_streams_open " + stats.open() + "\n"
+                + "# HELP candybox_upload_streams_opened_total Streamed uploads opened.\n"
+                + "# TYPE candybox_upload_streams_opened_total counter\n"
+                + "candybox_upload_streams_opened_total " + stats.opened() + "\n"
+                + "# HELP candybox_upload_streams_expired_total Streamed uploads aborted as idle.\n"
+                + "# TYPE candybox_upload_streams_expired_total counter\n"
+                + "candybox_upload_streams_expired_total " + stats.expired() + "\n"
+                + "# HELP candybox_upload_streams_refused_total Streamed uploads refused (BUSY) at the "
+                + "open-stream limit.\n"
+                + "# TYPE candybox_upload_streams_refused_total counter\n"
+                + "candybox_upload_streams_refused_total " + stats.refused() + "\n";
+    }
+
     private String renderRetentionMetrics() {
         if (retentionMetrics == null) { return ""; }
         LedgerRetention.Report report = retentionMetrics.get();
@@ -95,7 +118,8 @@ public final class HealthServer implements AutoCloseable {
                 respond(exchange, 401, "metrics require Authorization: Bearer <token>\n");
                 return;
             }
-            respond(exchange, 200, renderMetrics(nodeId, statsSource.get()) + renderRetentionMetrics());
+            respond(exchange, 200, renderMetrics(nodeId, statsSource.get()) + renderRetentionMetrics()
+                    + (streamMetrics == null ? "" : renderStreamMetrics(streamMetrics.get())));
         });
         http.setExecutor(null); // default executor (a small internal pool)
     }

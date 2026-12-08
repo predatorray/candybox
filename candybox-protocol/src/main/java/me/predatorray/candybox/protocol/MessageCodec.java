@@ -227,6 +227,35 @@ public final class MessageCodec {
             w.writeString(m.uploadId());
             w.writeVarInt(m.partNumber());
             w.writeBytes(m.data() == null ? new byte[0] : m.data());
+        } else if (message instanceof Message.StreamBeginRequest m) {
+            w.writeString(m.box());
+            w.writeString(m.key());
+            writeNullable(w, m.contentType());
+            writeMetadata(w, m.userMetadata());
+            writeNullable(w, m.idempotencyToken());
+            writeNullable(w, m.owner());
+            writeStrings(w, m.grants());
+            writePrecondition(w, m.precondition());
+            writeNullable(w, m.uploadId());
+            w.writeVarInt(m.partNumber());
+            m.headers().writeTo(w);
+        } else if (message instanceof Message.StreamBeginResponse m) {
+            w.writeString(m.streamId());
+        } else if (message instanceof Message.StreamAppendRequest m) {
+            w.writeString(m.box());
+            w.writeString(m.key());
+            w.writeString(m.streamId());
+            w.writeVarLong(m.offset());
+            w.writeBytes(m.data() == null ? new byte[0] : m.data());
+        } else if (message instanceof Message.StreamCommitRequest m) {
+            w.writeString(m.box());
+            w.writeString(m.key());
+            w.writeString(m.streamId());
+            w.writeVarLong(m.totalLength());
+        } else if (message instanceof Message.StreamAbortRequest m) {
+            w.writeString(m.box());
+            w.writeString(m.key());
+            w.writeString(m.streamId());
         } else if (message instanceof Message.CompleteMultipartUploadRequest m) {
             w.writeString(m.box());
             w.writeString(m.key());
@@ -491,6 +520,17 @@ public final class MessageCodec {
                     r.readString(), readNullable(r), readMetadata(r), readHeaders(r, withHeaders));
             case UPLOAD_PART -> new Message.UploadPartRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarInt(), r.readBytes());
+            case STREAM_BEGIN -> new Message.StreamBeginRequest(r.readString(), r.readString(),
+                    readNullable(r), readMetadata(r), readNullable(r), readNullable(r),
+                    readStrings(r), readPrecondition(r, true), readNullable(r), r.readVarInt(),
+                    readHeaders(r, true));
+            case RESPONSE_STREAM_BEGIN -> new Message.StreamBeginResponse(r.readString());
+            case STREAM_APPEND -> new Message.StreamAppendRequest(r.readString(), r.readString(),
+                    r.readString(), r.readVarLong(), r.readBytes());
+            case STREAM_COMMIT -> new Message.StreamCommitRequest(r.readString(), r.readString(),
+                    r.readString(), r.readVarLong());
+            case STREAM_ABORT -> new Message.StreamAbortRequest(r.readString(), r.readString(),
+                    r.readString());
             case COMPLETE_MULTIPART_UPLOAD -> decodeCompleteMultipart(r, conditional);
             case ABORT_MULTIPART_UPLOAD -> new Message.AbortMultipartUploadRequest(r.readString(),
                     r.readString(), r.readString());

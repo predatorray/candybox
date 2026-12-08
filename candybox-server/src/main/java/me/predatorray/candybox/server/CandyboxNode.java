@@ -102,6 +102,7 @@ public final class CandyboxNode implements AutoCloseable {
     private final GarbageCollector garbageCollector;
     private final PartitionBalancer balancer;
     private final LedgerRetention retention;
+    private final StreamedUploads streamedUploads;
     private long lastEnumeration;
     private volatile LedgerRetention.Report enumerationReport = new LedgerRetention.Report(0, 0, 0, 0, 0);
 
@@ -130,6 +131,7 @@ public final class CandyboxNode implements AutoCloseable {
         this.coordination = coordination;
         this.clock = clock;
         this.aclStore = new BoxAclStore(coordination, clock);
+        this.streamedUploads = new StreamedUploads(clock);
         coordination.registerMember(nodeId, advertisedAddress.getBytes(StandardCharsets.UTF_8));
         this.compactionService = new CompactionService(ledgerStore, config, clock);
         this.retention = new LedgerRetention(ledgerStore, coordination, clock);
@@ -178,6 +180,12 @@ public final class CandyboxNode implements AutoCloseable {
         guarded("multipart TTL sweep", this::sweepStaleMultipartUploadsOnce).run();
         guarded("rename-intent finalize", this::finalizeRenameIntentsOnce).run();
         guarded("locator relay sweep", this::sweepStaleLocatorRelaysOnce).run();
+        guarded("upload stream expiry", streamedUploads::expireIdle).run();
+    }
+
+    /** The streamed uploads open on this node (see {@link StreamedUploads}). */
+    StreamedUploads streamedUploads() {
+        return streamedUploads;
     }
 
     /**
@@ -1508,6 +1516,7 @@ public final class CandyboxNode implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        streamedUploads.abortAll();
         ownershipLeases.close();
         if (leaseHeartbeat != null) {
             leaseHeartbeat.shutdownNow();

@@ -43,7 +43,7 @@ All knobs are configurable; pick defaults unless a workload demands otherwise.
 | `bloomBitsPerKey` | 10 | SSTable bloom filter sizing (~1% FPR). |
 | `memtableFlushThresholdBytes` | 4 MiB | Memtable size that triggers a flush to an L0 SSTable. |
 | `syrupRolloverBytes` | 1 GiB | Open Syrup size before rolling to a fresh one. |
-| `maxFrameSizeBytes` | 16 MiB + 64 KiB | Protocol frame cap; oversized/malformed frames are rejected pre-allocation. 64 KiB is reserved for metadata, so the largest single PUT / part / GET frame carries 16 MiB of data. |
+| `maxFrameSizeBytes` | 16 MiB + 64 KiB | Protocol frame cap; oversized/malformed frames are rejected pre-allocation. 64 KiB is reserved for metadata, so the largest single-frame PUT / part / GET carries 16 MiB of data. Larger S3 PUT and part bodies are streamed across frames. |
 | `ownershipLeaseTtlMillis` | 10 s | Partition ownership lease TTL; must be renewed within it. |
 | `leaseRenewIntervalMillis` | 3 s | Lease heartbeat interval; `0` disables the background heartbeat. |
 | `routerCacheTtlMillis` | 5 s | Client partition→owner routing-cache TTL. |
@@ -474,13 +474,26 @@ authentication.
 
 ## Known limitations / deferred work
 
-- **Streaming on the wire (Phase 2.5):** a protocol PUT or GET carries the whole object in one
-  frame (≤ `max.frame.size.bytes`); a larger GET is refused unread with `LimitExceededException`.
-  The S3 gateway serves larger objects (created by multipart upload) by streaming frame-sized range
-  reads, and rejects single PUTs / parts over the frame with `EntityTooLarge`. With the default
-  frame a part may be at most 16 MiB: minio-go / `mc` defaults fit, but clients with larger parts
-  must lower them (e.g. Hadoop S3A `fs.s3a.multipart.size=16M`) or raise `max.frame.size.bytes`
-  on nodes and gateway alike.
+- **Streaming on the wire:** a native protocol GET carries the whole object in one frame
+  (≤ `max.frame.size.bytes`); a larger GET is refused unread with `LimitExceededException`, and the
+  S3 gateway serves larger objects by streaming frame-sized range reads. Uploads are streamed
+  (#248): an S3 PutObject or UploadPart body up to `s3.max-object-bytes` (default 5 GiB) is accepted,
+  and one larger than a frame is forwarded to the key's owner in 4 MiB appends while it is
+  verified, instead of being held in memory. Each such upload holds about 1 MiB of socket buffer
+  plus one 4 MiB append on the gateway, and one 1 MiB chunk on the node; a node keeps at most 256
+  open streams (more get `503 SlowDown`) and aborts one idle for 5 minutes. Both limits are fixed
+  for now. The node's `/metrics` exports `candybox_upload_streams_open`,
+  `candybox_upload_streams_opened_total`, `candybox_upload_streams_expired_total` and
+  `candybox_upload_streams_refused_total`. Each streamed write uses a Syrup ledger of its own, so a
+  multipart upload of large parts creates about one ledger per part (as many as its Syrup
+  rollovers). A client that sends no
+  body bytes for 120 s gets `400 RequestTimeout`. An upload in flight during a partition handover
+  or node restart fails with `503 ServiceUnavailable`, and the client retries it. A signed upload
+  over one frame must send `x-amz-content-sha256` (the AWS SDKs do), and a checksum trailer must
+  be declared in `x-amz-trailer`. **Upgrade order:** upgrade every node before any gateway. An
+  older node drops the connection on the streaming opcodes, so a large upload through a new
+  gateway fails with an error (nothing is stored) until the key's owner is upgraded; uploads that
+  fit in one frame are unaffected. Rolling the gateway back restores the one-frame limit.
 - **No server-side encryption (S3 gateway):** data is stored unencrypted, and the gateway rejects
   SSE requests instead of ignoring them. SSE-S3 / SSE-KMS headers on PutObject, CopyObject and
   CreateMultipartUpload return `501 NotImplemented`. SSE-C headers, an unknown algorithm, or KMS

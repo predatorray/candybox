@@ -249,7 +249,7 @@ class S3LargeObjectTest {
     }
 
     @Test
-    void overRealSocketLargeGetStreamsAndOversizedPutIsRejected() throws Exception {
+    void overRealSocketLargeGetStreamsAndOversizedBodiesAreStreamedOrRejected() throws Exception {
         Properties props = baseProps();
         props.setProperty("s3.bind", "127.0.0.1:0");
         try (S3GatewayServer server = new S3GatewayServer(
@@ -276,13 +276,13 @@ class S3LargeObjectTest {
                 assertThat(bodyOf(raw, split, raw.length)).isEqualTo(object);
             }
 
-            // A chunked PUT with no declared length, pipelined behind a streamed GET: counted and
-            // refused in order, after the GET's body.
+            // A chunked PUT ?acl (a body that is never streamed) with no declared length, pipelined
+            // behind a streamed GET: counted and refused in order, after the GET's body.
             try (java.net.Socket socket = new java.net.Socket("127.0.0.1", server.port())) {
                 socket.setSoTimeout(10_000);
                 java.io.ByteArrayOutputStream req = new java.io.ByteArrayOutputStream();
                 req.writeBytes("GET /big/obj HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                req.writeBytes(("PUT /big/chunked HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                req.writeBytes(("PUT /big/chunked?acl HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
                         + Integer.toHexString(INLINE + 1) + "\r\n").getBytes(StandardCharsets.US_ASCII));
                 req.writeBytes(new byte[INLINE + 1]);
                 req.writeBytes("\r\n0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -295,11 +295,20 @@ class S3LargeObjectTest {
                         .contains("<Code>EntityTooLarge</Code>");
             }
 
+            // A PUT over one frame is streamed (#248), not refused.
+            byte[] huge = random(INLINE + 1, 9);
             var put = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/big/huge"))
+                    .PUT(BodyPublishers.ofByteArray(huge)).build(),
+                    BodyHandlers.ofString());
+            assertThat(put.statusCode()).isEqualTo(200);
+            assertThat(store.getCandy("big", "huge")).isEqualTo(huge);
+
+            // A non-upload body over one frame is still refused.
+            var acl = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/big/huge?acl"))
                     .PUT(BodyPublishers.ofByteArray(new byte[INLINE + 1])).build(),
                     BodyHandlers.ofString());
-            assertThat(put.statusCode()).isEqualTo(400);
-            assertThat(put.body()).contains("<Code>EntityTooLarge</Code>").contains("multipart");
+            assertThat(acl.statusCode()).isEqualTo(400);
+            assertThat(acl.body()).contains("<Code>EntityTooLarge</Code>");
 
             var ok = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/big/fits"))
                     .PUT(BodyPublishers.ofByteArray(new byte[INLINE])).build(),

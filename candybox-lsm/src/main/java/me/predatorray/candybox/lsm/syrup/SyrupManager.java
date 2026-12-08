@@ -78,58 +78,214 @@ public final class SyrupManager implements AutoCloseable {
      * @return the segments written, total length, whole-object CRC, and MD5 (the S3 ETag basis)
      */
     public synchronized SyrupWriteResult writeCandy(InputStream in) {
-        Crc32c.Accumulator whole = new Crc32c.Accumulator();
-        java.security.MessageDigest md5 = ObjectEtag.newMd5();
-        long total = 0;
-        List<SegmentRef> segments = new ArrayList<>();
-
-        long segSyrupId = -1;
-        long segFirst = -1;
-        long segLast = -1;
+        Stream stream = new Stream();
         byte[] buf = new byte[chunkSize];
-
         try {
             int n;
             while ((n = readChunk(in, buf)) > 0) {
-                int entryLength = n + CHUNK_HEADER_BYTES;
-                rollIfNeeded(entryLength);
-
-                long syrupId = currentSyrup.ledgerId();
-                if (syrupId != segSyrupId) {
-                    if (segSyrupId != -1) {
-                        segments.add(new SegmentRef(segSyrupId, segFirst, segLast));
-                    }
-                    segSyrupId = syrupId;
-                    segFirst = -1;
-                }
-
-                int crc = Crc32c.of(buf, 0, n);
-                byte[] entry = new byte[entryLength];
-                entry[0] = (byte) (crc >>> 24);
-                entry[1] = (byte) (crc >>> 16);
-                entry[2] = (byte) (crc >>> 8);
-                entry[3] = (byte) crc;
-                System.arraycopy(buf, 0, entry, CHUNK_HEADER_BYTES, n);
-
-                long entryId = appendOrAbandon(entry);
-                if (segFirst == -1) {
-                    segFirst = entryId;
-                }
-                segLast = entryId;
-                bytesInCurrentSyrup += entryLength;
-
-                whole.update(buf, 0, n);
-                md5.update(buf, 0, n);
-                total += n;
+                append(stream, buf, 0, n);
             }
         } catch (IOException e) {
             throw new StorageException("Failed reading Candy content stream", e);
         }
+        return finish(stream);
+    }
 
-        if (segSyrupId != -1) {
-            segments.add(new SegmentRef(segSyrupId, segFirst, segLast));
+    /**
+     * The state of a Candy written across several calls (a staged, streamed upload): the segments
+     * written so far, the running CRC32C and MD5, and the tail that does not yet fill a chunk. Every
+     * chunk but the last is exactly the chunk size, as a single {@link #writeCandy} lays them out,
+     * so the result reads (and range-reads) like any single-part Candy. Not thread-safe; callers
+     * serialize the calls for one stream.
+     */
+    public static final class Stream {
+        /** A staged stream writes to Syrups of its own (see {@link #newStagedStream}). */
+        private final boolean ownSyrups;
+        private WritableLedger ownSyrup;
+        private long bytesInOwnSyrup;
+        private final Crc32c.Accumulator whole = new Crc32c.Accumulator();
+        private final java.security.MessageDigest md5 = ObjectEtag.newMd5();
+        private final List<SegmentRef> segments = new ArrayList<>();
+        private long total;
+        private long segSyrupId = -1;
+        private long segFirst = -1;
+        private long segLast = -1;
+        private byte[] tail;
+        private int tailLength;
+        private boolean finished;
+
+        /** A stream that shares the open Syrup with other writes ({@link #writeCandy}). */
+        public Stream() {
+            this(false);
         }
-        return new SyrupWriteResult(segments, total, whole.value(), ObjectEtag.toHex(md5.digest()));
+
+        private Stream(boolean ownSyrups) {
+            this.ownSyrups = ownSyrups;
+        }
+
+        /** Bytes accepted so far, including the buffered tail. */
+        public long length() {
+            return total + tailLength;
+        }
+
+        /** The Syrups this stream has written chunks into so far. */
+        public java.util.Set<Long> syrupIds() {
+            java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
+            for (SegmentRef seg : segments) {
+                ids.add(seg.syrupId());
+            }
+            if (segSyrupId != -1) {
+                ids.add(segSyrupId);
+            }
+            return ids;
+        }
+    }
+
+    /**
+     * A stream for a staged write whose bytes arrive over many calls, interleaved with other
+     * writes. It writes to Syrups of its own (rolled at the same size cap) rather than the shared
+     * open Syrup, so its chunks stay contiguous: it has one segment per Syrup it fills, however
+     * many appends it took, exactly like a {@link #writeCandy}. (Sharing the open Syrup would split
+     * it at every interleaved write, and a multipart locator of such parts could outgrow the
+     * locator cap.) The cost is one Syrup ledger per open staged write. {@link #finish} or
+     * {@link #release} closes it.
+     */
+    public Stream newStagedStream() {
+        return new Stream(true);
+    }
+
+    /**
+     * Closes a stream's own Syrup without finishing it (an abandoned staged write); its bytes stay
+     * in the ledger for GC. Idempotent; a no-op for a stream sharing the open Syrup.
+     */
+    public synchronized void release(Stream stream) {
+        stream.finished = true;
+        stream.tail = null;
+        closeOwnSyrup(stream);
+    }
+
+    private static void closeOwnSyrup(Stream stream) {
+        if (stream.ownSyrup != null) {
+            WritableLedger ledger = stream.ownSyrup;
+            stream.ownSyrup = null;
+            try {
+                ledger.close();
+            } catch (RuntimeException ignored) {
+                // Already fenced or failed: nothing more is written to it either way.
+            }
+        }
+    }
+
+    /**
+     * Appends {@code len} bytes to {@code stream}: whole chunks go to Syrups now, and a remainder
+     * shorter than a chunk is buffered (at most one chunk per stream) until more bytes or
+     * {@link #finish} arrive.
+     */
+    public synchronized void append(Stream stream, byte[] data, int off, int len) {
+        if (stream.finished) {
+            throw new IllegalStateException("Stream already finished");
+        }
+        if (stream.tail == null) {
+            stream.tail = new byte[chunkSize];
+        }
+        int pos = off;
+        int end = off + len;
+        while (pos < end) {
+            int n = Math.min(chunkSize - stream.tailLength, end - pos);
+            System.arraycopy(data, pos, stream.tail, stream.tailLength, n);
+            stream.tailLength += n;
+            pos += n;
+            if (stream.tailLength == chunkSize) {
+                writeChunk(stream, stream.tail, chunkSize);
+                stream.tailLength = 0;
+            }
+        }
+    }
+
+    /** Writes the buffered tail (if any) as the last chunk and returns the whole Candy's result. */
+    public synchronized SyrupWriteResult finish(Stream stream) {
+        if (stream.finished) {
+            throw new IllegalStateException("Stream already finished");
+        }
+        if (stream.tailLength > 0) {
+            writeChunk(stream, stream.tail, stream.tailLength);
+            stream.tailLength = 0;
+        }
+        stream.finished = true;
+        stream.tail = null;
+        closeOwnSyrup(stream);
+        if (stream.segSyrupId != -1) {
+            stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst, stream.segLast));
+            stream.segSyrupId = -1;
+        }
+        return new SyrupWriteResult(List.copyOf(stream.segments), stream.total,
+                stream.whole.value(), ObjectEtag.toHex(stream.md5.digest()));
+    }
+
+    private void writeChunk(Stream stream, byte[] buf, int n) {
+        int entryLength = n + CHUNK_HEADER_BYTES;
+        WritableLedger target;
+        if (stream.ownSyrups) {
+            if (stream.ownSyrup != null && stream.bytesInOwnSyrup > 0
+                    && stream.bytesInOwnSyrup + entryLength > rolloverBytes) {
+                closeOwnSyrup(stream);
+            }
+            if (stream.ownSyrup == null) {
+                stream.ownSyrup = ledgerStore.createLedger(syrupConfig);
+                stream.bytesInOwnSyrup = 0;
+                onSyrupCreated.accept(stream.ownSyrup.ledgerId());
+            }
+            target = stream.ownSyrup;
+        } else {
+            rollIfNeeded(entryLength);
+            target = currentSyrup;
+        }
+
+        long syrupId = target.ledgerId();
+        if (syrupId != stream.segSyrupId) {
+            if (stream.segSyrupId != -1) {
+                stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst,
+                        stream.segLast));
+            }
+            stream.segSyrupId = syrupId;
+            stream.segFirst = -1;
+        }
+
+        int crc = Crc32c.of(buf, 0, n);
+        byte[] entry = new byte[entryLength];
+        entry[0] = (byte) (crc >>> 24);
+        entry[1] = (byte) (crc >>> 16);
+        entry[2] = (byte) (crc >>> 8);
+        entry[3] = (byte) crc;
+        System.arraycopy(buf, 0, entry, CHUNK_HEADER_BYTES, n);
+
+        long entryId;
+        if (stream.ownSyrups) {
+            try {
+                entryId = target.append(entry);
+            } catch (RuntimeException e) {
+                closeOwnSyrup(stream); // the staged write fails; its partial chunks are orphans
+                throw e;
+            }
+            stream.bytesInOwnSyrup += entryLength;
+        } else {
+            entryId = appendOrAbandon(entry);
+            bytesInCurrentSyrup += entryLength;
+        }
+        if (stream.segFirst == -1) {
+            stream.segFirst = entryId;
+        } else if (entryId != stream.segLast + 1) {
+            // Another Candy's chunks went into the same Syrup in between (a staged stream shares
+            // the open Syrup with other writes): close the segment and start a new one.
+            stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst,
+                    stream.segLast));
+            stream.segFirst = entryId;
+        }
+        stream.segLast = entryId;
+
+        stream.whole.update(buf, 0, n);
+        stream.md5.update(buf, 0, n);
+        stream.total += n;
     }
 
     /**

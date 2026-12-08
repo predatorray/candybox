@@ -61,6 +61,21 @@ public enum Opcode {
     /** Finalizes a cross-partition rename: LWW-conditioned delete of the source key. */
     COMPLETE_RENAME(49),
 
+    /**
+     * Opens a streamed upload (a single PUT or one multipart part too large for one frame) on the
+     * key's owner; the response names the stream. Added in 0.2 (#248): a node that predates
+     * streaming does not know these opcodes and drops the connection, so a streamed upload fails
+     * there rather than being misread. Small bodies keep using {@link #PUT_CANDY} /
+     * {@link #UPLOAD_PART}.
+     */
+    STREAM_BEGIN(63),
+    /** Appends the next bytes (at an explicit offset) to an open stream. */
+    STREAM_APPEND(64),
+    /** Publishes an open stream as its Candy or part; nothing is visible before it. */
+    STREAM_COMMIT(65),
+    /** Abandons an open stream; its bytes become garbage. */
+    STREAM_ABORT(66),
+
     /** Selects the SASL mechanism for this connection; must precede {@link #SASL_AUTHENTICATE}. */
     SASL_HANDSHAKE(50),
     /** One step of the SASL exchange: an opaque, mechanism-defined client token. */
@@ -99,7 +114,9 @@ public enum Opcode {
     RESPONSE_BOX_ACL(56),
     RESPONSE_CANDY_ACL(57),
     /** The relay token (and source HLC) for a cross-partition zero-copy put. */
-    RESPONSE_CANDY_LOCATOR(58);
+    RESPONSE_CANDY_LOCATOR(58),
+    /** The id of a stream opened by {@link #STREAM_BEGIN}. */
+    RESPONSE_STREAM_BEGIN(67);
 
     private final int code;
 

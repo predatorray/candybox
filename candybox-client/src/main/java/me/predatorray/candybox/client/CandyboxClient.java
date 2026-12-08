@@ -506,6 +506,163 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         throw mapUnexpected(response, box, key);
     }
 
+    // ---- streamed uploads (#248) ---------------------------------------------------------------
+
+    /** Bytes sent per streamed-upload append frame (capped by what fits in one frame). */
+    public static final int STREAM_CHUNK_BYTES = 4 << 20;
+    /**
+     * A streamed upload sends what it has after this long even if the frame is not full, so a slow
+     * source still reaches the node well within its idle timeout.
+     */
+    static final long STREAM_FLUSH_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    private static final String UNKNOWN_STREAM = "UnknownStream";
+
+    /**
+     * Streamed put: sends {@code data} to the key's owner in frames of at most
+     * {@link #STREAM_CHUNK_BYTES} (a stream begin, appends, a commit), so the object may be larger
+     * than one protocol frame and is never held in memory whole. The owner writes each append to
+     * Syrups as it arrives and publishes the Candy, evaluating {@code precondition}, only at the
+     * commit, which follows the end of {@code data}: a {@code RuntimeException} thrown while reading
+     * {@code data} (for example a failed checksum) aborts the upload and publishes nothing.
+     *
+     * <p>Needs nodes that support streamed uploads (0.2+); an older node drops the connection at
+     * the first stream frame, so the upload fails without writing anything. A stream lost to an
+     * ownership change, a node restart or the idle timeout fails with {@link NotOwnerException}
+     * (retriable by restarting the upload).
+     */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition) {
+        putCandyStream(box, key, data, contentType, userMetadata, idempotencyToken, owner, grants,
+                precondition, STREAM_CHUNK_BYTES);
+    }
+
+    /**
+     * {@link #putCandyStream(String, String, InputStream, String, Map, String, String, List,
+     * CandyPrecondition)} sending at most {@code chunkBytes} per frame, which must fit in the
+     * nodes' (and this client's) frame size less {@link Message#INLINE_DATA_OVERHEAD_BYTES}.
+     */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               int chunkBytes) {
+        putCandyStream(box, key, data, contentType, userMetadata, ObjectHeaders.EMPTY,
+                idempotencyToken, owner, grants, precondition, chunkBytes);
+    }
+
+    /** Streamed put also storing the standard object {@code headers} (see {@code putCandy}). */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers,
+                               String idempotencyToken, String owner, List<String> grants,
+                               CandyPrecondition precondition, int chunkBytes) {
+        CandyKey candyKey = CandyKey.of(key);
+        Validation.checkCandyKey(candyKey, limits);
+        Validation.checkUserMetadata(userMetadata, limits);
+        ObjectHeaders.orEmpty(headers).validate();
+        Message response = stream(box, candyKey.value(), Message.StreamBeginRequest.put(
+                BoxName.of(box).value(), candyKey.value(), contentType, userMetadata, headers,
+                idempotencyToken, owner, grants, precondition), data, chunkBytes);
+        expectOk(response);
+    }
+
+    /**
+     * Streamed {@link #uploadPart}: like {@link #putCandyStream}, for one part of a multipart
+     * upload, so a part may be larger than one protocol frame.
+     */
+    public PartUploadInfo uploadPartStream(String box, String key, String uploadId, int partNumber,
+                                           InputStream data) {
+        return uploadPartStream(box, key, uploadId, partNumber, data, STREAM_CHUNK_BYTES);
+    }
+
+    /** {@link #uploadPartStream(String, String, String, int, InputStream)} with a frame budget. */
+    public PartUploadInfo uploadPartStream(String box, String key, String uploadId, int partNumber,
+                                           InputStream data, int chunkBytes) {
+        CandyKey candyKey = CandyKey.of(key);
+        Validation.checkCandyKey(candyKey, limits);
+        Message response = stream(box, candyKey.value(), Message.StreamBeginRequest.part(
+                BoxName.of(box).value(), candyKey.value(), uploadId, partNumber), data, chunkBytes);
+        if (response instanceof Message.UploadPartResponse up) {
+            return new PartUploadInfo(partNumber, up.crc32c(), up.partLength(), up.md5Hex());
+        }
+        throw mapUnexpected(response, box, key);
+    }
+
+    /** Begins, appends and commits one stream; aborts it (best effort) on any failure. */
+    private Message stream(String box, String key, Message.StreamBeginRequest begin,
+                           InputStream data, int chunkBytes) {
+        if (chunkBytes < 1) {
+            throw new IllegalArgumentException("chunkBytes must be positive");
+        }
+        String boxName = begin.box();
+        int partition = partitionFor(box, key);
+        Message opened = callPartition(box, partition, begin);
+        if (!(opened instanceof Message.StreamBeginResponse started)) {
+            throw mapUnexpected(opened, box, key);
+        }
+        String streamId = started.streamId();
+        boolean committed = false;
+        try {
+            long offset = 0;
+            byte[] chunk;
+            while ((chunk = readChunk(data, chunkBytes, STREAM_FLUSH_NANOS)) != null) {
+                Message appended = callPartition(box, partition,
+                        new Message.StreamAppendRequest(boxName, key, streamId, offset, chunk));
+                if (!(appended instanceof Message.OkResponse)) {
+                    throw mapStreamFailure(appended, box, key);
+                }
+                offset += chunk.length;
+            }
+            committed = true; // a failed commit has already ended the stream on the node
+            Message done = callPartition(box, partition,
+                    new Message.StreamCommitRequest(boxName, key, streamId, offset));
+            if (done instanceof Message.ErrorResponse) {
+                throw mapStreamFailure(done, box, key);
+            }
+            return done;
+        } finally {
+            if (!committed) {
+                try {
+                    callPartition(box, partition,
+                            new Message.StreamAbortRequest(boxName, key, streamId));
+                } catch (RuntimeException ignored) {
+                    // The node also aborts streams that go idle.
+                }
+            }
+        }
+    }
+
+    private CandyboxException mapStreamFailure(Message response, String box, String key) {
+        if (response instanceof Message.ErrorResponse err && UNKNOWN_STREAM.equals(err.errorType())) {
+            return new NotOwnerException(err.message());
+        }
+        return mapUnexpected(response, box, key);
+    }
+
+    /**
+     * The next up to {@code max} bytes of {@code in}, or null at EOF; fewer once {@code flushNanos}
+     * have passed with some bytes read (a slow source).
+     */
+    static byte[] readChunk(InputStream in, int max, long flushNanos) {
+        byte[] buf = new byte[max];
+        int off = 0;
+        long deadline = System.nanoTime() + flushNanos;
+        try {
+            while (off < max && (off == 0 || System.nanoTime() - deadline < 0)) {
+                int r = in.read(buf, off, max - off);
+                if (r < 0) {
+                    break;
+                }
+                off += r;
+            }
+        } catch (IOException e) {
+            throw new StorageException("Failed reading the upload stream", e);
+        }
+        if (off == 0) {
+            return null;
+        }
+        return off == max ? buf : java.util.Arrays.copyOf(buf, off);
+    }
+
     /**
      * Materializes the multipart upload at its target key. {@code parts} enumerates every uploaded
      * part in ascending {@code partNumber} order, paired with the CRC32C returned by the matching
