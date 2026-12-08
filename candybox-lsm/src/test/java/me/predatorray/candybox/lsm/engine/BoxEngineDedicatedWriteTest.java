@@ -333,6 +333,18 @@ class BoxEngineDedicatedWriteTest {
     }
 
     @Test
+    void aStreamFailingBeforeTheThresholdWritesNothing() {
+        engine.putCandy(CandyKey.of("first"), random(5, 1), null, Map.of(), null);
+        int ledgers = store.listLedgers().size();
+        PausingStream in = new PausingStream(random(10 * CHUNK, 12), 2 * CHUNK);
+        in.release(true);
+        assertThatThrownBy(() -> engine.putCandy(CandyKey.of("big"), in, null, Map.of(), null,
+                ObjectAcl.NONE, CandyPrecondition.NONE)).isInstanceOf(StorageException.class);
+        assertThat(store.listLedgers()).hasSize(ledgers);
+        assertThat(engine.openStagedWrites()).isZero();
+    }
+
+    @Test
     void anOversizedBodyFailsWithoutPublishing() {
         byte[] huge = random(4_096 + 1, 9);
         assertThatThrownBy(() -> engine.putCandy(CandyKey.of("huge"), huge, null, Map.of(), null))
