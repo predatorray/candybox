@@ -420,6 +420,85 @@ Changing grants and deleting then re-creating a bucket are both subject to these
 avoids them. Deleting and re-creating has one extra effect: the previous owner's access can
 briefly extend to the new bucket of the same name.
 
+### S3 temporary credentials (STS)
+
+With SigV4 enabled (`s3.auth.enabled=true`, access keys as `s3.key.<id>.secret` /
+`s3.key.<id>.principal` in `auth.credentials.file`), the gateway can also issue and accept
+temporary credentials, the way MinIO serves STS on its S3 port:
+
+```properties
+# gateway properties
+s3.sts.enabled=true                    # default false; requires s3.auth.enabled=true
+s3.sts.max-duration-seconds=43200      # DurationSeconds cap, 900..129600 (default 12 h)
+
+# credentials file (the same file on every gateway replica)
+s3.sts.key.k1=<base64 of >= 32 random bytes, e.g. `openssl rand -base64 32`>
+s3.sts.active-key=k1                   # set it explicitly; required once several keys exist
+```
+
+Env overrides follow the usual rule (`CANDYBOX_S3_STS_ENABLED`, `CANDYBOX_S3_STS_MAX_DURATION_SECONDS`).
+The gateway refuses to start with `s3.sts.enabled=true` unless authentication is on and an active
+key is configured. The `s3.sts.*` entries are validated separately from the rest of the file. An
+invalid section is logged at WARN and counted in `candybox_s3_gateway_credential_load_errors_total`
+on the gateway's `/metrics`. Examples are bad base64, a key shorter than 32 bytes, an undefined
+`s3.sts.active-key`, or several keys with no active key. The gateway then keeps the session-token
+keys it last loaded (none at startup), while SASL users and `s3.key.*` changes in the same file
+still apply. A failed reload of the whole file increments the same counter.
+
+- **Endpoint.** `POST /` with a form body, SigV4-signed with credential scope service `sts`
+  (what the AWS SDK STS clients send). `AssumeRole` and `GetSessionToken` are supported; they return
+  `AccessKeyId` (`ASIA…`), `SecretAccessKey`, `SessionToken` and `Expiration`. `DurationSeconds`
+  must be between 900 and `s3.sts.max-duration-seconds` (default 3600).
+  `AssumeRoleWithWebIdentity`, `AssumeRoleWithSAML`, `GetCallerIdentity` and the other actions
+  return `InvalidAction`.
+- **Identity.** A session acts as exactly the principal of the long-term key that requested it.
+  `RoleArn` and `RoleSessionName` are validated and echoed but grant nothing (there are no role
+  mappings). Session policies (`Policy`, `PolicyArns`) and MFA parameters are rejected with
+  `InvalidParameterValue` rather than ignored. Session credentials cannot call STS themselves, so a
+  session cannot extend itself.
+- **Use.** Clients send the token as `x-amz-security-token` (header-signed requests, including
+  streamed uploads) or `X-Amz-Security-Token` (presigned URLs). A token sent as a header must be
+  listed in `SignedHeaders`, which the AWS SDKs always do; otherwise the request is `403 AccessDenied`. A token that is malformed, altered,
+  sealed under an unknown key, or paired with another access key is `400 InvalidToken`; an expired
+  one is `400 ExpiredToken`.
+- **No shared state.** The token is the credential itself, encrypted and authenticated with
+  AES-256-GCM under the active key; any replica with the same credentials file verifies it, and
+  nothing is stored in ZooKeeper or BookKeeper.
+- **Revocation.** Sessions end at their expiration. The following revoke every session derived
+  from a parent `s3.key.<id>` as soon as the credentials file reloads (about a second):
+  - deleting the parent key;
+  - changing its principal;
+  - rotating its secret in place (same access key id, new `secret`). The token seals a keyed
+    fingerprint of the parent secret, compared in constant time.
+
+  Restoring the exact previous entry restores the parent's unexpired sessions. Removing an
+  `s3.sts.key.<id>` revokes every session sealed under it. There is no per-session revocation list.
+  If a long-term secret leaks, rotate or delete it: either one ends every session minted with it.
+- **Key rotation.**
+  1. Pin the current key explicitly (`s3.sts.active-key=k1`) on every replica.
+  2. Add `s3.sts.key.k2` everywhere.
+  3. Set `s3.sts.active-key=k2` everywhere.
+  4. Remove `k1` once `s3.sts.max-duration-seconds` has passed.
+
+  When a key is added without `s3.sts.active-key`, the previously active key stays active, so
+  issuance does not stop mid-rotation. Each token uses a random 96-bit AES-GCM nonce, so a single
+  key must seal far fewer than 2^32 tokens. Rotate the active key periodically, for example
+  monthly, which keeps every key well inside that bound. Keep the credentials file as protected as
+  the S3 secrets in it.
+- **Transport.** The STS response carries a secret key, so serve the gateway over TLS
+  (`tls.enabled=true`) or behind a TLS-terminating load balancer.
+- **Upgrade order.**
+  - Upgrade every gateway replica before enabling STS. An older gateway does not understand session
+    tokens and answers `InvalidAccessKeyId`.
+  - Enable STS, with the same keys, on every replica before handing out tokens. A replica with STS
+    off answers `400 InvalidToken` for any session token.
+  - Behaviour change, even with STS off (the default): a request signed with a long-term key that
+    also carries `x-amz-security-token` now fails with `400 InvalidToken`. Older gateways ignored
+    the header. Clients that leave a stale `AWS_SESSION_TOKEN` in their environment must drop it.
+  - Turning STS off, or rolling back, invalidates all outstanding sessions.
+- Session tokens, secrets and key material are never logged; the gateway logs only the issued
+  access key id, principal, parent key id and expiration.
+
 ### Candybox → ZooKeeper
 
 ```properties

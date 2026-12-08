@@ -31,6 +31,7 @@ The gateway supports path-style addressing only.
 | `x-amz-meta-*` user metadata; stored `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`; GET/HEAD `response-*` overrides; MD5-based ETags (see below) | GetObjectAttributes, `x-amz-website-redirect-location` |
 | Upload integrity: `Content-MD5` verified on every request body; `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` verified and echoed on PutObject / UploadPart | Stored checksums on GET / HEAD (`x-amz-checksum-mode`), multipart `Checksum*` fields (see below) |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
+| Temporary credentials (opt-in `s3.sts.enabled`): STS `AssumeRole` / `GetSessionToken` on `POST /`, `x-amz-security-token` on header-signed, streamed and presigned requests | STS session policies, role mappings, `AssumeRoleWithWebIdentity` / SAML, `GetCallerIdentity` |
 
 SigV4 verification canonicalizes the request path and query from their decoded
 values (AWS `UriEncode`), so a client that sends a less-encoded wire form, such as
@@ -45,6 +46,17 @@ request's path. As on AWS, a client that signs the path without `UriEncode`-ing 
 `SignatureDoesNotMatch`. ceph/s3-tests uses botocore,
 which already sends fully encoded URIs, so the allowlist does not exercise these
 wire forms; the gateway unit tests do.
+
+Temporary credentials are off in the CI stack and are not exercised by ceph/s3-tests
+(its STS tests need IAM roles and policies and are not in the allowlist). They are covered by the gateway unit tests
+(`S3StsTest`, `S3StsServerTest`, `S3SessionTokensTest`) and by `AwsSdkV1StsIT`, which runs the
+Apache Paimon MinIO fixture's flow: the AWS SDK v1 STS client calls `AssumeRole` on the S3
+endpoint, then an S3 client signs header and presigned requests with the session credentials. A
+session acts as its caller's own principal; session policies (`Policy`, `PolicyArns`) are
+rejected rather than ignored. STS requests must be signed for the gateway's region (`s3.region`);
+clients that sign with an arbitrary region need #240. See
+[OPERATIONS.md](../../OPERATIONS.md#s3-temporary-credentials-sts) for configuration, revocation and
+key rotation.
 
 A PutObject or UploadPart body larger than one node frame (16 MiB by default) is
 streamed to the key's owner in 4 MiB appends while the gateway verifies it, and the

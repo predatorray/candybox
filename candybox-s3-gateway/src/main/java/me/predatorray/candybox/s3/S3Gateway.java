@@ -37,6 +37,11 @@ public final class S3Gateway implements AutoCloseable {
         server.start();
     }
 
+    /** Failed credentials-file reloads and rejected {@code s3.sts.*} sections since start. */
+    public long credentialLoadErrors() {
+        return server.credentialLoadErrors();
+    }
+
     /** The actual bound port (useful when configured with port 0). */
     public int port() {
         return server.port();

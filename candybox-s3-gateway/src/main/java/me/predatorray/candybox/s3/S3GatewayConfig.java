@@ -43,6 +43,9 @@ public final class S3GatewayConfig {
     /** Default single-PUT / part ceiling: 5 GiB, further capped by what fits in one node frame. */
     public static final long DEFAULT_MAX_OBJECT_BYTES = 5L * 1024 * 1024 * 1024;
 
+    /** Default cap on STS session lifetime: 12 hours, AWS's AssumeRole maximum. */
+    public static final int DEFAULT_STS_MAX_DURATION_SECONDS = 43_200;
+
     private static final String ENV_PREFIX = "CANDYBOX_";
 
     private final String bindHost;
@@ -64,6 +67,8 @@ public final class S3GatewayConfig {
     private final SecurityConfig security;
     private final boolean s3AuthEnabled;
     private final boolean s3AllowAnonymous;
+    private final boolean s3StsEnabled;
+    private final int s3StsMaxDurationSeconds;
 
     private S3GatewayConfig(Builder b) {
         this.bindHost = b.bindHost;
@@ -85,6 +90,8 @@ public final class S3GatewayConfig {
         this.security = b.security;
         this.s3AuthEnabled = b.s3AuthEnabled;
         this.s3AllowAnonymous = b.s3AllowAnonymous;
+        this.s3StsEnabled = b.s3StsEnabled;
+        this.s3StsMaxDurationSeconds = b.s3StsMaxDurationSeconds;
     }
 
     public static S3GatewayConfig load(Path propertiesFile) {
@@ -125,6 +132,9 @@ public final class S3GatewayConfig {
                 .s3AuthEnabled(r.get("s3.auth.enabled").map(Boolean::parseBoolean).orElse(false))
                 .s3AllowAnonymous(r.get("s3.auth.allow-anonymous").map(Boolean::parseBoolean)
                         .orElse(true))
+                .s3StsEnabled(r.get("s3.sts.enabled").map(Boolean::parseBoolean).orElse(false))
+                .s3StsMaxDurationSeconds(r.getInt("s3.sts.max-duration-seconds")
+                        .orElse(DEFAULT_STS_MAX_DURATION_SECONDS))
                 .build();
     }
 
@@ -228,6 +238,16 @@ public final class S3GatewayConfig {
         return s3AllowAnonymous;
     }
 
+    /** Temporary credentials: the STS endpoint on {@code POST /} and session-token verification. */
+    public boolean s3StsEnabled() {
+        return s3StsEnabled;
+    }
+
+    /** The longest {@code DurationSeconds} an STS call may request (and the session lifetime cap). */
+    public int s3StsMaxDurationSeconds() {
+        return s3StsMaxDurationSeconds;
+    }
+
     private record HostPort(String host, int port) {
         static HostPort parse(String value, int defaultPort) {
             int colon = value.lastIndexOf(':');
@@ -284,6 +304,8 @@ public final class S3GatewayConfig {
         private SecurityConfig security = SecurityConfig.disabled();
         private boolean s3AuthEnabled = false;
         private boolean s3AllowAnonymous = true;
+        private boolean s3StsEnabled = false;
+        private int s3StsMaxDurationSeconds = DEFAULT_STS_MAX_DURATION_SECONDS;
         private int workerThreads = 8;
         private long routerCacheTtlMillis = 5_000L;
         private int clientConnectionsPerNode = 4;
@@ -390,6 +412,20 @@ public final class S3GatewayConfig {
 
         Builder s3AllowAnonymous(boolean v) {
             this.s3AllowAnonymous = v;
+            return this;
+        }
+
+        Builder s3StsEnabled(boolean v) {
+            this.s3StsEnabled = v;
+            return this;
+        }
+
+        Builder s3StsMaxDurationSeconds(int v) {
+            if (v < 900 || v > 129_600) {
+                throw new IllegalArgumentException(
+                        "s3.sts.max-duration-seconds must be between 900 and 129600");
+            }
+            this.s3StsMaxDurationSeconds = v;
             return this;
         }
 

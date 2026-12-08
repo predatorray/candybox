@@ -122,6 +122,13 @@
             <version>1.12.797</version>
             <scope>test</scope>
         </dependency>
+        <!-- Its STS client drives the gateway's AssumeRole endpoint (AwsSdkV1StsIT). -->
+        <dependency>
+            <groupId>com.amazonaws</groupId>
+            <artifactId>aws-java-sdk-sts</artifactId>
+            <version>1.12.797</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

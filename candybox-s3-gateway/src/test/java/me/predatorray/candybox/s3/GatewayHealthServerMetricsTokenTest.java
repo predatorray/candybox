@@ -45,6 +45,16 @@ class GatewayHealthServerMetricsTokenTest {
         }
     }
 
+    @Test
+    void metricsExportCredentialLoadErrors() throws Exception {
+        try (GatewayHealthServer server = new GatewayHealthServer(0, () -> true, null, () -> 3L)) {
+            server.start();
+            assertThat(get(server, "/metrics", null).body())
+                    .contains("# TYPE candybox_s3_gateway_credential_load_errors_total counter")
+                    .contains("candybox_s3_gateway_credential_load_errors_total 3");
+        }
+    }
+
     private HttpResponse<String> get(GatewayHealthServer server, String path, String auth)
             throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(
