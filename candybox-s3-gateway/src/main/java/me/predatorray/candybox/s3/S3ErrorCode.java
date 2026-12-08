@@ -28,6 +28,8 @@ enum S3ErrorCode {
             "The request signature we calculated does not match the signature you provided."),
     REQUEST_TIME_TOO_SKEWED(403, "RequestTimeTooSkewed",
             "The difference between the request time and the server's time is too large."),
+    INVALID_TOKEN(400, "InvalidToken", "The provided token is malformed or otherwise invalid."),
+    EXPIRED_TOKEN(400, "ExpiredToken", "The provided token has expired."),
     AUTHORIZATION_REGION_MISMATCH(400, "AuthorizationHeaderMalformed",
             "The authorization header is malformed; the region is wrong."),
     X_AMZ_CONTENT_SHA256_MISMATCH(400, "XAmzContentSHA256Mismatch",

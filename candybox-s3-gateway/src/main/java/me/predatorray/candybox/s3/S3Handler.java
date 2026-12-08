@@ -89,6 +89,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     private final S3GatewayConfig config;
     private final S3Authenticator authenticator;
     private final S3AccessControl access;
+    /** The STS endpoint on {@code POST /}, or {@code null} when temporary credentials are off. */
+    private final S3Sts sts;
 
     // Per-connection state, touched only from this handler's executor. HTTP/1.1 responses must go
     // out in request order, so requests that arrive while a GET body is streaming wait here.
@@ -108,6 +110,12 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     S3Handler(CandyStore store, S3GatewayConfig config, S3Authenticator authenticator,
               S3AccessControl access) {
+        this(store, config, authenticator, access, null);
+    }
+
+    S3Handler(CandyStore store, S3GatewayConfig config, S3Authenticator authenticator,
+              S3AccessControl access, S3Sts sts) {
+        this.sts = sts;
         this.store = store;
         this.config = config;
         this.authenticator = authenticator;
@@ -211,6 +219,16 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
         try {
             checkRequestTarget(request.uri());
+            if (sts != null && uploadBody == null && S3Sts.isStsRequest(method, parts.bucket())) {
+                S3Sts.Response response = sts.handle(request, requestId);
+                FullHttpResponse r = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                        HttpResponseStatus.valueOf(response.status()),
+                        Unpooled.copiedBuffer(response.xml(), StandardCharsets.UTF_8));
+                r.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/xml");
+                r.headers().set(HttpHeaderNames.CACHE_CONTROL, "no-store");
+                send(ctx, request, r, requestId);
+                return;
+            }
             Set<String> queryNames = queryNames(decoder, method, parts);
             if (uploadBody != null && request.headers().contains("Authorization")
                     && request.headers().get("x-amz-content-sha256") == null) {
