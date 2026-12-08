@@ -869,7 +869,15 @@ same-bucket copies. A request carrying an S3 subresource query parameter
 that the gateway does not implement (for example `?tagging` or `?policy`) is rejected with
 `501 NotImplemented`; it never falls through to the plain object or bucket operation. With
 authentication enabled it verifies SigV4 header and presigned requests and enforces bucket and
-object ACLs. It rejects uploads whose `Content-MD5` or `x-amz-checksum-*` value does not match
+object ACLs. Optionally (`s3.sts.enabled`) it serves STS `AssumeRole` and `GetSessionToken` on
+`POST /` and accepts the resulting temporary credentials (`x-amz-security-token`, header or
+presigned). The session token is self-contained: the session's secret, principal, parent access
+key and expiry sealed with AES-256-GCM under a cluster key shared by all gateway replicas through
+the credentials file, so no session state is stored. A session carries exactly its parent key's
+principal, cannot call STS itself, ends at its expiry, and is revoked when its parent key is
+removed, re-mapped or given a new secret (the token seals a keyed fingerprint of the parent
+secret), or when its sealing key is removed; session policies, role mappings and
+web-identity federation are not implemented. It rejects uploads whose `Content-MD5` or `x-amz-checksum-*` value does not match
 the received body, before storing anything. Only per-part CRC32C is kept with an object, so
 request checksums are not returned on later reads. Native TCP supports SASL PLAIN over
 TLS and SCRAM-SHA-256. The admin API supports HTTPS and bearer-token protection for its JSON

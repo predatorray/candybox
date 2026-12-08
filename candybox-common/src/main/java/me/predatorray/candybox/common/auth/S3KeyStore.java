@@ -22,4 +22,9 @@ import java.util.Optional;
 public interface S3KeyStore {
 
     Optional<S3Key> s3Key(String accessKeyId);
+
+    /** The keys that seal and open S3 session tokens (temporary credentials); none by default. */
+    default SessionTokenKeys sessionTokenKeys() {
+        return SessionTokenKeys.NONE;
+    }
 }
