@@ -168,6 +168,75 @@ final class S3RequestXml {
         }
     }
 
+    /** One parsed {@code <Tag>} of a PutObjectTagging body, in document order. */
+    record TagEntry(String key, String value) {
+    }
+
+    /**
+     * Parses a {@code <Tagging><TagSet><Tag><Key/><Value/></Tag>...</TagSet></Tagging>} body into
+     * its tags, in document order (duplicates are kept, for the caller to reject). A {@code <Tag>}
+     * without a {@code <Key>}, a body that is not well-formed or whose root is not {@code Tagging}
+     * is {@link S3ErrorCode#MALFORMED_XML}. A missing {@code <Value>} is the empty value.
+     */
+    static List<TagEntry> parseTagging(byte[] body) {
+        List<TagEntry> tags = new ArrayList<>();
+        XMLStreamReader reader = null;
+        try {
+            reader = INPUT_FACTORY.createXMLStreamReader(new ByteArrayInputStream(body));
+            boolean sawRoot = false;
+            boolean inTag = false;
+            String key = null;
+            String value = null;
+            while (reader.hasNext()) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.START_ELEMENT) {
+                    String name = reader.getLocalName();
+                    if (!sawRoot) {
+                        if (!"Tagging".equals(name)) {
+                            throw new S3Exception(S3ErrorCode.MALFORMED_XML,
+                                    "The root element must be Tagging");
+                        }
+                        sawRoot = true;
+                        continue;
+                    }
+                    switch (name) {
+                        case "Tag" -> {
+                            inTag = true;
+                            key = null;
+                            value = null;
+                        }
+                        case "Key" -> {
+                            if (inTag) {
+                                key = reader.getElementText();
+                            }
+                        }
+                        case "Value" -> {
+                            if (inTag) {
+                                value = reader.getElementText();
+                            }
+                        }
+                        default -> { /* TagSet and unknown elements: descend/ignore. */ }
+                    }
+                } else if (event == XMLStreamConstants.END_ELEMENT
+                        && "Tag".equals(reader.getLocalName())) {
+                    if (key == null) {
+                        throw new S3Exception(S3ErrorCode.MALFORMED_XML, "<Tag> missing Key");
+                    }
+                    tags.add(new TagEntry(key, value == null ? "" : value));
+                    inTag = false;
+                }
+            }
+            if (!sawRoot) {
+                throw new S3Exception(S3ErrorCode.MALFORMED_XML, "Empty Tagging body");
+            }
+            return tags;
+        } catch (XMLStreamException e) {
+            throw new S3Exception(S3ErrorCode.MALFORMED_XML, "Malformed Tagging body", e);
+        } finally {
+            closeQuietly(reader);
+        }
+    }
+
     /** One parsed {@code <Grant>}: group-URI XOR canonical-id grantee plus the permission name. */
     record AclGrant(String groupUri, String canonicalId, String permission) {
     }

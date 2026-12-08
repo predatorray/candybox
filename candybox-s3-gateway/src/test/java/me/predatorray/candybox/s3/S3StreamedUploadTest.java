@@ -105,6 +105,7 @@ class S3StreamedUploadTest {
                     .header("Cache-Control", "max-age=60")
                     .header("Content-Disposition", "attachment; filename=\"obj.bin\"")
                     .header("Content-Language", "en")
+                    .header("x-amz-tagging", "team=s3&env=dev%20test")
                     .PUT(BodyPublishers.ofByteArray(object)).build(), BodyHandlers.ofString());
             assertThat(put.statusCode()).isEqualTo(200);
             assertThat(put.headers().firstValue("ETag")).hasValue('"' + md5(object) + '"');
@@ -118,6 +119,10 @@ class S3StreamedUploadTest {
             var get = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/big/obj"))
                     .GET().build(), BodyHandlers.ofByteArray());
             assertThat(get.headers().firstValue("Cache-Control")).hasValue("max-age=60");
+            // ... and so are the x-amz-tagging tags (#250).
+            assertThat(store.headCandy("big", "obj").tags().values())
+                    .isEqualTo(Map.of("team", "s3", "env", "dev test"));
+            assertThat(get.headers().firstValue("x-amz-tagging-count")).hasValue("2");
             assertThat(store.streamedPuts).isEqualTo(1);
 
             // A small PUT on the same connection still goes the aggregated way.

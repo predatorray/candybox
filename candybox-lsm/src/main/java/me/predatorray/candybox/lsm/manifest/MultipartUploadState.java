@@ -18,6 +18,7 @@ package me.predatorray.candybox.lsm.manifest;
 import java.util.Map;
 import java.util.TreeMap;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Part;
 
 /**
@@ -31,12 +32,22 @@ import me.predatorray.candybox.common.Part;
  * @param contentType     optional content-type to stamp on the final locator (nullable)
  * @param userMetadata    user metadata to stamp on the final locator (never null; empty if none)
  * @param headers         standard object headers to stamp on the final locator (never null)
+ * @param tags            the tag set to stamp on the final locator ({@code x-amz-tagging} on
+ *                        CreateMultipartUpload; never null)
  * @param createdAtMillis wall-clock time of the {@code CreateMultipartUpload} call, used by the TTL sweeper
  * @param parts           per-{@code partNumber} part records, sorted ascending by {@code partNumber}
  */
 public record MultipartUploadState(String uploadId, String key, String contentType,
                                    Map<String, String> userMetadata, ObjectHeaders headers,
-                                   long createdAtMillis, Map<Integer, Part> parts) {
+                                   ObjectTags tags, long createdAtMillis, Map<Integer, Part> parts) {
+
+    /** An upload without object tags. */
+    public MultipartUploadState(String uploadId, String key, String contentType,
+                                Map<String, String> userMetadata, ObjectHeaders headers,
+                                long createdAtMillis, Map<Integer, Part> parts) {
+        this(uploadId, key, contentType, userMetadata, headers, ObjectTags.EMPTY, createdAtMillis,
+                parts);
+    }
 
     /** An upload without object headers. */
     public MultipartUploadState(String uploadId, String key, String contentType,
@@ -54,6 +65,7 @@ public record MultipartUploadState(String uploadId, String key, String contentTy
         }
         userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         headers = ObjectHeaders.orEmpty(headers);
+        tags = ObjectTags.orEmpty(tags);
         // Preserve part-number ordering so Complete can iterate naturally and serialization is
         // deterministic across handovers.
         TreeMap<Integer, Part> sorted = new TreeMap<>();
@@ -70,7 +82,7 @@ public record MultipartUploadState(String uploadId, String key, String contentTy
         }
         TreeMap<Integer, Part> next = new TreeMap<>(parts);
         next.put(partNumber, part);
-        return new MultipartUploadState(uploadId, key, contentType, userMetadata, headers,
+        return new MultipartUploadState(uploadId, key, contentType, userMetadata, headers, tags,
                 createdAtMillis, next);
     }
 }

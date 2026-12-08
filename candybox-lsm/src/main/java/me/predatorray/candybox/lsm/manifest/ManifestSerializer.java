@@ -25,6 +25,7 @@ import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.exception.SerializationException;
@@ -52,12 +53,18 @@ import me.predatorray.candybox.lsm.sstable.SSTableMeta;
  * object headers ({@link ObjectHeaders} encoding) after its user metadata; v2–v8 uploads read back
  * without any. An edit is written as v9 only when one of its added uploads carries headers, and as
  * v8 otherwise, so binaries that predate v9 keep reading every manifest that has no such upload
- * (see {@link #versionFor}). Older v1 records cannot be read back; this is
+ * (see {@link #versionFor}). <b>v10</b> adds, after those headers, each added upload's object tag set
+ * ({@link ObjectTags} encoding, {@code x-amz-tagging} on CreateMultipartUpload); v2–v9 uploads read
+ * back without tags. An edit is written as v10 only when one of its added uploads carries tags.
+ * Older v1 records cannot be read back; this is
  * acceptable because the project has no production data to migrate.
  */
 public final class ManifestSerializer {
 
-    public static final byte FORMAT_VERSION = 9;
+    public static final byte FORMAT_VERSION = 10;
+
+    /** The version written for an edit with an added upload carrying headers but no tags. */
+    static final byte HEADERS_VERSION = 9;
 
     /** The version written for an edit none of whose added uploads carries object headers. */
     static final byte HEADERLESS_VERSION = 8;
@@ -295,16 +302,20 @@ public final class ManifestSerializer {
 
     /**
      * The version {@link #serialize} writes: {@link #FORMAT_VERSION} if an added upload carries
-     * object headers, else {@link #HEADERLESS_VERSION}, byte-identical to what the previous release
+     * object tags, {@link #HEADERS_VERSION} if one carries object headers (but none tags), else {@link #HEADERLESS_VERSION}, byte-identical to what the previous release
      * wrote for the same edit.
      */
     static int versionFor(ManifestEdit edit) {
+        int version = HEADERLESS_VERSION;
         for (MultipartUploadState u : edit.addedUploads()) {
-            if (!u.headers().isEmpty()) {
+            if (!u.tags().isEmpty()) {
                 return FORMAT_VERSION;
             }
+            if (!u.headers().isEmpty()) {
+                version = HEADERS_VERSION;
+            }
         }
-        return HEADERLESS_VERSION;
+        return version;
     }
 
     private static void writeUpload(BinaryWriter w, MultipartUploadState u, int version) {
@@ -324,6 +335,9 @@ public final class ManifestSerializer {
         }
         if (version >= 9) {
             u.headers().writeTo(w);
+        }
+        if (version >= 10) {
+            u.tags().writeTo(w);
         }
         w.writeVarLong(Math.max(0, u.createdAtMillis()));
         // The recorded parts (so the upload survives handover with its already-uploaded parts intact).
@@ -347,6 +361,7 @@ public final class ManifestSerializer {
             md.put(k, v);
         }
         ObjectHeaders headers = version >= 9 ? ObjectHeaders.readFrom(r) : ObjectHeaders.EMPTY;
+        ObjectTags tags = version >= 10 ? ObjectTags.readFrom(r) : ObjectTags.EMPTY;
         long createdAtMillis = r.readVarLong();
         int partCount = r.readVarInt();
         Map<Integer, Part> parts = new LinkedHashMap<>(Math.max(4, partCount * 2));
@@ -355,8 +370,8 @@ public final class ManifestSerializer {
             Part part = readPart(r, version);
             parts.put(partNumber, part);
         }
-        return new MultipartUploadState(uploadId, key, contentType, md, headers, createdAtMillis,
-                parts);
+        return new MultipartUploadState(uploadId, key, contentType, md, headers, tags,
+                createdAtMillis, parts);
     }
 
     /** Encodes one {@link Part} in the same shape used inside the {@link CandyLocator} v2 record. */

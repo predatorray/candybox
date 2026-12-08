@@ -416,6 +416,22 @@ final class S3Xml {
         }
     }
 
+    /** A GetObjectTagging body: {@code <Tagging><TagSet><Tag><Key/><Value/></Tag>...}. */
+    static String tagging(java.util.Map<String, String> tags) {
+        return doc(w -> {
+            root(w, "Tagging");
+            w.writeStartElement("TagSet");
+            for (java.util.Map.Entry<String, String> tag : tags.entrySet()) {
+                w.writeStartElement("Tag");
+                el(w, "Key", tag.getKey());
+                el(w, "Value", tag.getValue());
+                w.writeEndElement();
+            }
+            w.writeEndElement();
+            w.writeEndElement();
+        });
+    }
+
     /** Opens a document root element in the S3 default namespace. */
     private static void root(XMLStreamWriter w, String name) throws XMLStreamException {
         w.writeStartElement(name);

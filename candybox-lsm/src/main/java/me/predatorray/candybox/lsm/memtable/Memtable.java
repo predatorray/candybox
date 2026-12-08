@@ -159,6 +159,9 @@ public final class Memtable {
             size += e.getKey().length() + e.getValue().length();
         }
         size += locator.headers().byteSize();
+        for (Map.Entry<String, String> e : locator.tags().values().entrySet()) {
+            size += e.getKey().length() + e.getValue().length();
+        }
         size += 24L * locator.segments().size();
         return size;
     }

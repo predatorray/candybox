@@ -250,4 +250,68 @@ class AwsSdkV1EtagIT {
             return s.getLocalPort();
         }
     }
+
+    @Test
+    void objectTaggingThroughTheSdk() {
+        s3.createBucket("sdkv1-tags");
+        com.amazonaws.services.s3.model.ObjectTagging tags =
+                new com.amazonaws.services.s3.model.ObjectTagging(List.of(
+                        new com.amazonaws.services.s3.model.Tag("team", "s3"),
+                        new com.amazonaws.services.s3.model.Tag("env", "dev test")));
+        byte[] data = "tagged".getBytes(StandardCharsets.UTF_8);
+        ObjectMetadata meta = new ObjectMetadata();
+        meta.setContentLength(data.length);
+        s3.putObject(new com.amazonaws.services.s3.model.PutObjectRequest("sdkv1-tags", "obj",
+                new ByteArrayInputStream(data), meta).withTagging(tags));
+        String etag = s3.getObjectMetadata("sdkv1-tags", "obj").getETag();
+        java.util.Date modified = s3.getObjectMetadata("sdkv1-tags", "obj").getLastModified();
+        assertThat(tagMap("obj")).isEqualTo(Map.of("team", "s3", "env", "dev test"));
+        assertThat(s3.getObjectMetadata("sdkv1-tags", "obj").getRawMetadataValue(
+                "x-amz-tagging-count")).isEqualTo("2");
+
+        // PutObjectTagging replaces the set without changing the ETag or Last-Modified.
+        s3.setObjectTagging(new com.amazonaws.services.s3.model.SetObjectTaggingRequest(
+                "sdkv1-tags", "obj", new com.amazonaws.services.s3.model.ObjectTagging(List.of(
+                        new com.amazonaws.services.s3.model.Tag("k", "v")))));
+        assertThat(tagMap("obj")).isEqualTo(Map.of("k", "v"));
+        assertThat(s3.getObjectMetadata("sdkv1-tags", "obj").getETag()).isEqualTo(etag);
+        assertThat(s3.getObjectMetadata("sdkv1-tags", "obj").getLastModified()).isEqualTo(modified);
+
+        // Copies across every partition: COPY keeps the tags, REPLACE takes the request's.
+        for (int i = 0; i < 8; i++) {
+            s3.copyObject("sdkv1-tags", "obj", "sdkv1-tags", "copy-" + i);
+            assertThat(tagMap("copy-" + i)).isEqualTo(Map.of("k", "v"));
+            s3.copyObject(new com.amazonaws.services.s3.model.CopyObjectRequest("sdkv1-tags", "obj",
+                    "sdkv1-tags", "retag-" + i).withNewObjectTagging(
+                    new com.amazonaws.services.s3.model.ObjectTagging(List.of(
+                            new com.amazonaws.services.s3.model.Tag("n", String.valueOf(i))))));
+            assertThat(tagMap("retag-" + i)).isEqualTo(Map.of("n", String.valueOf(i)));
+        }
+
+        // Multipart: tags given at initiation land on the completed object.
+        String uploadId = s3.initiateMultipartUpload(
+                new InitiateMultipartUploadRequest("sdkv1-tags", "mp").withTagging(tags))
+                .getUploadId();
+        PartETag part = s3.uploadPart(new UploadPartRequest().withBucketName("sdkv1-tags")
+                .withKey("mp").withUploadId(uploadId).withPartNumber(1)
+                .withInputStream(new ByteArrayInputStream(data)).withPartSize(data.length))
+                .getPartETag();
+        s3.completeMultipartUpload(new CompleteMultipartUploadRequest("sdkv1-tags", "mp",
+                uploadId, List.of(part)));
+        assertThat(tagMap("mp")).isEqualTo(Map.of("team", "s3", "env", "dev test"));
+
+        s3.deleteObjectTagging(new com.amazonaws.services.s3.model.DeleteObjectTaggingRequest(
+                "sdkv1-tags", "mp"));
+        assertThat(tagMap("mp")).isEmpty();
+    }
+
+    private static Map<String, String> tagMap(String key) {
+        Map<String, String> out = new java.util.HashMap<>();
+        for (com.amazonaws.services.s3.model.Tag tag : s3.getObjectTagging(
+                new com.amazonaws.services.s3.model.GetObjectTaggingRequest("sdkv1-tags", key))
+                .getTagSet()) {
+            out.put(tag.getKey(), tag.getValue());
+        }
+        return out;
+    }
 }

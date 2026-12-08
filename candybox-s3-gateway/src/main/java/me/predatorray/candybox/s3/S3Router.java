@@ -43,6 +43,9 @@ final class S3Router {
         PUT_BUCKET_ACL,
         GET_OBJECT_ACL,
         PUT_OBJECT_ACL,
+        GET_OBJECT_TAGGING,
+        PUT_OBJECT_TAGGING,
+        DELETE_OBJECT_TAGGING,
         LIST_MULTIPART_UPLOADS,
         PUT_OBJECT,
         GET_OBJECT,
@@ -77,6 +80,7 @@ final class S3Router {
 
     private static final Set<String> NONE = Set.of();
     private static final Set<String> ACL = Set.of("acl");
+    private static final Set<String> TAGGING = Set.of("tagging");
     private static final Set<String> UPLOADS = Set.of("uploads");
     private static final Set<String> UPLOAD_ID = Set.of("uploadid");
     private static final Set<String> PART = Set.of("partnumber", "uploadid");
@@ -98,20 +102,23 @@ final class S3Router {
         if (key == null || key.isEmpty()) {
             return routeBucket(method, sub);
         }
-        // Each case matches the exact subresource set; anything else (e.g. ?tagging, ?retention,
+        // Each case matches the exact subresource set; anything else (e.g. ?retention, ?tagging&versionId,
         // ?versionId, GET ?partNumber without uploadId) is UNSUPPORTED rather than the base op.
         return switch (method) {
             case "PUT" -> sub.equals(NONE) ? S3Action.PUT_OBJECT // copy decided from x-amz-copy-source
                     : sub.equals(PART) ? S3Action.UPLOAD_PART
                     : sub.equals(ACL) ? S3Action.PUT_OBJECT_ACL
+                    : sub.equals(TAGGING) ? S3Action.PUT_OBJECT_TAGGING
                     : S3Action.UNSUPPORTED;
             case "GET" -> sub.equals(NONE) ? S3Action.GET_OBJECT
                     : sub.equals(UPLOAD_ID) ? S3Action.LIST_PARTS
                     : sub.equals(ACL) ? S3Action.GET_OBJECT_ACL
+                    : sub.equals(TAGGING) ? S3Action.GET_OBJECT_TAGGING
                     : S3Action.UNSUPPORTED;
             case "HEAD" -> sub.equals(NONE) ? S3Action.HEAD_OBJECT : S3Action.UNSUPPORTED;
             case "DELETE" -> sub.equals(NONE) ? S3Action.DELETE_OBJECT
                     : sub.equals(UPLOAD_ID) ? S3Action.ABORT_MULTIPART_UPLOAD
+                    : sub.equals(TAGGING) ? S3Action.DELETE_OBJECT_TAGGING
                     : S3Action.UNSUPPORTED;
             case "POST" -> sub.equals(UPLOADS) ? S3Action.CREATE_MULTIPART_UPLOAD
                     : sub.equals(UPLOAD_ID) ? S3Action.COMPLETE_MULTIPART_UPLOAD
