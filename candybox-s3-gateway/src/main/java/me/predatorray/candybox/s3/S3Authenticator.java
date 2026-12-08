@@ -57,21 +57,35 @@ final class S3Authenticator {
     private final boolean allowAnonymous;
     private final S3KeyStore keys;
     private final String region;
+    private final boolean anyRegion;
     private final Clock clock;
     private final S3SessionTokens sessions;
 
     S3Authenticator(boolean enabled, boolean allowAnonymous, S3KeyStore keys, String region,
                     Clock clock) {
-        this(enabled, allowAnonymous, keys, region, clock, null);
+        this(enabled, allowAnonymous, keys, region, false, clock, null);
     }
 
     /** @param sessions opens session tokens; {@code null} disables temporary credentials */
     S3Authenticator(boolean enabled, boolean allowAnonymous, S3KeyStore keys, String region,
                     Clock clock, S3SessionTokens sessions) {
+        this(enabled, allowAnonymous, keys, region, false, clock, sessions);
+    }
+
+    /**
+     * @param anyRegion accept a credential scope naming any region instead of only {@code region}
+     *                  ({@code s3.auth.any-region}), for S3 and STS scopes alike. The signing key
+     *                  is still derived from the region in the request's own scope, so the
+     *                  signature must match it.
+     * @param sessions  opens session tokens; {@code null} disables temporary credentials
+     */
+    S3Authenticator(boolean enabled, boolean allowAnonymous, S3KeyStore keys, String region,
+                    boolean anyRegion, Clock clock, S3SessionTokens sessions) {
         this.enabled = enabled;
         this.allowAnonymous = allowAnonymous;
         this.keys = keys;
         this.region = region;
+        this.anyRegion = anyRegion;
         this.clock = clock;
         this.sessions = sessions;
     }
@@ -322,7 +336,13 @@ final class S3Authenticator {
             throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "Credential scope service must be '"
                     + service + "', got '" + credential.service() + "'");
         }
-        if (!region.equals(credential.region())) {
+        if (credential.region().isBlank()) {
+            throw new S3Exception(S3ErrorCode.AUTHORIZATION_REGION_MISMATCH,
+                    "Credential scope region must not be empty");
+        }
+        // With any-region on, the scope's region is still part of the signing key and the
+        // string-to-sign (SigV4.signingKey, credential.scope()), so it is verified, not ignored.
+        if (!anyRegion && !region.equals(credential.region())) {
             throw new S3Exception(S3ErrorCode.AUTHORIZATION_REGION_MISMATCH,
                     "Credential scope region '" + credential.region()
                             + "' does not match this gateway's region '" + region + "'");

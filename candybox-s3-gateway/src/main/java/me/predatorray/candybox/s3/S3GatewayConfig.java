@@ -69,6 +69,7 @@ public final class S3GatewayConfig {
     private final boolean s3AllowAnonymous;
     private final boolean s3StsEnabled;
     private final int s3StsMaxDurationSeconds;
+    private final boolean s3AuthAnyRegion;
 
     private S3GatewayConfig(Builder b) {
         this.bindHost = b.bindHost;
@@ -92,6 +93,7 @@ public final class S3GatewayConfig {
         this.s3AllowAnonymous = b.s3AllowAnonymous;
         this.s3StsEnabled = b.s3StsEnabled;
         this.s3StsMaxDurationSeconds = b.s3StsMaxDurationSeconds;
+        this.s3AuthAnyRegion = b.s3AuthAnyRegion;
     }
 
     public static S3GatewayConfig load(Path propertiesFile) {
@@ -135,6 +137,8 @@ public final class S3GatewayConfig {
                 .s3StsEnabled(r.get("s3.sts.enabled").map(Boolean::parseBoolean).orElse(false))
                 .s3StsMaxDurationSeconds(r.getInt("s3.sts.max-duration-seconds")
                         .orElse(DEFAULT_STS_MAX_DURATION_SECONDS))
+                .s3AuthAnyRegion(r.get("s3.auth.any-region").map(Boolean::parseBoolean)
+                        .orElse(false))
                 .build();
     }
 
@@ -248,6 +252,15 @@ public final class S3GatewayConfig {
         return s3StsMaxDurationSeconds;
     }
 
+    /**
+     * {@code true} accepts SigV4 requests whose credential scope names any region, as MinIO and
+     * other S3-compatible servers do; {@code false} (the default, like AWS) requires
+     * {@link #region()}. Either way the signature is checked with the scope's own region.
+     */
+    public boolean s3AuthAnyRegion() {
+        return s3AuthAnyRegion;
+    }
+
     private record HostPort(String host, int port) {
         static HostPort parse(String value, int defaultPort) {
             int colon = value.lastIndexOf(':');
@@ -306,6 +319,7 @@ public final class S3GatewayConfig {
         private boolean s3AllowAnonymous = true;
         private boolean s3StsEnabled = false;
         private int s3StsMaxDurationSeconds = DEFAULT_STS_MAX_DURATION_SECONDS;
+        private boolean s3AuthAnyRegion = false;
         private int workerThreads = 8;
         private long routerCacheTtlMillis = 5_000L;
         private int clientConnectionsPerNode = 4;
@@ -426,6 +440,11 @@ public final class S3GatewayConfig {
                         "s3.sts.max-duration-seconds must be between 900 and 129600");
             }
             this.s3StsMaxDurationSeconds = v;
+            return this;
+        }
+
+        Builder s3AuthAnyRegion(boolean v) {
+            this.s3AuthAnyRegion = v;
             return this;
         }
 

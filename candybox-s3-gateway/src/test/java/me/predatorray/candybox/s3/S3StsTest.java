@@ -70,6 +70,12 @@ class S3StsTest {
     private final S3Authenticator authenticator =
             new S3Authenticator(true, true, keys, "us-east-1", clock, tokens);
     private final S3Sts sts = new S3Sts(authenticator, tokens, clock, 7200);
+    /** {@code s3.auth.any-region=true}; configured region still us-east-1. */
+    private final S3Authenticator anyRegionAuth =
+            new S3Authenticator(true, true, keys, "us-east-1", true, clock, tokens);
+    private final S3Sts anyRegionSts = new S3Sts(anyRegionAuth, tokens, clock, 7200);
+    /** The region test requests are signed for. */
+    private String signingRegion = "us-east-1";
     private final FakeCandyStore store = new FakeCandyStore();
 
     @BeforeEach
@@ -289,6 +295,58 @@ class S3StsTest {
         }
     }
 
+    @Test
+    void stsRequestSignedForAnotherRegionIsRejectedByDefault() {
+        signingRegion = "unused-region";
+        Response response = exchange(stsRequest("AKIDALICE", "alice-secret", null,
+                "Action=GetSessionToken", "sts"));
+        assertThat(response.status()).as(response.body()).isEqualTo(400);
+        // The STS endpoint renders it in its own error format (code mapping from #273).
+        assertThat(response.body()).contains("<ErrorResponse")
+                .contains("Credential scope region 'unused-region' does not match");
+    }
+
+    @Test
+    void anyRegionAcceptsStsAndSessionRequestsSignedForTheirScopeRegion() {
+        signingRegion = "unused-region";
+        Response issued = exchange(stsRequest("AKIDALICE", "alice-secret", null,
+                "Action=AssumeRole&Version=2011-06-15&RoleArn="
+                        + URLEncoder.encode(ROLE_ARN, StandardCharsets.UTF_8)
+                        + "&RoleSessionName=paimon-test", "sts"), anyRegionAuth, anyRegionSts);
+        assertThat(issued.status()).as(issued.body()).isEqualTo(200);
+        Creds creds = Creds.parse(issued.body());
+
+        // Session-token (x-amz-security-token) S3 requests signed for yet another region.
+        signingRegion = "us-east-2";
+        Response get = exchange(s3Get("/photos/cat.jpg", creds), anyRegionAuth, anyRegionSts);
+        assertThat(get.status()).as(get.body()).isEqualTo(200);
+        assertThat(get.body()).isEqualTo("meow");
+        assertThat(exchange(presignedGet("/photos/cat.jpg", creds), anyRegionAuth, anyRegionSts)
+                .status()).isEqualTo(200);
+        // The strict default still rejects them.
+        reject(s3Get("/photos/cat.jpg", creds), 400, "AuthorizationHeaderMalformed");
+        // A wrong session secret still fails the signature.
+        Response forged = exchange(s3Get("/photos/cat.jpg",
+                new Creds(creds.accessKeyId(), "wrong-secret", creds.token())), anyRegionAuth,
+                anyRegionSts);
+        assertThat(forged.status()).isEqualTo(403);
+        assertThat(forged.body()).contains("<Code>SignatureDoesNotMatch</Code>");
+    }
+
+    @Test
+    void anyRegionStillRequiresTheStsServiceOnTheStsEndpoint() {
+        signingRegion = "unused-region";
+        Response response = exchange(stsRequest("AKIDALICE", "alice-secret", null,
+                "Action=GetSessionToken", "s3"), anyRegionAuth, anyRegionSts);
+        assertThat(response.status()).as(response.body()).isEqualTo(400);
+        assertThat(response.body()).contains("<Code>InvalidRequest</Code>")
+                .contains("Credential scope service must be 'sts'");
+        Response wrongSecret = exchange(stsRequest("AKIDALICE", "wrong", null,
+                "Action=GetSessionToken", "sts"), anyRegionAuth, anyRegionSts);
+        assertThat(wrongSecret.status()).isEqualTo(403);
+        assertThat(wrongSecret.body()).contains("<Code>SignatureDoesNotMatch</Code>");
+    }
+
     private Response assumeRole(String accessKeyId, String secret, String extra) {
         return exchange(stsRequest(accessKeyId, secret, null,
                 "Action=AssumeRole&Version=2011-06-15&RoleArn="
@@ -322,7 +380,7 @@ class S3StsTest {
         DefaultFullHttpRequest request = request(HttpMethod.GET, path, new byte[0]);
         String date = date();
         SigV4.Credential credential = new SigV4.Credential(creds.accessKeyId(),
-                date.substring(0, 8), "us-east-1", "s3");
+                date.substring(0, 8), signingRegion, "s3");
         String query = "X-Amz-Algorithm=" + SigV4.ALGORITHM + "&X-Amz-Credential="
                 + (creds.accessKeyId() + "/" + credential.scope()).replace("/", "%2F")
                 + "&X-Amz-Date=" + date + "&X-Amz-Expires=300"
@@ -370,7 +428,7 @@ class S3StsTest {
         Map<String, String> headers = new LinkedHashMap<>();
         names.forEach(name -> headers.put(name, request.headers().get(name)));
         SigV4.Credential credential = new SigV4.Credential(accessKeyId, date.substring(0, 8),
-                "us-east-1", service);
+                signingRegion, service);
         String path = request.uri().split("\\?", 2)[0];
         String canonical = SigV4.canonicalRequestHash(request.method().name(), path,
                 SigV4.rawQueryParams(request.uri()), headers, names, payloadHash);
