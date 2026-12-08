@@ -10,7 +10,10 @@ translates the S3 REST/XML API onto the Candybox client. It is stateless and run
 load balancer. In the bundled Compose stack it listens on `:9711`.
 
 It supports optional **SigV4 authentication** and **S3 ACL enforcement**, so multi-user and
-cross-account access patterns work the way S3 SDKs expect.
+cross-account access patterns work the way S3 SDKs expect. With `s3.sts.enabled=true` it also
+serves STS `AssumeRole` / `GetSessionToken` on the same port and accepts the temporary credentials
+they return (session tokens in `x-amz-security-token`); a session has exactly the permissions of
+the key that requested it. See the operations guide for configuration.
 
 ## Using it from an S3 SDK
 
