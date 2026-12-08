@@ -55,6 +55,7 @@
         <module>candybox-s3-gateway</module>
         <module>candybox-admin-api</module>
         <module>candybox-web</module>
+        <module>candybox-standalone</module>
         <module>candybox-integration-tests</module>
         <module>candybox-dist</module>
         <module>candybox-charts</module>
@@ -151,6 +152,11 @@
                 <artifactId>candybox-web</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>me.predatorray.candybox</groupId>
+                <artifactId>candybox-standalone</artifactId>
+                <version>${project.version}</version>
+            </dependency>
 
             <!-- third-party -->
             <!-- Align every Netty artifact (incl. those BookKeeper pulls transitively) to one version
@@ -166,6 +172,18 @@
                 <groupId>org.apache.bookkeeper</groupId>
                 <artifactId>bookkeeper-server</artifactId>
                 <version>${bookkeeper.version}</version>
+            </dependency>
+            <!-- Runtime-only needs of an embedded ZooKeeper *server* (LocalBookKeeperCluster, the ITs):
+                 bookkeeper-server pulls in neither. -->
+            <dependency>
+                <groupId>io.dropwizard.metrics</groupId>
+                <artifactId>metrics-core</artifactId>
+                <version>4.2.25</version>
+            </dependency>
+            <dependency>
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>1.1.10.9</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.curator</groupId>

@@ -30,6 +30,7 @@ COPY candybox-client/pom.xml            candybox-client/
 COPY candybox-s3-gateway/pom.xml        candybox-s3-gateway/
 COPY candybox-admin-api/pom.xml         candybox-admin-api/
 COPY candybox-web/pom.xml               candybox-web/
+COPY candybox-standalone/pom.xml        candybox-standalone/
 COPY candybox-integration-tests/pom.xml candybox-integration-tests/
 COPY candybox-dist/pom.xml              candybox-dist/
 COPY candybox-charts/pom.xml            candybox-charts/
@@ -53,12 +54,12 @@ RUN mkdir -p /opt/candybox \
  && tar -xzf candybox-dist/target/candybox-*.tar.gz -C /opt/candybox --strip-components=1
 
 # ---------------------------------------------------------------------------
-# Stage 2: runtime image.
+# Stage 2: common runtime base.
 # ---------------------------------------------------------------------------
 # Temurin 17 JRE on pinned Ubuntu 22.04: glibc (BookKeeper's RocksDB JNI and Netty native
 # transports are glibc-built), includes bash for the launch scripts, and OS-pinned for
 # reproducible rebuilds.
-FROM eclipse-temurin:17-jre-jammy
+FROM eclipse-temurin:17-jre-jammy AS runtime
 
 # Unprivileged runtime user.
 RUN useradd --system --uid 10001 --create-home --home-dir /opt/candybox candybox
@@ -79,6 +80,34 @@ ENV CANDYBOX_HOME=/opt/candybox \
 
 USER candybox
 WORKDIR /opt/candybox
+
+# ---------------------------------------------------------------------------
+# Target `standalone`: the single-container DEV/TEST image (published as `<tag>-standalone`).
+# ---------------------------------------------------------------------------
+# ZooKeeper, in-process bookies, one node and the SigV4 S3 gateway in one JVM, like
+# `minio server`. NOT FOR PRODUCTION: data is throwaway (not fsynced, deleted on stop; mount a
+# tmpfs at /opt/candybox/data to keep it in memory). Build with
+# `docker build --target standalone -t candybox:standalone .`; see OPERATIONS.md.
+FROM runtime AS standalone
+
+ENV CANDYBOX_STANDALONE_DATA_DIR=/opt/candybox/data \
+    CANDYBOX_HEAP_OPTS="-Xms128m -Xmx512m"
+
+# S3 API and the gateway's health/readiness/metrics.
+EXPOSE 9711 9712
+
+# /readyz answers 200 once the gateway can route to the node (initial buckets already exist).
+# Plain bash so the check needs no curl/wget in the image.
+HEALTHCHECK --interval=2s --timeout=3s --start-period=60s --retries=3 \
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9712 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200'"]
+
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["standalone"]
+
+# ---------------------------------------------------------------------------
+# Default target: the storage node image (keep it LAST so `docker build .` builds it).
+# ---------------------------------------------------------------------------
+FROM runtime AS node
 
 # Client (TCP), per-node health/metrics (HTTP), and the admin/dashboard API (HTTP).
 EXPOSE 9709 9710 9713

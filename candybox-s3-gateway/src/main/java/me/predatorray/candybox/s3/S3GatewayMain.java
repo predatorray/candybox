@@ -90,7 +90,7 @@ public final class S3GatewayMain {
     }
 
     /** Starts the gateway without a shutdown hook or blocking the caller. */
-    static RunningServer start(S3GatewayConfig config) {
+    public static RunningServer start(S3GatewayConfig config) {
         SecurityConfig security = config.security();
         LOG.info("Starting Candybox S3 gateway (bind={}:{}, zk={}, region={}, node-tls={}, node-auth={})",
                 config.bindHost(), config.bindPort(), config.zookeeperConnect(), config.region(),
@@ -140,7 +140,7 @@ public final class S3GatewayMain {
     }
 
     /** A running gateway; close drains in reverse startup order and is idempotent. */
-    static final class RunningServer implements AutoCloseable {
+    public static final class RunningServer implements AutoCloseable {
         private final AtomicBoolean ready;
         private final GatewayHealthServer health;
         private final GatewayReadiness cluster;
@@ -162,11 +162,11 @@ public final class S3GatewayMain {
             this.transport = transport;
         }
 
-        int s3Port() {
+        public int s3Port() {
             return gateway.port();
         }
 
-        int healthPort() {
+        public int healthPort() {
             return health.port();
         }
 
