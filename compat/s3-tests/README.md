@@ -85,8 +85,9 @@ of up to 256 characters. Any violation, including more than 10 tags, is
 `400 MalformedXML`. Tags are returned sorted by key. PutObjectTagging replaces
 the whole set and DeleteObjectTagging (204) removes it; neither changes the
 object's ETag or `Last-Modified`. An overwrite drops the tags unless it carries
-its own `x-amz-tagging`. GetObjectTagging needs `READ` (an object `READ` grant
-suffices, as for GetObject); Put/DeleteObjectTagging need bucket `WRITE`, like
+its own `x-amz-tagging`. GetObjectTagging needs bucket `READ`, or the object's
+ownership or an object `READ_ACP` grant. As in AWS's ACL mapping, an object
+`READ` grant (for example `public-read`) opens GetObject but not the tags; Put/DeleteObjectTagging need bucket `WRITE`, like
 PutObject. CopyObject keeps the source's tags by default
 (`x-amz-tagging-directive: COPY`, independent of the metadata directive); with
 `REPLACE` the copy takes the request's `x-amz-tagging` (none clears them).

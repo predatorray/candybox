@@ -309,7 +309,7 @@ class S3AuthorizationTest {
     }
 
     @Test
-    void objectTaggingNeedsReadToGetAndBucketWriteToChange() {
+    void objectTaggingNeedsBucketReadOrReadAcpToGetAndBucketWriteToChange() {
         EmbeddedChannel ch = channel(true);
         signedPut(ch, "/tags", null, ALICE_KEY);
         signedPut(ch, "/tags/private", "p".getBytes(StandardCharsets.UTF_8), ALICE_KEY);
@@ -322,16 +322,30 @@ class S3AuthorizationTest {
         assertThat(exchange(ch, HttpMethod.PUT, "/tags/private?tagging", body, ALICE_KEY, Map.of())
                 .status()).isEqualTo(200);
 
-        // GetObjectTagging is a read: the object's own public-read grant opens it, like GET.
-        assertThat(anonymousGet(ch, "/tags/public?tagging").body()).contains("<Key>a</Key>");
+        // As in AWS's ACL mapping, public-read opens the object but not its tags.
+        assertThat(anonymousGet(ch, "/tags/public").status()).isEqualTo(200);
+        Response anonymousTags = anonymousGet(ch, "/tags/public?tagging");
+        assertThat(anonymousTags.status()).isEqualTo(403);
+        assertThat(anonymousTags.body()).contains("AccessDenied").doesNotContain("<Key>a</Key>");
         assertThat(anonymousGet(ch, "/tags/private?tagging").status()).isEqualTo(403);
         assertThat(signedGet(ch, "/tags/private?tagging", BOB_KEY).status()).isEqualTo(403);
+        // An object READ_ACP grant does open them (as does bucket READ or owning the object).
+        String readAcp = """
+                <AccessControlPolicy><Owner><ID>User:alice</ID></Owner><AccessControlList>
+                <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                xsi:type="CanonicalUser"><ID>User:bob</ID></Grantee><Permission>READ_ACP</Permission></Grant>
+                </AccessControlList></AccessControlPolicy>""";
+        assertThat(exchange(ch, HttpMethod.PUT, "/tags/private?acl",
+                readAcp.getBytes(StandardCharsets.UTF_8), ALICE_KEY, Map.of()).status())
+                .isEqualTo(200);
+        assertThat(signedGet(ch, "/tags/private?tagging", BOB_KEY).body()).contains("<Key>k</Key>");
+        assertThat(signedGet(ch, "/tags/private", BOB_KEY).status()).isEqualTo(403);
         // Changing tags needs WRITE on the bucket; an object READ grant is not enough.
         assertThat(exchange(ch, HttpMethod.PUT, "/tags/public?tagging", body, BOB_KEY, Map.of())
                 .status()).isEqualTo(403);
         assertThat(exchange(ch, HttpMethod.DELETE, "/tags/public?tagging", null, BOB_KEY,
                 Map.of()).status()).isEqualTo(403);
-        assertThat(anonymousGet(ch, "/tags/public?tagging").body()).contains("<Key>a</Key>");
+        assertThat(signedGet(ch, "/tags/public?tagging", ALICE_KEY).body()).contains("<Key>a</Key>");
         assertThat(exchange(ch, HttpMethod.DELETE, "/tags/public?tagging", null, ALICE_KEY,
                 Map.of()).status()).isEqualTo(204);
         assertThat(signedGet(ch, "/tags/private?tagging", ALICE_KEY).body())

@@ -29,8 +29,8 @@ import me.predatorray.candybox.common.serial.BinaryWriter;
  *
  * <p>Stored in a {@link CandyLocator} as a non-critical extension field (format v4, field 3), so a
  * reader that predates it keeps the field opaque and writes it back unchanged. The limits follow
- * S3: a key is 1 to {@link #MAX_KEY_LENGTH} and a value 0 to {@link #MAX_VALUE_LENGTH} UTF-16
- * characters, so a full tag set is at most ~11.5 KiB of UTF-8.
+ * S3: a key is 1 to {@link #MAX_KEY_LENGTH} and a value 0 to {@link #MAX_VALUE_LENGTH} Unicode
+ * characters (code points), so a full tag set is at most 15 KiB of UTF-8.
  *
  * @param values tag key to value, sorted by key; never null, empty when none
  */
@@ -38,9 +38,9 @@ public record ObjectTags(Map<String, String> values) {
 
     /** Most tags an object may carry (S3). */
     public static final int MAX_TAGS = 10;
-    /** Longest tag key, in UTF-16 characters (S3). */
+    /** Longest tag key, in Unicode characters (code points; S3). */
     public static final int MAX_KEY_LENGTH = 128;
-    /** Longest tag value, in UTF-16 characters (S3). */
+    /** Longest tag value, in Unicode characters (code points; S3). */
     public static final int MAX_VALUE_LENGTH = 256;
 
     public static final ObjectTags EMPTY = new ObjectTags(Map.of());
@@ -83,11 +83,11 @@ public record ObjectTags(Map<String, String> values) {
         for (Map.Entry<String, String> e : values.entrySet()) {
             String key = e.getKey();
             String value = e.getValue();
-            if (key.isEmpty() || key.length() > MAX_KEY_LENGTH) {
+            if (key.isEmpty() || key.codePointCount(0, key.length()) > MAX_KEY_LENGTH) {
                 throw new ValidationException("The TagKey must be 1 to " + MAX_KEY_LENGTH
                         + " characters long");
             }
-            if (value.length() > MAX_VALUE_LENGTH) {
+            if (value.codePointCount(0, value.length()) > MAX_VALUE_LENGTH) {
                 throw new ValidationException("The TagValue must be at most " + MAX_VALUE_LENGTH
                         + " characters long");
             }

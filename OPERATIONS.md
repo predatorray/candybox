@@ -209,7 +209,7 @@ format v10, which binaries that predate tags cannot recover ("Unsupported Manife
 headers) in step 2.
 
 Manifest records use format v8 (v9 for edits adding a multipart upload with object headers, v10
-with object tags); upgraded readers still accept v2–v9. Binaries older than the
+with object tags); upgraded readers still accept v2–v10. Binaries older than the
 receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
 records; neither can roll back a partition after an upgraded writer has owned it. Follow the
 coordinated upgrade below rather than assigning new-format partitions to older readers.

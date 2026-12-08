@@ -151,7 +151,14 @@ class CandyLocatorTagsFormatTest {
                 new ObjectTags(Map.of("k\r\n", "v")))) {
             assertThatThrownBy(bad::validate).isInstanceOf(ValidationException.class);
         }
-        // Lengths count UTF-16 characters, as S3 does: 128 non-ASCII characters are fine.
+        // Lengths count Unicode characters (code points), as S3 does: 128 non-ASCII characters are
+        // fine, including supplementary-plane ones that take two UTF-16 units each.
         new ObjectTags(Map.of("é".repeat(128), "漢".repeat(256))).validate();
+        String emoji = new String(Character.toChars(0x1F36C)); // candy, a surrogate pair
+        new ObjectTags(Map.of(emoji.repeat(128), emoji.repeat(256))).validate();
+        assertThatThrownBy(() -> new ObjectTags(Map.of(emoji.repeat(129), "v")).validate())
+                .isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> new ObjectTags(Map.of("k", emoji.repeat(257))).validate())
+                .isInstanceOf(ValidationException.class);
     }
 }

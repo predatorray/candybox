@@ -65,7 +65,8 @@ upload completes). `CopyObject` keeps the source's tags unless `x-amz-tagging-di
 asks for the request's `x-amz-tagging`. GET and HEAD return `x-amz-tagging-count`. An object has at
 most 10 tags with keys of 1–128 and values of up to 256 characters; anything else is
 `400 InvalidTag`. Changing the tags keeps the object's ETag and `Last-Modified`. Reading tags needs
-read access to the object; changing them needs write access to the bucket. Bucket tagging is not
+read access to the bucket, or ownership or a `READ_ACP` grant on the object (a `public-read` object
+does not expose its tags); changing them needs write access to the bucket. Bucket tagging is not
 supported.
 
 ## Upload integrity

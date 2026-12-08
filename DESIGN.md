@@ -177,7 +177,7 @@ headers, and a replacing copy on it would keep the source's headers, which is wh
 use a request body version such nodes reject (§6). No locator version bump is needed.
 
 Field 3 (non-critical, #250) holds the object's S3 tag set (`ObjectTags`): at most 10 tags with
-unique keys of 1–128 and values of 0–256 UTF-16 characters (S3's limits, so at most ~11.5 KiB of
+unique keys of 1–128 and values of 0–256 Unicode characters (code points; S3's limits, so at most 15 KiB of
 UTF-8), sorted by key, no control characters other than tab. It is written only when the object
 has a tag, so an untagged locator is byte-identical to before. The client and authoritatively the
 owner validate the set on PUT, CreateMultipartUpload, tag-replacing copies and PutObjectTagging.
@@ -510,8 +510,10 @@ consults range tombstones across all tables rather than pruning by point range.
   as well (its v1 layout, then the tags), so a node with streamed uploads but no tags rejects it.
   A new opcode `SET_CANDY_TAGS` (68; Box `WRITE`,
   like a put) carries `box | key | tags` and answers `OK` (PutObjectTagging, and
-  DeleteObjectTagging with an empty set); GetObjectTagging reads the tags from `HEAD_CANDY`, so it
-  needs `READ` and honours object grants like HeadObject. The owner rejects an invalid tag set with
+  DeleteObjectTagging with an empty set); GetObjectTagging reads the tags from `HEAD_CANDY` as the
+  gateway's service principal; the gateway authorizes it first with bucket `READ`, or the object's
+  owner or a `READ_ACP` grant (an object `READ` grant such as public-read is not enough, as in
+  AWS's ACL mapping). A native client with `READ` sees the tags in its HEAD response. The owner rejects an invalid tag set with
   `ValidationException` before writing. **Upgrade order:** nodes before gateways. An older gateway
   against new nodes never sends tags (it answers `?tagging` with 501); a new gateway against an
   older node serves objects without tags (GetObjectTagging returns an empty set and HEAD/GET no
