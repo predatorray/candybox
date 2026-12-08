@@ -72,4 +72,8 @@ s3.region=us-east-1
 
 # s3.auth.enabled=true
 # s3.auth.allow-anonymous=true
+# Accept SigV4 requests whose credential scope names any region, not only s3.region (as MinIO,
+# SeaweedFS and RustFS do). Signatures are still verified with the scope's own region. Default false
+# (AWS behavior: 400 AuthorizationHeaderMalformed for another region).
+# s3.auth.any-region=false
 # auth.credentials.file=/etc/candybox/credentials.properties

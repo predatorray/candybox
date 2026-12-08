@@ -381,6 +381,37 @@ tls.ca.path=/etc/candybox/tls/ca.crt
 The CLI takes the same via `--user/--password-file/--mechanism/--tls/--tls-ca` or
 `CANDYBOX_AUTH_*`/`CANDYBOX_TLS*` env vars.
 
+### S3 clients → gateway (SigV4 region)
+
+With `s3.auth.enabled=true` the gateway verifies AWS Signature Version 4, and by default (like AWS)
+it rejects a request whose credential scope names a region other than `s3.region` (default
+`us-east-1`) with `400 AuthorizationHeaderMalformed`. S3-compatible servers such as MinIO,
+SeaweedFS and RustFS accept any region, and some clients and test fixtures rely on that, sometimes
+signing with several regions against one endpoint. For those deployments set
+`s3.auth.any-region=true` (env `CANDYBOX_S3_AUTH_ANY_REGION=true`; default `false`):
+
+```properties
+s3.auth.enabled=true
+s3.auth.any-region=true   # accept SigV4 scopes for any region; s3.region stays the ?location answer
+```
+
+The option only removes the region equality check, and it applies to every SigV4 scope the
+gateway verifies: S3 requests, requests made with STS temporary credentials
+(`x-amz-security-token`), and the STS endpoint itself (see S3 temporary credentials below).
+Header-signed, presigned and `aws-chunked` signed-streaming requests (including uploads streamed
+beyond one frame) are still verified with a signing key derived from the region in the request's own
+credential scope, so a signature made for a different region or with a wrong secret still fails with
+`403 SignatureDoesNotMatch`, and the scope's service must still match the endpoint (`s3`, or `sts` on
+the STS endpoint). `GetBucketLocation` keeps returning `s3.region`. Keep the strict default
+for AWS-faithful deployments; the option is meant for development, testing and S3-compatible setups.
+An empty scope region is always rejected with `400 AuthorizationHeaderMalformed`.
+
+Set the flag identically on every gateway behind one endpoint: during a rolling change, or with mixed
+values, a client signing for another region gets `400 AuthorizationHeaderMalformed` only from the
+strict instances. Gateways are stateless and the flag persists nothing, so rolling back is just
+unsetting it (or setting `false`) and restarting each gateway, which restores the strict AWS
+behavior with no data impact. With `s3.auth.enabled=false` the flag has no effect (logged at INFO).
+
 ### Authorization (ACLs)
 
 Data and ACL requests are authorized against the caller's principal (`User:alice`, `Gateway:s3-gw`, ...).
@@ -461,7 +492,8 @@ keys it last loaded (none at startup), while SASL users and `s3.key.*` changes i
 still apply. A failed reload of the whole file increments the same counter.
 
 - **Endpoint.** `POST /` with a form body, SigV4-signed with credential scope service `sts`
-  (what the AWS SDK STS clients send). `AssumeRole` and `GetSessionToken` are supported; they return
+  (what the AWS SDK STS clients send) and the region `s3.region`, or any region with
+  `s3.auth.any-region=true` (see above). `AssumeRole` and `GetSessionToken` are supported; they return
   `AccessKeyId` (`ASIA…`), `SecretAccessKey`, `SessionToken` and `Expiration`. `DurationSeconds`
   must be between 900 and `s3.sts.max-duration-seconds` (default 3600).
   `AssumeRoleWithWebIdentity`, `AssumeRoleWithSAML`, `GetCallerIdentity` and the other actions

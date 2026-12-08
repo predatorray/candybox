@@ -89,6 +89,20 @@ class S3GatewayConfigTest {
     }
 
     @Test
+    void anyRegionDefaultsOffAndIsSetFromFileOrEnvironment() {
+        Properties base = props("zookeeper.connect", "zk:2181");
+        assertThat(S3GatewayConfig.fromProperties(base, Map.of()).s3AuthAnyRegion()).isFalse();
+        assertThat(S3GatewayConfig.fromProperties(
+                props("zookeeper.connect", "zk:2181", "s3.auth.any-region", "true"), Map.of())
+                .s3AuthAnyRegion()).isTrue();
+        assertThat(S3GatewayConfig.fromProperties(base,
+                Map.of("CANDYBOX_S3_AUTH_ANY_REGION", "true")).s3AuthAnyRegion()).isTrue();
+        assertThat(S3GatewayConfig.fromProperties(
+                props("zookeeper.connect", "zk:2181", "s3.auth.any-region", "true"),
+                Map.of("CANDYBOX_S3_AUTH_ANY_REGION", "false")).s3AuthAnyRegion()).isFalse();
+    }
+
+    @Test
     void bindWithoutPortFallsBackToDefaultPort() {
         S3GatewayConfig c = S3GatewayConfig.fromProperties(
                 props("zookeeper.connect", "zk:2181", "s3.bind", "myhost"), Map.of());
