@@ -57,6 +57,18 @@ Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `
 `ListParts`. Background TTL sweeps abandon stale uploads after `multipart.upload.ttl.millis` (7 days by
 default).
 
+## Object tagging
+
+`GetObjectTagging`, `PutObjectTagging` and `DeleteObjectTagging` (`?tagging` on an object) are
+supported, as is `x-amz-tagging` on `PutObject` and `CreateMultipartUpload` (applied when the
+upload completes). `CopyObject` keeps the source's tags unless `x-amz-tagging-directive: REPLACE`
+asks for the request's `x-amz-tagging`. GET and HEAD return `x-amz-tagging-count`. An object has at
+most 10 tags with keys of 1–128 and values of up to 256 characters; anything else is
+`400 InvalidTag`. Changing the tags keeps the object's ETag and `Last-Modified`. Reading tags needs
+read access to the bucket, or ownership or a `READ_ACP` grant on the object (a `public-read` object
+does not expose its tags); changing them needs write access to the bucket. Bucket tagging is not
+supported.
+
 ## Upload integrity
 
 A `Content-MD5` header is verified against every request body (`400 InvalidDigest` when malformed,
@@ -72,15 +84,15 @@ headers or fields.
 
 The gateway's S3 compatibility is verified against the industry-standard
 [`ceph/s3-tests`](https://github.com/ceph/s3-tests) suite. The latest calibration runs the gateway
-with **SigV4 auth + S3 ACLs enabled**: **209 / 838** boto3 functional tests pass, zero suite errors.
+with **SigV4 auth + S3 ACLs enabled**: **224 / 838** boto3 functional tests pass, zero suite errors.
 The extra passes over an unauthenticated gateway are the multi-user / ACL / cross-account-access tests
 that real authentication unlocks (`bucket_acl_*`, `object_acl_*`, `access_bucket_*`, anonymous-access
 and bad-auth checks).
 
 The remaining gaps the v1 gateway does not yet implement are **versioning, SSE, POST object,
-lifecycle, bucket policy, CORS, tagging, and Object Lock** (conditional GET/HEAD and
-conditional writes are supported). Requests for these
-unimplemented subresources (for example `?tagging` or `?policy`) return `501 NotImplemented`
+lifecycle, bucket policy, CORS, bucket tagging, and Object Lock** (conditional GET/HEAD,
+conditional writes and object tagging are supported). Requests for these
+unimplemented subresources (for example bucket `?tagging` or `?policy`) return `501 NotImplemented`
 rather than falling through to the plain object or bucket operation. Requests that ask for SSE
 fail (`501 NotImplemented` for SSE-S3 / SSE-KMS, `400 InvalidArgument` for SSE-C) instead of
 storing the object unencrypted. See

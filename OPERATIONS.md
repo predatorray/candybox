@@ -193,8 +193,23 @@ version: 9" (no data is lost, and an upgraded node recovers the partition). To r
    again. Partitions that never logged a v9 edit can skip this step.
 4. Roll the nodes back.
 
-Manifest records use format v8 (v9 only for edits adding a multipart upload with object headers);
-upgraded readers still accept v2–v8. Binaries older than the
+S3 object tags (#250: Get/Put/DeleteObjectTagging, `x-amz-tagging` on PutObject,
+CreateMultipartUpload and CopyObject with `x-amz-tagging-directive`) are stored the same way, in
+another non-critical `CandyLocator` v4 field, so they need no stopped-cluster upgrade either: an
+older node keeps the tags unchanged on every rewrite and serves the object without them. Upgrade
+every node before the gateways. An upgraded gateway sends PUTs (buffered or streamed) and
+CreateMultipartUploads carrying tags, and CopyObjects with `x-amz-tagging-directive: REPLACE`, with request body version 6, and
+Put/DeleteObjectTagging as a new request type; an older node rejects the former with an error and
+drops the connection on the latter, so tags are never silently lost. Against an older node,
+GetObjectTagging answers an empty tag set and GET/HEAD omit `x-amz-tagging-count`. Tag limits
+are S3's and fixed: 10 tags per object, keys of 1–128 and values of up to 256 characters (the
+gateway answers `400 InvalidTag`). A multipart upload created with tags is recorded in manifest
+format v10, which binaries that predate tags cannot recover ("Unsupported ManifestEdit version:
+10"); roll back with the steps above, completing or aborting uploads created with tags (or
+headers) in step 2.
+
+Manifest records use format v8 (v9 for edits adding a multipart upload with object headers, v10
+with object tags); upgraded readers still accept v2–v10. Binaries older than the
 receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
 records; neither can roll back a partition after an upgraded writer has owned it. Follow the
 coordinated upgrade below rather than assigning new-format partitions to older readers.

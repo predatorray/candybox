@@ -20,6 +20,7 @@ import java.util.Map;
 import me.predatorray.candybox.common.CandyLocator;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.exception.SerializationException;
 import me.predatorray.candybox.common.serial.BinaryReader;
 import me.predatorray.candybox.common.serial.BinaryWriter;
@@ -89,6 +90,8 @@ record LocatorRelay(String requester, String srcKey, String renameToken, String 
                 // Trailing committed object headers: older readers stop before them, and their
                 // absence reads back as none.
                 consumer.committed().headers().writeTo(w);
+                // Then the committed tags, likewise trailing and optional.
+                consumer.committed().tags().writeTo(w);
             }
         }
         return w.toByteArray();
@@ -112,9 +115,10 @@ record LocatorRelay(String requester, String srcKey, String renameToken, String 
                 CandyLocator source = relay.locator();
                 ObjectHeaders headers = r.hasRemaining() ? ObjectHeaders.readFrom(r)
                         : ObjectHeaders.EMPTY;
+                ObjectTags tags = r.hasRemaining() ? ObjectTags.readFrom(r) : ObjectTags.EMPTY;
                 relay = relay.committed(new CandyMetadata(m.contentLength(), m.contentType(),
                         m.userMetadata(), source.etagCrc32c(), m.hlc(), m.createdAtMillis(),
-                        Math.max(1, source.partCount()), source.etag(), headers));
+                        Math.max(1, source.partCount()), source.etag(), headers, tags));
             }
         }
         return relay;

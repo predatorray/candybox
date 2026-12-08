@@ -33,6 +33,7 @@ import me.predatorray.candybox.bookkeeper.fake.InMemoryLedgerStore;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.Mutation;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.config.LedgerRole;
@@ -202,10 +203,36 @@ class FormatCompatibilityTest {
                 Map.of(), headers, 1, Map.of(1, part));
         ManifestEdit edit = ManifestEdit.builder().addedUploads(List.of(plain, withHeaders)).build();
         byte[] v9 = ManifestSerializer.serialize(edit);
-        assertThat(v9[0]).isEqualTo(ManifestSerializer.FORMAT_VERSION).isEqualTo((byte) 9);
+        assertThat(v9[0]).isEqualTo((byte) 9);
         ManifestEdit decoded = ManifestSerializer.deserialize(v9);
         assertThat(decoded.addedUploads()).containsExactly(plain, withHeaders);
         assertThat(decoded.addedUploads().get(1).headers()).isEqualTo(headers);
+    }
+
+    @Test
+    void writesV10OnlyForEditsWhoseAddedUploadsCarryObjectTags() {
+        Part part = new Part(25, 1024, 1234, List.of(new SegmentRef(80, 0, 1)));
+        ObjectHeaders headers = new ObjectHeaders(Map.of(ObjectHeaders.CACHE_CONTROL, "no-store"));
+        MultipartUploadState withHeaders = new MultipartUploadState("upload-1", "k", null,
+                Map.of(), headers, 1, Map.of(1, part));
+        ObjectTags tags = new ObjectTags(Map.of("project", "candy", "empty", ""));
+        MultipartUploadState withTags = new MultipartUploadState("upload-2", "k2", "text/plain",
+                Map.of("a", "1"), ObjectHeaders.EMPTY, tags, 7, Map.of(1, part));
+
+        // Headers but no tags: still v9, so a binary that knows v9 but predates tags reads it.
+        byte[] v9 = ManifestSerializer.serialize(ManifestEdit.builder()
+                .addedUploads(List.of(withHeaders)).build());
+        assertThat(v9[0]).isEqualTo((byte) 9);
+
+        byte[] v10 = ManifestSerializer.serialize(ManifestEdit.builder()
+                .addedUploads(List.of(withHeaders, withTags)).build());
+        assertThat(v10[0]).isEqualTo(ManifestSerializer.FORMAT_VERSION).isEqualTo((byte) 10);
+        ManifestEdit decoded = ManifestSerializer.deserialize(v10);
+        assertThat(decoded.addedUploads()).containsExactly(withHeaders, withTags);
+        assertThat(decoded.addedUploads().get(1).tags()).isEqualTo(tags);
+        assertThat(decoded.addedUploads().get(0).tags().isEmpty()).isTrue();
+        // A part re-upload keeps the upload's tags (withPart copies every field).
+        assertThat(withTags.withPart(2, part).tags()).isEqualTo(tags);
     }
 
     /** Removes the v8 "no MD5" flag byte that follows each encoding of {@code part}. */

@@ -51,6 +51,7 @@ import me.predatorray.candybox.common.LocatorType;
 import me.predatorray.candybox.common.Mutation;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.RangeTombstone;
 import me.predatorray.candybox.common.SegmentRef;
@@ -581,11 +582,25 @@ public final class BoxEngine implements AutoCloseable {
                                   Map<String, String> userMetadata, ObjectHeaders headers,
                                   String idempotencyToken, ObjectAcl acl,
                                   CandyPrecondition precondition) {
+        return putCandy(key, data, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /**
+     * Conditional put also storing the standard object headers and the object's tag set
+     * ({@code x-amz-tagging}; locator v4 field 3), validated against the S3 tag limits.
+     */
+    public CandyMetadata putCandy(CandyKey key, InputStream data, String contentType,
+                                  Map<String, String> userMetadata, ObjectHeaders headers,
+                                  ObjectTags tags, String idempotencyToken, ObjectAcl acl,
+                                  CandyPrecondition precondition) {
         Validation.checkCandyKey(key, config.sizeLimits());
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         objectHeaders.validate();
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        objectTags.validate();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
@@ -607,7 +622,8 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
                     clock.currentTimeMillis(), written.segments(), acl,
-                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders);
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders,
+                    objectTags);
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);
@@ -650,10 +666,23 @@ public final class BoxEngine implements AutoCloseable {
      */
     public String createMultipartUpload(CandyKey key, String contentType,
                                         Map<String, String> userMetadata, ObjectHeaders headers) {
+        return createMultipartUpload(key, contentType, userMetadata, headers, ObjectTags.EMPTY);
+    }
+
+    /**
+     * {@link #createMultipartUpload(CandyKey, String, Map, ObjectHeaders)} also recording the tag
+     * set the completed object is stored with ({@code x-amz-tagging}). An upload with tags is
+     * recorded in a manifest v10 edit.
+     */
+    public String createMultipartUpload(CandyKey key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags) {
         Validation.checkCandyKey(key, config.sizeLimits());
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         objectHeaders.validate();
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        objectTags.validate();
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         lock.writeLock().lock();
         try {
@@ -664,7 +693,8 @@ public final class BoxEngine implements AutoCloseable {
             }
             String uploadId = generateUploadId();
             MultipartUploadState upload = new MultipartUploadState(uploadId, key.value(), contentType,
-                    metadata, objectHeaders, clock.currentTimeMillis(), java.util.Map.of());
+                    metadata, objectHeaders, objectTags, clock.currentTimeMillis(),
+                    java.util.Map.of());
             manifest.apply(ManifestEdit.builder().addUpload(upload).build());
             return uploadId;
         } finally {
@@ -797,13 +827,24 @@ public final class BoxEngine implements AutoCloseable {
                                          Map<String, String> userMetadata, ObjectHeaders headers,
                                          String idempotencyToken, ObjectAcl acl,
                                          CandyPrecondition precondition) {
+        return commitStagedPut(write, key, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /** {@link #commitStagedPut} also storing the object headers and the tag set ({@code tags}). */
+    public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers,
+                                         ObjectTags tags, String idempotencyToken, ObjectAcl acl,
+                                         CandyPrecondition precondition) {
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Map<String, String> metadata;
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
         try {
             Validation.checkCandyKey(key, config.sizeLimits());
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
             objectHeaders.validate();
+            objectTags.validate();
             metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         } catch (RuntimeException invalid) {
             abortStaged(write);
@@ -825,7 +866,8 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
                     clock.currentTimeMillis(), written.segments(), acl,
-                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders);
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders,
+                    objectTags);
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);
@@ -1098,7 +1140,7 @@ public final class BoxEngine implements AutoCloseable {
             Hlc stamp = hlc.tick();
             CandyLocator locator = new CandyLocator(stamp, LocatorType.PUT, upload.contentType(),
                     upload.userMetadata(), clock.currentTimeMillis(), ordered, acl,
-                    multipartEtag(ordered), upload.headers());
+                    multipartEtag(ordered), upload.headers(), upload.tags());
             Mutation mutation = new Mutation(targetKey, locator);
             // Validate that the assembled locator stays within the configured cap before we write
             // anything irrevocable. (Re-serialized by SSTableWriter later anyway.)
@@ -1355,15 +1397,34 @@ public final class BoxEngine implements AutoCloseable {
                                    CandyPrecondition sourcePrecondition,
                                    String contentType, Map<String, String> userMetadata,
                                    ObjectHeaders headers) {
+        return copyCandy(src, dst, idempotencyToken, dstAcl, authorizeSource, precondition,
+                sourcePrecondition, contentType, userMetadata, headers, null);
+    }
+
+    /**
+     * Copy as above that also replaces the source's tag set with {@code tags} when non-null (S3
+     * {@code x-amz-tagging-directive: REPLACE}, independent of the metadata directive); a null
+     * {@code tags} keeps the source's tags.
+     */
+    public CandyMetadata copyCandy(CandyKey src, CandyKey dst, String idempotencyToken,
+                                   ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource,
+                                   CandyPrecondition precondition,
+                                   CandyPrecondition sourcePrecondition,
+                                   String contentType, Map<String, String> userMetadata,
+                                   ObjectHeaders headers, ObjectTags tags) {
         ObjectHeaders newHeaders = null;
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
             newHeaders = ObjectHeaders.orEmpty(headers);
             newHeaders.validate();
         }
+        if (tags != null) {
+            tags.validate();
+        }
         return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource,
                 CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition),
-                contentType, userMetadata == null ? null : Map.copyOf(userMetadata), newHeaders);
+                contentType, userMetadata == null ? null : Map.copyOf(userMetadata), newHeaders,
+                tags);
     }
 
     /**
@@ -1383,13 +1444,14 @@ public final class BoxEngine implements AutoCloseable {
                                      Consumer<ObjectAcl> authorizeSource) {
         // A rename is a move: the object keeps its identity, so owner + grants travel with it.
         return copyOrRename(src, dst, idempotencyToken, true, null, authorizeSource,
-                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null, null);
+                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null, null, null);
     }
 
     /**
      * {@code dstAcl == null} ⇒ keep the source's owner/grants (rename); else stamp it (copy).
      * {@code newMetadata == null} ⇒ keep the source's content type, user metadata and object
      * headers; else take {@code newContentType}, {@code newMetadata} and {@code newHeaders}.
+     * {@code newTags == null} ⇒ keep the source's tag set; else store {@code newTags}.
      */
     private CandyMetadata copyOrRename(CandyKey src, CandyKey dst, String idempotencyToken,
                                        boolean tombstoneSource, ObjectAcl dstAcl,
@@ -1397,7 +1459,7 @@ public final class BoxEngine implements AutoCloseable {
                                        CandyPrecondition dstCondition,
                                        CandyPrecondition srcCondition,
                                        String newContentType, Map<String, String> newMetadata,
-                                       ObjectHeaders newHeaders) {
+                                       ObjectHeaders newHeaders, ObjectTags newTags) {
         Validation.checkCandyKey(src, config.sizeLimits());
         Validation.checkCandyKey(dst, config.sizeLimits());
         // A self-copy is meaningful only as a metadata replacement (an in-place update).
@@ -1435,7 +1497,7 @@ public final class BoxEngine implements AutoCloseable {
                     clock.currentTimeMillis(), source.parts(),
                     dstAcl == null ? source.acl() : dstAcl, source.etag(),
                     newMetadata == null ? source.headers() : ObjectHeaders.orEmpty(newHeaders),
-                    source.extensions());
+                    newTags == null ? source.tags() : newTags, source.extensions());
             Mutation dstMutation = new Mutation(dst, dstLocator);
             // Reject oversized locators and serialize the complete batch before any append.
             me.predatorray.candybox.common.serial.CandyLocatorSerializer.serialize(dstLocator,
@@ -1524,7 +1586,8 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata zeroCopyRename(CandyKey dst, CandyLocator source, String token,
             String incarnation, String relayToken, int srcPartition, String srcKey, Runnable beforeCommit) {
         return zeroCopyPut(dst, source.parts(), source.contentType(), source.userMetadata(), 0,
-                source.acl(), source.etag(), source.headers(), source.extensions(), null,
+                source.acl(), source.etag(), source.headers(), source.tags(), source.extensions(),
+                null,
                 result -> new RenameReceipt(token, incarnation, relayToken,
                         srcPartition, srcKey, source.hlc(), dst.value(), result), token, beforeCommit,
                 CandyPrecondition.NONE);
@@ -1542,7 +1605,8 @@ public final class BoxEngine implements AutoCloseable {
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, String idempotencyToken) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
-                ObjectHeaders.EMPTY, List.of(), idempotencyToken, CandyPrecondition.NONE);
+                ObjectHeaders.EMPTY, ObjectTags.EMPTY, List.of(), idempotencyToken,
+                CandyPrecondition.NONE);
     }
 
     /**
@@ -1555,34 +1619,38 @@ public final class BoxEngine implements AutoCloseable {
                                      ObjectAcl acl, String idempotencyToken,
                                      CandyPrecondition precondition) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
-                ObjectHeaders.EMPTY, List.of(), idempotencyToken, precondition);
+                ObjectHeaders.EMPTY, ObjectTags.EMPTY, List.of(), idempotencyToken, precondition);
     }
 
     /**
      * {@link #zeroCopyPut(CandyKey, List, String, Map, long, ObjectAcl, String, CandyPrecondition)}
      * also keeping the source's stored ETag ({@code null} when the source has none) and its
      * preserved extension fields (the bytes are the same), and storing {@code headers} (the
-     * source's on a plain copy, the request's on a replacing one).
+     * source's on a plain copy, the request's on a replacing one) and {@code tags} (the source's
+     * unless the copy replaces them).
      */
     public CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers,
-                                     List<LocatorExtension> extensions, String idempotencyToken,
-                                     CandyPrecondition precondition) {
+                                     ObjectTags tags, List<LocatorExtension> extensions,
+                                     String idempotencyToken, CandyPrecondition precondition) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, etag,
-                headers, extensions, idempotencyToken, null, null, () -> { },
+                headers, tags, extensions, idempotencyToken, null, null, () -> { },
                 CandyPrecondition.orNone(precondition));
     }
 
     private CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
             Map<String, String> userMetadata, long createdAtMillis, ObjectAcl acl, ObjectEtag etag,
-            ObjectHeaders headers, List<LocatorExtension> extensions, String idempotencyToken,
+            ObjectHeaders headers, ObjectTags tags, List<LocatorExtension> extensions,
+            String idempotencyToken,
             java.util.function.Function<CandyLocator, RenameReceipt> receiptFactory,
             String renameToken, Runnable beforeCommit, CandyPrecondition precondition) {
         Validation.checkCandyKey(dst, config.sizeLimits());
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         objectHeaders.validate();
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        objectTags.validate();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
@@ -1607,7 +1675,7 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, contentType, metadata,
                     createdAtMillis > 0 ? createdAtMillis : clock.currentTimeMillis(),
                     List.copyOf(parts), acl == null ? ObjectAcl.NONE : acl, etag, objectHeaders,
-                    extensions);
+                    objectTags, extensions);
             Mutation mutation = new Mutation(dst, dstLocator);
             RenameReceipt receipt = receiptFactory == null ? null : receiptFactory.apply(dstLocator);
             if (receipt != null) {
@@ -1824,6 +1892,37 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator current = resolveLiveLocked(key)
                     .orElseThrow(() -> new CandyNotFoundException(box.value(), key.value()));
             CandyLocator updated = current.withAcl(hlc.tick(), acl);
+            Mutation mutation = new Mutation(key, updated);
+            wal.append(mutation);
+            active.put(mutation);
+            maybeFlushLocked();
+            putCount.incrementAndGet();
+            return CandyMetadata.from(updated);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Metadata-only rewrite replacing the live Candy's tag set (S3 PutObjectTagging, and
+     * DeleteObjectTagging with {@link ObjectTags#EMPTY}). Like {@link #setCandyAcl} it appends a new
+     * locator with a fresh HLC over the same parts, keeping the ETag, the creation time (S3
+     * {@code Last-Modified}), the ACL, the metadata and every other locator field.
+     *
+     * @throws CandyNotFoundException if there is no live Candy at {@code key}
+     */
+    public CandyMetadata setCandyTags(CandyKey key, ObjectTags tags) {
+        Validation.checkCandyKey(key, config.sizeLimits());
+        ObjectTags newTags = ObjectTags.orEmpty(tags);
+        newTags.validate();
+        lock.writeLock().lock();
+        try {
+            rejectIfStalled();
+            CandyLocator current = resolveLiveLocked(key)
+                    .orElseThrow(() -> new CandyNotFoundException(box.value(), key.value()));
+            CandyLocator updated = current.withTags(hlc.tick(), newTags);
+            me.predatorray.candybox.common.serial.CandyLocatorSerializer.serialize(updated,
+                    config.sizeLimits().maxLocatorBytes());
             Mutation mutation = new Mutation(key, updated);
             wal.append(mutation);
             active.put(mutation);

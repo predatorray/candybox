@@ -49,6 +49,8 @@ import me.predatorray.candybox.common.checksum.Crc32c;
  * @param headers         the stored standard S3 object headers ({@code Cache-Control},
  *                        {@code Content-Disposition}, ...), locator v4 extension field 2; never
  *                        null, {@link ObjectHeaders#EMPTY} when none (and for tombstones)
+ * @param tags            the object's S3 tag set, locator v4 extension field 3; never null,
+ *                        {@link ObjectTags#EMPTY} when none (and for tombstones)
  * @param extensions      extension fields this reader does not understand, preserved unchanged
  *                        (see {@link LocatorExtension}); never null
  */
@@ -62,6 +64,7 @@ public record CandyLocator(
         ObjectAcl acl,
         ObjectEtag etag,
         ObjectHeaders headers,
+        ObjectTags tags,
         List<LocatorExtension> extensions) {
 
     public CandyLocator {
@@ -85,6 +88,10 @@ public record CandyLocator(
         if (type == LocatorType.DELETE && !headers.isEmpty()) {
             throw new IllegalArgumentException("DELETE tombstone must carry no object headers");
         }
+        tags = ObjectTags.orEmpty(tags);
+        if (type == LocatorType.DELETE && !tags.isEmpty()) {
+            throw new IllegalArgumentException("DELETE tombstone must carry no object tags");
+        }
         extensions = extensions == null ? List.of() : List.copyOf(extensions);
         if (extensions.stream().map(LocatorExtension::tag).distinct().count() != extensions.size()) {
             throw new IllegalArgumentException("duplicate extension field");
@@ -94,12 +101,29 @@ public record CandyLocator(
         }
     }
 
-    /** A locator with object headers but no preserved extension fields. */
+    /** A locator without object tags (pre-tagging shape). */
+    public CandyLocator(Hlc hlc, LocatorType type, String contentType,
+                        Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
+                        ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers,
+                        List<LocatorExtension> extensions) {
+        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag, headers,
+                ObjectTags.EMPTY, extensions);
+    }
+
+    /** A locator with object headers and tags but no preserved extension fields. */
+    public CandyLocator(Hlc hlc, LocatorType type, String contentType,
+                        Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
+                        ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers, ObjectTags tags) {
+        this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag, headers,
+                tags, List.of());
+    }
+
+    /** A locator with object headers but no tags and no preserved extension fields. */
     public CandyLocator(Hlc hlc, LocatorType type, String contentType,
                         Map<String, String> userMetadata, long createdAtMillis, List<Part> parts,
                         ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers) {
         this(hlc, type, contentType, userMetadata, createdAtMillis, parts, acl, etag, headers,
-                List.of());
+                ObjectTags.EMPTY, List.of());
     }
 
     /** A locator with no object headers and no preserved extension fields. */
@@ -127,7 +151,14 @@ public record CandyLocator(
      * parts verbatim, so no bytes move and GC's segment refcounts are undisturbed. */
     public CandyLocator withAcl(Hlc newHlc, ObjectAcl newAcl) {
         return new CandyLocator(newHlc, type, contentType, userMetadata, createdAtMillis, parts,
-                newAcl, etag, headers, extensions);
+                newAcl, etag, headers, tags, extensions);
+    }
+
+    /** The same locator with a different tag set — the metadata-only PutObjectTagging rewrite
+     * reuses the parts, ETag and creation time verbatim, so Last-Modified and the ETag stay. */
+    public CandyLocator withTags(Hlc newHlc, ObjectTags newTags) {
+        return new CandyLocator(newHlc, type, contentType, userMetadata, createdAtMillis, parts,
+                acl, etag, headers, newTags, extensions);
     }
 
     public boolean isTombstone() {
@@ -254,8 +285,18 @@ public record CandyLocator(
                                           Map<String, String> userMetadata, int crc32c,
                                           long createdAtMillis, List<SegmentRef> segments,
                                           ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers) {
+        return singlePart(hlc, contentLength, chunkSize, contentType, userMetadata, crc32c,
+                createdAtMillis, segments, acl, etag, headers, ObjectTags.EMPTY);
+    }
+
+    /** {@link #singlePart} also storing the object's tag set (locator v4 field 3). */
+    public static CandyLocator singlePart(Hlc hlc, long contentLength, int chunkSize, String contentType,
+                                          Map<String, String> userMetadata, int crc32c,
+                                          long createdAtMillis, List<SegmentRef> segments,
+                                          ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers,
+                                          ObjectTags tags) {
         Part part = new Part(contentLength, chunkSize, crc32c, segments);
         return new CandyLocator(hlc, LocatorType.PUT, contentType, userMetadata, createdAtMillis,
-                List.of(part), acl, etag, headers);
+                List.of(part), acl, etag, headers, tags);
     }
 }

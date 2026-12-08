@@ -27,6 +27,7 @@ import me.predatorray.candybox.common.LocatorExtension;
 import me.predatorray.candybox.common.LocatorType;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.SegmentRef;
 import me.predatorray.candybox.common.config.SizeLimits;
@@ -60,6 +61,8 @@ import me.predatorray.candybox.common.exception.SerializationException;
  *     field 1 (non-critical) = ETag: bytes md5 (16 bytes), varint multipartCount (0 = single PUT)
  *     field 2 (non-critical) = object headers ({@link ObjectHeaders}, written only when non-empty):
  *                              varint count, {string lower-case name, string value} in name order
+ *     field 3 (non-critical) = object tags ({@link ObjectTags}, written only when non-empty):
+ *                              varint count, {string key, string value} in key order
  * </pre>
  *
  * <p>Extension fields are written in ascending field-number order, each at most once. A reader
@@ -94,6 +97,12 @@ public final class CandyLocatorSerializer {
      * unchanged on every rewrite.
      */
     static final int TAG_HEADERS = 2;
+
+    /**
+     * Extension field number of the object's tag set ({@link ObjectTags}); non-critical: a reader
+     * that predates it serves the object without tags and keeps the field unchanged on every rewrite.
+     */
+    static final int TAG_TAGS = 3;
 
     private CandyLocatorSerializer() {
     }
@@ -167,6 +176,12 @@ public final class CandyLocatorSerializer {
             headers.writeTo(field);
             fields.put(TAG_HEADERS, field.toByteArray());
         }
+        ObjectTags tags = locator.tags();
+        if (!tags.isEmpty()) {
+            BinaryWriter field = new BinaryWriter(64);
+            tags.writeTo(field);
+            fields.put(TAG_TAGS, field.toByteArray());
+        }
         for (LocatorExtension ext : locator.extensions()) {
             if (fields.put(ext.tag(), ext.payload()) != null) {
                 throw new IllegalArgumentException("Duplicate CandyLocator extension field "
@@ -233,6 +248,7 @@ public final class CandyLocatorSerializer {
 
         ObjectEtag etag = null;
         ObjectHeaders headers = ObjectHeaders.EMPTY;
+        ObjectTags tags = ObjectTags.EMPTY;
         List<LocatorExtension> preserved = new ArrayList<>();
         if (version >= 4) {
             int fieldCount = r.readVarInt();
@@ -264,6 +280,13 @@ public final class CandyLocatorSerializer {
                         throw new SerializationException(
                                 "Trailing bytes in CandyLocator object headers field");
                     }
+                } else if (number == TAG_TAGS && !critical) {
+                    BinaryReader field = new BinaryReader(payload);
+                    tags = ObjectTags.readFrom(field);
+                    if (field.hasRemaining()) {
+                        throw new SerializationException(
+                                "Trailing bytes in CandyLocator object tags field");
+                    }
                 } else if (critical) {
                     throw new SerializationException("Unknown critical CandyLocator extension field: "
                             + number);
@@ -275,7 +298,7 @@ public final class CandyLocatorSerializer {
 
         try {
             return new CandyLocator(hlc, type, contentType, md, createdAtMillis, parts,
-                    new ObjectAcl(owner, grants), etag, headers, preserved);
+                    new ObjectAcl(owner, grants), etag, headers, tags, preserved);
         } catch (IllegalArgumentException e) {
             throw new SerializationException("Invalid CandyLocator: " + e.getMessage(), e);
         }
