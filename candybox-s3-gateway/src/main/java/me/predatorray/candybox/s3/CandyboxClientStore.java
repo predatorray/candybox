@@ -58,6 +58,15 @@ final class CandyboxClientStore implements CandyStore, AutoCloseable {
     }
 
     @Override
+    public void putCandyStream(String box, String key, java.io.InputStream data,
+                               String contentType, Map<String, String> userMetadata,
+                               ObjectHeaders headers, ObjectTags tags, String owner,
+                               List<String> grants, CandyPrecondition precondition) {
+        client.putCandyStream(box, key, data, contentType, userMetadata, headers, tags, null,
+                owner, grants, precondition, streamChunkBytes);
+    }
+
+    @Override
     public PartUploadInfo uploadPartStream(String box, String key, String uploadId,
                                            int partNumber, java.io.InputStream data) {
         return client.uploadPartStream(box, key, uploadId, partNumber, data, streamChunkBytes);

@@ -605,13 +605,14 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         }
         Map<String, String> userMeta = userMetadata(request);
         ObjectHeaders headers = objectHeaders(request);
+        ObjectTags tags = S3Tagging.fromHeader(request.headers());
         CandyPrecondition precondition = S3Preconditions.destination(request.headers());
         S3UploadBody upload = new S3UploadBody(uploadBody, request.headers(), auth,
                 config.maxUploadBodyBytes());
         String storedType = contentType;
         putIfAbsentAware(() -> {
             store.putCandyStream(parts.bucket(), parts.key(), upload, storedType, userMeta,
-                    headers, ownerOf(auth), cannedGrantTexts(request), precondition);
+                    headers, tags, ownerOf(auth), cannedGrantTexts(request), precondition);
             return null;
         });
         FullHttpResponse r = empty(HttpResponseStatus.OK);

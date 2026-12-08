@@ -197,8 +197,8 @@ S3 object tags (#250: Get/Put/DeleteObjectTagging, `x-amz-tagging` on PutObject,
 CreateMultipartUpload and CopyObject with `x-amz-tagging-directive`) are stored the same way, in
 another non-critical `CandyLocator` v4 field, so they need no stopped-cluster upgrade either: an
 older node keeps the tags unchanged on every rewrite and serves the object without them. Upgrade
-every node before the gateways. An upgraded gateway sends PUTs and CreateMultipartUploads carrying
-tags, and CopyObjects with `x-amz-tagging-directive: REPLACE`, with request body version 6, and
+every node before the gateways. An upgraded gateway sends PUTs (buffered or streamed) and
+CreateMultipartUploads carrying tags, and CopyObjects with `x-amz-tagging-directive: REPLACE`, with request body version 6, and
 Put/DeleteObjectTagging as a new request type; an older node rejects the former with an error and
 drops the connection on the latter, so tags are never silently lost. Against an older node,
 GetObjectTagging answers an empty tag set and GET/HEAD omit `x-amz-tagging-count`. Tag limits

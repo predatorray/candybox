@@ -122,6 +122,19 @@ interface CandyStore {
                 precondition);
     }
 
+    /**
+     * Streamed put also storing the object's tag set. A store that cannot store tags rejects a put
+     * that carries some rather than silently dropping them.
+     */
+    default void putCandyStream(String box, String key, java.io.InputStream data,
+                                String contentType, Map<String, String> userMetadata,
+                                ObjectHeaders headers, ObjectTags tags, String owner,
+                                List<String> grants, CandyPrecondition precondition) {
+        requireNoTags(tags);
+        putCandyStream(box, key, data, contentType, userMetadata, headers, owner, grants,
+                precondition);
+    }
+
     /** Streamed {@link #uploadPart}, with the same contract as {@link #putCandyStream}. */
     default PartUploadInfo uploadPartStream(String box, String key, String uploadId,
                                             int partNumber, java.io.InputStream data) {

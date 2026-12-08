@@ -52,7 +52,7 @@ public enum Opcode {
     /** Metadata-only locator rewrite replacing one object's owner/grants. */
     SET_CANDY_ACL(45),
     /** Metadata-only locator rewrite replacing one object's tag set (object tagging, #250). */
-    SET_CANDY_TAGS(63),
+    SET_CANDY_TAGS(68),
 
     /** Relays a key's {@code CandyLocator} (via coordination) for a cross-partition zero-copy put. */
     GET_CANDY_LOCATOR(46),

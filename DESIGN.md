@@ -499,14 +499,16 @@ consults range tombstones across all tables rather than pruning by point range.
 - **Object tags** (#250): `PUT_CANDY` and `CREATE_MULTIPART_UPLOAD` may carry the tag set stored
   in locator field 3 (§2), and `COPY_CANDY` / `ZERO_COPY_PUT` may carry replacement tags
   (`x-amz-tagging-directive: REPLACE`, independent of the metadata replacement). They use request
-  body v6, accepted only for those four opcodes: a put's or create's v5 layout (headers always
+  body v6, accepted only for those four opcodes and `STREAM_BEGIN`: a put's or create's v5 layout (headers always
   written) then the tags; a tag-replacing copy's v1 fields, its precondition(s), a `bool` for the
   optional metadata replacement (in the v5 encoding), then the replacement tags (possibly none). A
   request without tags, and a copy that keeps the source's tags, keeps its earlier version. A
   tag-replacing copy is v6 even when it clears the tags, because a node that predates tags keeps
   field 3 opaque and would keep the source's. `RESPONSE_HEAD` appends the tags after the headers as
   an optional trailing field (older decoders ignore it; its absence decodes as none), and a
-  committed locator relay appends them likewise. A new opcode `SET_CANDY_TAGS` (63; Box `WRITE`,
+  committed locator relay appends them likewise. A streamed PUT's `STREAM_BEGIN` with tags is v6
+  as well (its v1 layout, then the tags), so a node with streamed uploads but no tags rejects it.
+  A new opcode `SET_CANDY_TAGS` (68; Box `WRITE`,
   like a put) carries `box | key | tags` and answers `OK` (PutObjectTagging, and
   DeleteObjectTagging with an empty set); GetObjectTagging reads the tags from `HEAD_CANDY`, so it
   needs `READ` and honours object grants like HeadObject. The owner rejects an invalid tag set with

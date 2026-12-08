@@ -452,10 +452,12 @@ public sealed interface Message {
     record StreamBeginRequest(String box, String key, String contentType,
                               Map<String, String> userMetadata, String idempotencyToken,
                               String owner, List<String> grants, CandyPrecondition precondition,
-                              String uploadId, int partNumber, ObjectHeaders headers)
+                              String uploadId, int partNumber, ObjectHeaders headers,
+                              ObjectTags tags)
             implements Message {
         public StreamBeginRequest {
             headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
             userMetadata = userMetadata == null ? Map.of() : userMetadata;
             grants = grants == null ? List.of() : grants;
             precondition = CandyPrecondition.orNone(precondition);
@@ -476,15 +478,29 @@ public sealed interface Message {
                                              ObjectHeaders headers, String idempotencyToken,
                                              String owner, List<String> grants,
                                              CandyPrecondition precondition) {
+            return put(box, key, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                    idempotencyToken, owner, grants, precondition);
+        }
+
+        /**
+         * A stream that becomes a single PUT of {@code key}, storing object {@code headers} and
+         * {@code tags}. With tags its body is v6, which nodes predating object tags reject.
+         */
+        public static StreamBeginRequest put(String box, String key, String contentType,
+                                             Map<String, String> userMetadata,
+                                             ObjectHeaders headers, ObjectTags tags,
+                                             String idempotencyToken, String owner,
+                                             List<String> grants, CandyPrecondition precondition) {
             return new StreamBeginRequest(box, key, contentType, userMetadata, idempotencyToken,
-                    owner, grants, precondition, null, 0, headers);
+                    owner, grants, precondition, null, 0, headers, tags);
         }
 
         /** A stream that becomes part {@code partNumber} of upload {@code uploadId}. */
         public static StreamBeginRequest part(String box, String key, String uploadId,
                                               int partNumber) {
             return new StreamBeginRequest(box, key, null, Map.of(), null, null, List.of(),
-                    CandyPrecondition.NONE, uploadId, partNumber, ObjectHeaders.EMPTY);
+                    CandyPrecondition.NONE, uploadId, partNumber, ObjectHeaders.EMPTY,
+                    ObjectTags.EMPTY);
         }
 
         public Opcode opcode() {

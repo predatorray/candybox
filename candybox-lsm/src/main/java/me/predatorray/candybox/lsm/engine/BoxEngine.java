@@ -827,13 +827,24 @@ public final class BoxEngine implements AutoCloseable {
                                          Map<String, String> userMetadata, ObjectHeaders headers,
                                          String idempotencyToken, ObjectAcl acl,
                                          CandyPrecondition precondition) {
+        return commitStagedPut(write, key, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /** {@link #commitStagedPut} also storing the object headers and the tag set ({@code tags}). */
+    public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers,
+                                         ObjectTags tags, String idempotencyToken, ObjectAcl acl,
+                                         CandyPrecondition precondition) {
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Map<String, String> metadata;
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
         try {
             Validation.checkCandyKey(key, config.sizeLimits());
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
             objectHeaders.validate();
+            objectTags.validate();
             metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         } catch (RuntimeException invalid) {
             abortStaged(write);
@@ -855,7 +866,8 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
                     clock.currentTimeMillis(), written.segments(), acl,
-                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders);
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders,
+                    objectTags);
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);

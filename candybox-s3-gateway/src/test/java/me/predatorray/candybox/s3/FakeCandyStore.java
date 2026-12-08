@@ -78,6 +78,16 @@ final class FakeCandyStore implements CandyStore {
     }
 
     @Override
+    public void putCandyStream(String box, String key, java.io.InputStream data,
+                               String contentType, Map<String, String> userMetadata,
+                               ObjectHeaders headers, ObjectTags tags, String owner,
+                               List<String> grants, CandyPrecondition precondition) {
+        putCandyStream(box, key, data, contentType, userMetadata, headers, owner, grants,
+                precondition);
+        setTags(box, key, tags);
+    }
+
+    @Override
     public PartUploadInfo uploadPartStream(String box, String key, String uploadId,
                                            int partNumber, java.io.InputStream data) {
         streamedParts++;

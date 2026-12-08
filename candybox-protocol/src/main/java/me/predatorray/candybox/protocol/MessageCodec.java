@@ -78,7 +78,8 @@ public final class MessageCodec {
      * precondition(s), {@code bool} metadata replacement present [+ the replacement as in
      * {@link #OBJECT_HEADERS_VERSION}], then the replacement tags, possibly none). A node that
      * predates tags rejects it instead of dropping the tags or keeping the source's (which it
-     * preserves as an opaque locator field). Requests without tags keep their older versions.
+     * preserves as an opaque locator field). A streamed PUT's {@code STREAM_BEGIN} with tags also
+     * uses it (its v1 layout, then the tags). Requests without tags keep their older versions.
      */
     private static final byte OBJECT_TAGS_VERSION = 6;
     /** Opcodes that accept a {@link #METADATA_REPLACE_VERSION} body. */
@@ -255,6 +256,7 @@ public final class MessageCodec {
             writeNullable(w, m.uploadId());
             w.writeVarInt(m.partNumber());
             m.headers().writeTo(w);
+            if (withTags) { m.tags().writeTo(w); }
         } else if (message instanceof Message.StreamBeginResponse m) {
             w.writeString(m.streamId());
         } else if (message instanceof Message.StreamAppendRequest m) {
@@ -486,7 +488,8 @@ public final class MessageCodec {
                 || version == OBJECT_HEADERS_VERSION
                         && OBJECT_HEADERS_OPCODES.contains(frame.opcode())
                 || version == OBJECT_TAGS_VERSION
-                        && OBJECT_HEADERS_OPCODES.contains(frame.opcode());
+                        && (OBJECT_HEADERS_OPCODES.contains(frame.opcode())
+                                || frame.opcode() == Opcode.STREAM_BEGIN);
         if (!accepted) {
             throw new ProtocolException("Unsupported message body version: " + version);
         }
@@ -566,7 +569,7 @@ public final class MessageCodec {
             case STREAM_BEGIN -> new Message.StreamBeginRequest(r.readString(), r.readString(),
                     readNullable(r), readMetadata(r), readNullable(r), readNullable(r),
                     readStrings(r), readPrecondition(r, true), readNullable(r), r.readVarInt(),
-                    readHeaders(r, true));
+                    readHeaders(r, true), readTags(r, withTags));
             case RESPONSE_STREAM_BEGIN -> new Message.StreamBeginResponse(r.readString());
             case STREAM_APPEND -> new Message.StreamAppendRequest(r.readString(), r.readString(),
                     r.readString(), r.readVarLong(), r.readBytes());
@@ -743,6 +746,8 @@ public final class MessageCodec {
             return m.replacementTags() != null;
         } else if (message instanceof Message.ZeroCopyPutRequest m) {
             return m.replacementTags() != null;
+        } else if (message instanceof Message.StreamBeginRequest m) {
+            return !m.tags().isEmpty();
         }
         return false;
     }

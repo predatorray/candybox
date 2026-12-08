@@ -341,6 +341,16 @@ class MessageCodecTest {
         assertThat(codec.encode(keeping).payload()[0]).isEqualTo((byte) 5);
         assertThat(((Message.CopyCandyRequest) roundTrip(keeping)).replacementTags()).isNull();
 
+        // A streamed PUT's begin carries its tags in v6 too; without tags it stays v1.
+        Message.StreamBeginRequest begin = Message.StreamBeginRequest.put("box", "k", null,
+                Map.of(), HEADERS, TAGS, null, null, List.of(), none);
+        assertThat(codec.encode(begin).payload()[0]).isEqualTo((byte) 6);
+        assertThat(roundTrip(begin)).isEqualTo(begin);
+        Message.StreamBeginRequest untaggedBegin = Message.StreamBeginRequest.put("box", "k",
+                null, Map.of(), HEADERS, null, null, List.of(), none);
+        assertThat(codec.encode(untaggedBegin).payload()[0]).isEqualTo((byte) 1);
+        assertThat(roundTrip(untaggedBegin)).isEqualTo(untaggedBegin);
+
         Message.SetCandyTagsRequest set = new Message.SetCandyTagsRequest("box", "k", TAGS);
         assertThat(codec.encode(set).payload()[0]).isEqualTo((byte) 1);
         assertThat(roundTrip(set)).isEqualTo(set);
