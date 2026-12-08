@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -45,6 +46,9 @@ import org.slf4j.LoggerFactory;
  *   # S3 access keys (SigV4 needs the actual secret — protect this file)
  *   s3.key.AKIAEXAMPLE.secret = wJalr...
  *   s3.key.AKIAEXAMPLE.principal = User:alice
+ *   # S3 session-token sealing keys (base64, >= 32 bytes; identical on every gateway replica)
+ *   s3.sts.key.k1 = &lt;base64&gt;
+ *   s3.sts.active-key = k1
  * </pre>
  */
 public final class FileCredentialStore implements CredentialStore, S3KeyStore {
@@ -55,6 +59,8 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
     private static final String SCRAM_PREFIX = "sasl.scram-sha-256.";
     private static final String PRINCIPAL_PREFIX = "sasl.principal.";
     private static final String S3_KEY_PREFIX = "s3.key.";
+    private static final String STS_KEY_PREFIX = "s3.sts.key.";
+    private static final String STS_ACTIVE_KEY = "s3.sts.active-key";
     private static final long RECHECK_INTERVAL_MILLIS = 1000;
 
     private final Path file;
@@ -87,6 +93,11 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
         return Optional.ofNullable(current().s3Keys.get(accessKeyId));
     }
 
+    @Override
+    public SessionTokenKeys sessionTokenKeys() {
+        return current().sessionTokenKeys;
+    }
+
     private Snapshot current() {
         // Re-stat the file at most once per interval (off the hot read path) and reload on change.
         recheckGate.runIfDue(this::reloadIfChanged);
@@ -110,7 +121,8 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
 
     private record Snapshot(Instant mtime, Map<String, String> plainVerifiers,
                             Map<String, ScramCredential> scramCredentials,
-                            Map<String, Principal> principals, Map<String, S3Key> s3Keys) {
+                            Map<String, Principal> principals, Map<String, S3Key> s3Keys,
+                            SessionTokenKeys sessionTokenKeys) {
 
         static Snapshot load(Path file) {
             Properties props = new Properties();
@@ -126,6 +138,8 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
             Map<String, Principal> principals = new LinkedHashMap<>();
             Map<String, String> s3Secrets = new LinkedHashMap<>();
             Map<String, Principal> s3Principals = new LinkedHashMap<>();
+            Map<String, byte[]> stsKeys = new LinkedHashMap<>();
+            String stsActiveKey = null;
             for (String key : props.stringPropertyNames()) {
                 String value = props.getProperty(key).trim();
                 if (key.startsWith(PLAIN_PREFIX)) {
@@ -135,6 +149,17 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
                 } else if (key.startsWith(PRINCIPAL_PREFIX)) {
                     principals.put(key.substring(PRINCIPAL_PREFIX.length()),
                             Principal.parse(value));
+                } else if (key.startsWith(STS_KEY_PREFIX)) {
+                    String keyId = key.substring(STS_KEY_PREFIX.length());
+                    try {
+                        stsKeys.put(keyId, Base64.getDecoder().decode(value));
+                    } catch (IllegalArgumentException e) {
+                        // Never echo the value: it is key material.
+                        throw new IllegalArgumentException(
+                                "session-token key '" + keyId + "' is not valid base64");
+                    }
+                } else if (key.equals(STS_ACTIVE_KEY)) {
+                    stsActiveKey = value.isEmpty() ? null : value;
                 } else if (key.startsWith(S3_KEY_PREFIX)) {
                     String rest = key.substring(S3_KEY_PREFIX.length());
                     if (rest.endsWith(".secret")) {
@@ -152,8 +177,12 @@ public final class FileCredentialStore implements CredentialStore, S3KeyStore {
                         Principal.user(e.getKey()));
                 s3Keys.put(e.getKey(), new S3Key(e.getKey(), e.getValue(), principal));
             }
+            if (stsActiveKey == null && stsKeys.size() == 1) {
+                stsActiveKey = stsKeys.keySet().iterator().next();
+            }
             return new Snapshot(mtime, Map.copyOf(plain), Map.copyOf(scram),
-                    Map.copyOf(principals), Map.copyOf(s3Keys));
+                    Map.copyOf(principals), Map.copyOf(s3Keys),
+                    new SessionTokenKeys(stsActiveKey, stsKeys));
         }
     }
 }

@@ -51,6 +51,7 @@ final class S3GatewayServer implements AutoCloseable {
     private final CandyStore store;
     private final S3Authenticator authenticator;
     private final S3AccessControl access;
+    private final S3Sts sts;
 
     private EventLoopGroup boss;
     private EventLoopGroup workers;
@@ -72,9 +73,23 @@ final class S3GatewayServer implements AutoCloseable {
         } else {
             keys = accessKeyId -> java.util.Optional.empty();
         }
+        me.predatorray.candybox.common.Clock clock = me.predatorray.candybox.common.SystemClock.INSTANCE;
+        S3SessionTokens sessions = null;
+        if (config.s3StsEnabled()) {
+            if (!authEnabled) {
+                throw new IllegalArgumentException("s3.sts.enabled=true requires s3.auth.enabled=true");
+            }
+            sessions = new S3SessionTokens(keys::sessionTokenKeys);
+            if (!sessions.canIssue()) {
+                throw new IllegalArgumentException("s3.sts.enabled=true requires an active session-token"
+                        + " key (s3.sts.key.<id> / s3.sts.active-key in the credentials file)");
+            }
+        }
         this.authenticator = new S3Authenticator(authEnabled, config.s3AllowAnonymous(), keys,
-                config.region(), me.predatorray.candybox.common.SystemClock.INSTANCE);
+                config.region(), clock, sessions);
         this.access = new S3AccessControl(authEnabled, store);
+        this.sts = sessions == null ? null
+                : new S3Sts(authenticator, sessions, clock, config.s3StsMaxDurationSeconds());
     }
 
     void start() {
@@ -107,7 +122,7 @@ final class S3GatewayServer implements AutoCloseable {
                         ch.pipeline().addLast(new HttpObjectAggregator(maxContent));
                         // Run the (blocking) handler off the I/O event loop.
                         ch.pipeline().addLast(blockingGroup,
-                                new S3Handler(store, config, authenticator, access));
+                                new S3Handler(store, config, authenticator, access, sts));
                     }
                 });
 
