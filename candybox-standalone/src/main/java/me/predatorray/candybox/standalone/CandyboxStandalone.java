@@ -161,7 +161,7 @@ public final class CandyboxStandalone implements AutoCloseable {
         deleteQuietly(credentialsFile);
     }
 
-    private static Path writeCredentials(StandaloneSettings settings, Path dataDir) {
+    static Path writeCredentials(StandaloneSettings settings, Path dataDir) {
         try {
             Path file = Files.createTempFile(dataDir, "candybox-standalone-credentials-",
                     ".properties");
@@ -205,7 +205,7 @@ public final class CandyboxStandalone implements AutoCloseable {
         }
     }
 
-    private static Principal bucketOwner(StandaloneSettings settings, S3GatewayConfig gatewayConfig) {
+    static Principal bucketOwner(StandaloneSettings settings, S3GatewayConfig gatewayConfig) {
         Path file = gatewayConfig.security().credentialsFile();
         if (gatewayConfig.s3AuthEnabled() && file != null) {
             return new FileCredentialStore(file).s3Key(settings.accessKey())
@@ -217,7 +217,7 @@ public final class CandyboxStandalone implements AutoCloseable {
         return Principal.user(settings.accessKey());
     }
 
-    private static void closeQuietly(AutoCloseable closeable) {
+    static void closeQuietly(AutoCloseable closeable) {
         if (closeable == null) {
             return;
         }
@@ -228,7 +228,7 @@ public final class CandyboxStandalone implements AutoCloseable {
         }
     }
 
-    private static void deleteQuietly(Path file) {
+    static void deleteQuietly(Path file) {
         if (file == null) {
             return;
         }
