@@ -38,7 +38,10 @@ import me.predatorray.candybox.common.exception.StorageException;
  * more than one {@link SegmentRef}. This shared-Syrup layout (rather than one Syrup per Candy) keeps
  * the ledger count down; the space-amplification tradeoff under deletes is documented in DESIGN.md.
  *
- * <p>Not thread-safe on its own; the owning {@code BoxEngine} serializes writes for a Box.
+ * <p>Writes to the shared open Syrup ({@link #writeCandy}, and streams created with
+ * {@link Stream#Stream()}) serialize on this manager. A staged stream ({@link #newStagedStream})
+ * writes only to Syrups of its own and serializes on the stream instead, so staged streams can be
+ * written concurrently with each other and with shared writes.
  */
 public final class SyrupManager implements AutoCloseable {
 
@@ -103,6 +106,13 @@ public final class SyrupManager implements AutoCloseable {
         private final boolean ownSyrups;
         private WritableLedger ownSyrup;
         private long bytesInOwnSyrup;
+        /**
+         * Every Syrup this stream created or wrote to, recorded before its first chunk is
+         * appended; readable without the stream's monitor (so a reader never waits for an
+         * in-flight append).
+         */
+        private final java.util.Set<Long> touchedSyrups =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
         private final Crc32c.Accumulator whole = new Crc32c.Accumulator();
         private final java.security.MessageDigest md5 = ObjectEtag.newMd5();
         private final List<SegmentRef> segments = new ArrayList<>();
@@ -125,19 +135,20 @@ public final class SyrupManager implements AutoCloseable {
 
         /** Bytes accepted so far, including the buffered tail. */
         public long length() {
-            return total + tailLength;
+            if (!ownSyrups) {
+                return total + tailLength; // serialized by the manager's caller
+            }
+            synchronized (this) {
+                return total + tailLength;
+            }
         }
 
-        /** The Syrups this stream has written chunks into so far. */
+        /**
+         * The Syrups this stream has created or written chunks into so far. Safe to call from
+         * any thread while another appends: a Syrup is listed before any chunk goes to it.
+         */
         public java.util.Set<Long> syrupIds() {
-            java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
-            for (SegmentRef seg : segments) {
-                ids.add(seg.syrupId());
-            }
-            if (segSyrupId != -1) {
-                ids.add(segSyrupId);
-            }
-            return ids;
+            return new java.util.LinkedHashSet<>(touchedSyrups);
         }
     }
 
@@ -149,7 +160,16 @@ public final class SyrupManager implements AutoCloseable {
      * it at every interleaved write, and a multipart locator of such parts could outgrow the
      * locator cap.) The cost is one Syrup ledger per open staged write. {@link #finish} or
      * {@link #release} closes it.
+     *
+     * <p>Calls for a staged stream serialize on the stream, not on this manager, so they can run
+     * outside the engine's write lock. Its Syrups are not reported to the manager's
+     * {@code onSyrupCreated} callback; the caller tracks them through {@link Stream#syrupIds()}.
      */
+    /** The monitor that serializes calls for {@code stream}. */
+    private Object monitor(Stream stream) {
+        return stream.ownSyrups ? stream : this;
+    }
+
     public Stream newStagedStream() {
         return new Stream(true);
     }
@@ -158,10 +178,12 @@ public final class SyrupManager implements AutoCloseable {
      * Closes a stream's own Syrup without finishing it (an abandoned staged write); its bytes stay
      * in the ledger for GC. Idempotent; a no-op for a stream sharing the open Syrup.
      */
-    public synchronized void release(Stream stream) {
-        stream.finished = true;
-        stream.tail = null;
-        closeOwnSyrup(stream);
+    public void release(Stream stream) {
+        synchronized (monitor(stream)) {
+            stream.finished = true;
+            stream.tail = null;
+            closeOwnSyrup(stream);
+        }
     }
 
     private static void closeOwnSyrup(Stream stream) {
@@ -181,7 +203,13 @@ public final class SyrupManager implements AutoCloseable {
      * shorter than a chunk is buffered (at most one chunk per stream) until more bytes or
      * {@link #finish} arrive.
      */
-    public synchronized void append(Stream stream, byte[] data, int off, int len) {
+    public void append(Stream stream, byte[] data, int off, int len) {
+        synchronized (monitor(stream)) {
+            appendLocked(stream, data, off, len);
+        }
+    }
+
+    private void appendLocked(Stream stream, byte[] data, int off, int len) {
         if (stream.finished) {
             throw new IllegalStateException("Stream already finished");
         }
@@ -203,7 +231,13 @@ public final class SyrupManager implements AutoCloseable {
     }
 
     /** Writes the buffered tail (if any) as the last chunk and returns the whole Candy's result. */
-    public synchronized SyrupWriteResult finish(Stream stream) {
+    public SyrupWriteResult finish(Stream stream) {
+        synchronized (monitor(stream)) {
+            return finishLocked(stream);
+        }
+    }
+
+    private SyrupWriteResult finishLocked(Stream stream) {
         if (stream.finished) {
             throw new IllegalStateException("Stream already finished");
         }
@@ -233,7 +267,7 @@ public final class SyrupManager implements AutoCloseable {
             if (stream.ownSyrup == null) {
                 stream.ownSyrup = ledgerStore.createLedger(syrupConfig);
                 stream.bytesInOwnSyrup = 0;
-                onSyrupCreated.accept(stream.ownSyrup.ledgerId());
+                stream.touchedSyrups.add(stream.ownSyrup.ledgerId());
             }
             target = stream.ownSyrup;
         } else {
@@ -242,6 +276,7 @@ public final class SyrupManager implements AutoCloseable {
         }
 
         long syrupId = target.ledgerId();
+        stream.touchedSyrups.add(syrupId);
         if (syrupId != stream.segSyrupId) {
             if (stream.segSyrupId != -1) {
                 stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst,

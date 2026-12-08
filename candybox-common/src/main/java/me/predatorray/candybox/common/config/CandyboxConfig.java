@@ -31,6 +31,7 @@ public final class CandyboxConfig {
     private final int bloomBitsPerKey;
     private final long memtableFlushThresholdBytes;
     private final long syrupRolloverBytes;
+    private final long syrupDedicatedThresholdBytes;
     private final int maxFrameSizeBytes;
     private final long ownershipLeaseTtlMillis;
     private final long leaseRenewIntervalMillis;
@@ -66,6 +67,7 @@ public final class CandyboxConfig {
         this.bloomBitsPerKey = b.bloomBitsPerKey;
         this.memtableFlushThresholdBytes = b.memtableFlushThresholdBytes;
         this.syrupRolloverBytes = b.syrupRolloverBytes;
+        this.syrupDedicatedThresholdBytes = b.syrupDedicatedThresholdBytes;
         this.maxFrameSizeBytes = b.maxFrameSizeBytes;
         this.ownershipLeaseTtlMillis = b.ownershipLeaseTtlMillis;
         this.leaseRenewIntervalMillis = b.leaseRenewIntervalMillis;
@@ -122,6 +124,17 @@ public final class CandyboxConfig {
 
     public long syrupRolloverBytes() {
         return syrupRolloverBytes;
+    }
+
+    /**
+     * A buffered PUT or part body larger than this many bytes is written to Syrups of its own
+     * outside the partition write lock (its chunk appends, CRC32C and MD5 run concurrently with the
+     * partition's other requests); the lock is then held only to commit it. Smaller bodies keep
+     * sharing the open Syrup and are written under the lock, which saves a ledger per write. A value
+     * {@code <= 0} disables the dedicated path.
+     */
+    public long syrupDedicatedThresholdBytes() {
+        return syrupDedicatedThresholdBytes;
     }
 
     public int maxFrameSizeBytes() {
@@ -263,6 +276,7 @@ public final class CandyboxConfig {
         private int bloomBitsPerKey = 10;
         private long memtableFlushThresholdBytes = 4L << 20;   // 4 MiB
         private long syrupRolloverBytes = 1L << 30;            // 1 GiB
+        private long syrupDedicatedThresholdBytes = 4L << 20;  // 4 MiB; <= 0 disables
         private int maxFrameSizeBytes = (16 << 20) + (64 << 10); // a 16 MiB part + metadata
         private long ownershipLeaseTtlMillis = 10_000L;        // 10s lease
         private long leaseRenewIntervalMillis = 3_000L;        // renew well within the TTL; 0 disables
@@ -314,6 +328,11 @@ public final class CandyboxConfig {
 
         public Builder syrupRolloverBytes(long v) {
             this.syrupRolloverBytes = v;
+            return this;
+        }
+
+        public Builder syrupDedicatedThresholdBytes(long v) {
+            this.syrupDedicatedThresholdBytes = v;
             return this;
         }
 
