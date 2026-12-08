@@ -150,4 +150,104 @@ class CandyboxClientBehaviourTest {
                     .hasCauseInstanceOf(IOException.class);
         }
     }
+
+    @Test
+    void streamedPutSendsBoundedAppendsAtIncreasingOffsetsThenCommits() {
+        List<Message> seen = new java.util.ArrayList<>();
+        try (CandyboxClient client = client(m -> {
+            seen.add(m);
+            return m instanceof Message.StreamBeginRequest ? new Message.StreamBeginResponse("s")
+                    : new Message.OkResponse();
+        })) {
+            byte[] data = new byte[25];
+            client.putCandyStream("my-box", "k", new ByteArrayInputStream(data), "t/x", Map.of(),
+                    null, null, List.of(), null, 10);
+        }
+        assertThat(seen).hasSize(5);
+        assertThat(seen.get(0)).isInstanceOf(Message.StreamBeginRequest.class);
+        assertThat(seen.subList(1, 4)).extracting(m -> ((Message.StreamAppendRequest) m).offset())
+                .containsExactly(0L, 10L, 20L);
+        assertThat(seen.subList(1, 4)).extracting(m -> ((Message.StreamAppendRequest) m).data().length)
+                .containsExactly(10, 10, 5);
+        assertThat(seen.get(4)).isEqualTo(new Message.StreamCommitRequest("my-box", "k", "s", 25));
+    }
+
+    @Test
+    void aFailingSourceAbortsTheStreamWithoutCommitting() {
+        List<Message> seen = new java.util.ArrayList<>();
+        try (CandyboxClient client = client(m -> {
+            seen.add(m);
+            return m instanceof Message.StreamBeginRequest ? new Message.StreamBeginResponse("s")
+                    : new Message.OkResponse();
+        })) {
+            java.io.InputStream failing = new java.io.InputStream() {
+                private int left = 15;
+
+                @Override
+                public int read() {
+                    if (left-- > 0) {
+                        return 0;
+                    }
+                    throw new IllegalStateException("bad digest");
+                }
+            };
+            assertThatThrownBy(() -> client.uploadPartStream("my-box", "k", "up", 1, failing, 10))
+                    .isInstanceOf(IllegalStateException.class).hasMessage("bad digest");
+        }
+        assertThat(seen.get(seen.size() - 1))
+                .isEqualTo(new Message.StreamAbortRequest("my-box", "k", "s"));
+        assertThat(seen).noneMatch(m -> m instanceof Message.StreamCommitRequest);
+    }
+
+    @Test
+    void aLostStreamIsRetriableNotOwner() {
+        try (CandyboxClient client = client(m -> m instanceof Message.StreamBeginRequest
+                ? new Message.StreamBeginResponse("s")
+                : new Message.ErrorResponse("UnknownStream", "lost"))) {
+            assertThatThrownBy(() -> client.putCandyStream("my-box", "k",
+                    new ByteArrayInputStream(new byte[3]), null, Map.of(), null, null, List.of(),
+                    null)).isInstanceOf(NotOwnerException.class);
+        }
+    }
+
+    @Test
+    void streamedPartReturnsTheStoredPartInfo() {
+        try (CandyboxClient client = client(m -> m instanceof Message.StreamBeginRequest
+                ? new Message.StreamBeginResponse("s")
+                : m instanceof Message.StreamCommitRequest
+                ? new Message.UploadPartResponse(7, 3, "0123456789abcdef0123456789abcdef")
+                : new Message.OkResponse())) {
+            CandyboxClient.PartUploadInfo info = client.uploadPartStream("my-box", "k", "up", 2,
+                    new ByteArrayInputStream(new byte[3]));
+            assertThat(info.partNumber()).isEqualTo(2);
+            assertThat(info.partLength()).isEqualTo(3);
+            assertThat(info.md5Hex()).isEqualTo("0123456789abcdef0123456789abcdef");
+        }
+    }
+
+    @Test
+    void aSlowSourceIsSentInPartialFramesOnceTheFlushIntervalPasses() {
+        java.io.InputStream slow = new java.io.InputStream() {
+            @Override
+            public int read() {
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return 1;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                b[off] = (byte) read();
+                return 1;
+            }
+        };
+        byte[] first = CandyboxClient.readChunk(slow, 1 << 20,
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(50));
+        assertThat(first.length).isBetween(1, 100);
+        assertThat(CandyboxClient.readChunk(new ByteArrayInputStream(new byte[0]), 10, 0)).isNull();
+        assertThat(CandyboxClient.readChunk(new ByteArrayInputStream(new byte[25]), 10, 0)).hasSize(10);
+    }
 }

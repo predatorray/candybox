@@ -44,6 +44,11 @@ A ranged GET with a matching `If-Match` is checked frame by frame against the sa
 CRC32C and length): if the object is overwritten while a multi-frame body streams, the connection
 is closed instead of mixing bytes. This is a content check, not a pin to one stored object version.
 
+A single `PutObject` or `UploadPart` body may be up to `s3.max-object-bytes` (5 GiB by default). A
+body larger than one node frame (16 MiB) is streamed to the node as it arrives, in 4 MiB pieces,
+instead of being held in memory, and nothing is stored unless the whole body arrives and passes its
+integrity checks. Such a signed upload must send `x-amz-content-sha256`, which the AWS SDKs do.
+
 Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `UploadPart` /
 `CompleteMultipart` / `AbortMultipartUpload`, plus `UploadPartCopy` and `ListMultipartUploads` /
 `ListParts`. Background TTL sweeps abandon stale uploads after `multipart.upload.ttl.millis` (7 days by

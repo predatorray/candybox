@@ -36,11 +36,14 @@ import org.slf4j.LoggerFactory;
  * dedicated blocking {@link EventExecutorGroup} on which {@link S3Handler} runs so the synchronous
  * Candybox client calls never block an I/O thread.
  *
- * <p>v1 aggregates each request into a {@code FullHttpRequest} (bounded by the configured max object
- * size, itself capped to ~2 GiB by the aggregator's int limit), consistent with the client's current
- * buffer-based API. True streaming awaits client streaming support — see {@code S3_GATEWAY_PLAN.md} §4.
+ * <p>Requests are aggregated into a {@code FullHttpRequest} bounded by one node frame, except a
+ * PutObject / UploadPart body larger than that, which {@link S3UploadStreamer} streams (with bounded
+ * buffering) to the handler and on to the key's owner in frame-sized appends (#248).
  */
 final class S3GatewayServer implements AutoCloseable {
+
+    /** A streamed upload body that sends nothing for this long fails with RequestTimeout. */
+    static final long BODY_IDLE_TIMEOUT_MILLIS = 120_000;
 
     private static final Logger LOG = LoggerFactory.getLogger(S3GatewayServer.class);
 
@@ -97,7 +100,10 @@ final class S3GatewayServer implements AutoCloseable {
                             ch.pipeline().addLast(new io.netty.handler.ssl.SslHandler(engine));
                         }
                         ch.pipeline().addLast(new HttpServerCodec());
-                        ch.pipeline().addLast(new S3BodyLimitHandler(maxBody));
+                        ch.pipeline().addLast(new S3UploadStreamer(maxBody,
+                                config.maxUploadBodyBytes(), BODY_IDLE_TIMEOUT_MILLIS));
+                        ch.pipeline().addLast(new S3BodyLimitHandler(maxBody,
+                                config.maxUploadBodyBytes()));
                         ch.pipeline().addLast(new HttpObjectAggregator(maxContent));
                         // Run the (blocking) handler off the I/O event loop.
                         ch.pipeline().addLast(blockingGroup,

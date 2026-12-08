@@ -260,9 +260,16 @@ final class SigV4 {
      */
     static String chunkSignature(byte[] signingKey, String amzDate, String scope,
                                  String previousSignature, byte[] chunkData) {
+        return chunkSignatureOfHash(signingKey, amzDate, scope, previousSignature,
+                sha256(chunkData));
+    }
+
+    /** {@link #chunkSignature} from the chunk data's SHA-256 (for chunks hashed as they stream). */
+    static String chunkSignatureOfHash(byte[] signingKey, String amzDate, String scope,
+                                       String previousSignature, byte[] chunkSha256) {
         String stringToSign = "AWS4-HMAC-SHA256-PAYLOAD\n" + amzDate + "\n" + scope + "\n"
                 + previousSignature + "\n" + hex(sha256(new byte[0])) + "\n"
-                + hex(sha256(chunkData));
+                + hex(chunkSha256);
         return signature(signingKey, stringToSign);
     }
 

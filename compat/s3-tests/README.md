@@ -22,7 +22,7 @@ The gateway supports path-style addressing only.
 |---|---|
 | Bucket create / head / delete, ownership-scoped ListBuckets | Object versioning |
 | ListObjects v1/v2 with prefix, delimiter, pagination and start-after (v2) | Bucket policy / public-access block |
-| Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
+| Object PUT / GET / HEAD / DELETE, multi-object delete; single PUT and upload part bodies up to `s3.max-object-bytes` (5 GiB), streamed when larger than one node frame (see below) | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
 | Conditional GET / HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) | |
 | Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | |
 | Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
@@ -45,6 +45,19 @@ request's path. As on AWS, a client that signs the path without `UriEncode`-ing 
 `SignatureDoesNotMatch`. ceph/s3-tests uses botocore,
 which already sends fully encoded URIs, so the allowlist does not exercise these
 wire forms; the gateway unit tests do.
+
+A PutObject or UploadPart body larger than one node frame (16 MiB by default) is
+streamed to the key's owner in 4 MiB appends while the gateway verifies it, and the
+object or part is published only after the whole body passed every check, so the
+size limit for a single PUT or part is `s3.max-object-bytes` (default 5 GiB), as on
+AWS. Two restrictions apply only to such large bodies: a signed request must send
+`x-amz-content-sha256` (`400 InvalidRequest` otherwise; the AWS SDKs always send
+it), and an `aws-chunked` checksum trailer must be declared in `x-amz-trailer`. An
+upload in flight when its partition changes owner fails with `503`, and nodes must
+be upgraded before the gateway (an older node refuses streamed uploads). The
+suite's objects and parts fit in one frame, so streaming is covered by the gateway
+unit tests and the `S3StreamedUploadIT` integration test (a 100 MiB PUT and a
+64 MiB part), not by the allowlist.
 
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
