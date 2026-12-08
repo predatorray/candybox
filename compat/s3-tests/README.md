@@ -54,10 +54,19 @@ Temporary credentials are off in the CI stack and are not exercised by ceph/s3-t
 Apache Paimon MinIO fixture's flow: the AWS SDK v1 STS client calls `AssumeRole` on the S3
 endpoint, then an S3 client signs header and presigned requests with the session credentials. A
 session acts as its caller's own principal; session policies (`Policy`, `PolicyArns`) are
-rejected rather than ignored. STS requests must be signed for the gateway's region (`s3.region`);
-clients that sign with an arbitrary region need #240. See
+rejected rather than ignored. STS requests, like S3 requests, must be signed for the gateway's
+region (`s3.region`) unless `s3.auth.any-region` is set (see below). See
 [OPERATIONS.md](../../OPERATIONS.md#s3-temporary-credentials-sts) for configuration, revocation and
 key rotation.
+
+By default, as on AWS, a signed request whose credential scope names a region
+other than `s3.region` gets 400 `AuthorizationHeaderMalformed`. Setting
+`s3.auth.any-region=true` (env `CANDYBOX_S3_AUTH_ANY_REGION`) accepts any scope
+region, as MinIO, SeaweedFS and RustFS do. Header, presigned and signed-streaming
+requests, and STS requests, are still verified with the scope's own region and
+service (`s3`, or `sts` on the STS endpoint). The CI
+stack keeps the strict default, so the suite does not exercise this option; the
+gateway unit tests do.
 
 A PutObject or UploadPart body larger than one node frame (16 MiB by default) is
 streamed to the key's owner in 4 MiB appends while the gateway verifies it, and the

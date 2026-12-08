@@ -926,7 +926,9 @@ the credentials file, so no session state is stored. A session carries exactly i
 principal, cannot call STS itself, ends at its expiry, and is revoked when its parent key is
 removed, re-mapped or given a new secret (the token seals a keyed fingerprint of the parent
 secret), or when its sealing key is removed; session policies, role mappings and
-web-identity federation are not implemented. It rejects uploads whose `Content-MD5` or `x-amz-checksum-*` value does not match
+web-identity federation are not implemented. The credential-scope region (S3 and STS scopes)
+must equal `s3.region` unless `s3.auth.any-region` is set; either way the signing key is derived
+from the scope's own region. It rejects uploads whose `Content-MD5` or `x-amz-checksum-*` value does not match
 the received body, before storing anything. Only per-part CRC32C is kept with an object, so
 request checksums are not returned on later reads. Native TCP supports SASL PLAIN over
 TLS and SCRAM-SHA-256. The admin API supports HTTPS and bearer-token protection for its JSON
