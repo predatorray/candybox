@@ -6,8 +6,8 @@
 #     compat/s3-tests/run.sh
 #
 # suite ref : 5522d1c (5522d1c)
-# endpoint  : http://127.0.0.1:19244
-# calibrated: 2026-12-05T02:18:02Z
+# endpoint  : http://127.0.0.1:19250
+# calibrated: 2026-12-06T18:51:43Z
 #
 s3tests/functional/test_s3.py::test_100_continue_error_retry
 s3tests/functional/test_s3.py::test_abort_multipart_upload
@@ -133,6 +133,8 @@ s3tests/functional/test_s3.py::test_encryption_sse_c_multipart_invalid_chunks_1
 s3tests/functional/test_s3.py::test_encryption_sse_c_multipart_invalid_chunks_2
 s3tests/functional/test_s3.py::test_encryption_sse_c_no_key
 s3tests/functional/test_s3.py::test_encryption_sse_c_no_md5
+s3tests/functional/test_s3.py::test_get_obj_head_tagging
+s3tests/functional/test_s3.py::test_get_obj_tagging
 s3tests/functional/test_s3.py::test_get_object_ifmatch_failed
 s3tests/functional/test_s3.py::test_get_object_ifmatch_good
 s3tests/functional/test_s3.py::test_get_object_ifmodifiedsince_failed
@@ -200,10 +202,18 @@ s3tests/functional/test_s3.py::test_object_write_file
 s3tests/functional/test_s3.py::test_object_write_read_update_read_delete
 s3tests/functional/test_s3.py::test_object_write_to_nonexist_bucket
 s3tests/functional/test_s3.py::test_object_write_with_chunked_transfer_encoding
+s3tests/functional/test_s3.py::test_put_delete_tags
+s3tests/functional/test_s3.py::test_put_excess_key_tags
+s3tests/functional/test_s3.py::test_put_excess_tags
+s3tests/functional/test_s3.py::test_put_excess_val_tags
+s3tests/functional/test_s3.py::test_put_max_kvsize_tags
+s3tests/functional/test_s3.py::test_put_max_tags
+s3tests/functional/test_s3.py::test_put_modify_tags
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_bad_enc_kms
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_c_kms
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_c_s3
 s3tests/functional/test_s3.py::test_put_obj_enc_conflict_s3_kms
+s3tests/functional/test_s3.py::test_put_obj_with_tags
 s3tests/functional/test_s3.py::test_put_object_if_match
 s3tests/functional/test_s3.py::test_put_object_ifmatch_failed
 s3tests/functional/test_s3.py::test_put_object_ifmatch_good
@@ -219,6 +229,7 @@ s3tests/functional/test_s3.py::test_ranged_request_invalid_range
 s3tests/functional/test_s3.py::test_ranged_request_response_code
 s3tests/functional/test_s3.py::test_ranged_request_return_trailing_bytes_response_code
 s3tests/functional/test_s3.py::test_ranged_request_skip_leading_bytes_response_code
+s3tests/functional/test_s3.py::test_set_multipart_tagging
 s3tests/functional/test_s3.py::test_sse_kms_no_key
 s3tests/functional/test_s3.py::test_sse_kms_not_declared
 s3tests/functional/test_s3.py::test_upload_part_copy_percent_encoded_key

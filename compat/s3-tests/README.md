@@ -361,14 +361,29 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-05T02:18:02Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19244` (the CI Compose stack with
+The checked-in header records **2026-12-06T18:51:43Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19250` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-213 passed, 531 failed, 94 skipped, with no collection or fixture errors. There
-are **213** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**25% (213/838)** (integer percentage rounded down).
+224 passed, 520 failed, 94 skipped, with no collection or fixture errors. There
+are **224** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**26% (224/838)** (integer percentage rounded down).
 
-**Changes from the 2026-12-02T17:14:38Z calibration (same suite revision).**
+**Changes from the 2026-12-05T02:18:02Z calibration (same suite revision).**
+Nothing was removed. Eleven object tagging tests were added; they pass because
+Get/Put/DeleteObjectTagging, `x-amz-tagging` on PutObject and
+CreateMultipartUpload, and `x-amz-tagging-count` are implemented (#250):
+- `test_get_obj_tagging`, `test_get_obj_head_tagging`
+- `test_put_max_tags`, `test_put_excess_tags`, `test_put_max_kvsize_tags`,
+  `test_put_excess_key_tags`, `test_put_excess_val_tags`
+- `test_put_modify_tags`, `test_put_delete_tags`
+- `test_put_obj_with_tags`, `test_set_multipart_tagging`
+
+The remaining tagging tests still fail for unrelated missing features: bucket
+tagging (`test_set_bucket_tagging`), bucket policies (`test_*_tags_*_public`,
+`test_bucket_policy_*_tag*`), POST object and lifecycle.
+
+**Changes in the 2026-12-05T02:18:02Z calibration, compared with the
+2026-12-02T17:14:38Z one (same suite revision).**
 Nothing was removed. Four tests were added; they pass because the standard
 object headers are stored and returned and GetObject honours `response-*`
 overrides (#244):
