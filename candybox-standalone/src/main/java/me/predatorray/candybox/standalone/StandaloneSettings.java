@@ -45,7 +45,9 @@ import me.predatorray.candybox.server.ServerConfig;
  *   <li>{@code CANDYBOX_STANDALONE_ZK_PORT} (2181), {@code CANDYBOX_STANDALONE_NODE_PORT} (9709),
  *       {@code CANDYBOX_STANDALONE_NODE_HEALTH_PORT} (9710) and
  *       {@code CANDYBOX_STANDALONE_S3_HEALTH_PORT} (9712). The S3 listener is the gateway's usual
- *       {@code CANDYBOX_S3_BIND} (default {@code 0.0.0.0:9711}).</li>
+ *       {@code CANDYBOX_S3_BIND} (default {@code 127.0.0.1:9711}; the image sets
+ *       {@code 0.0.0.0:9711}). The embedded ZooKeeper and the bookies listen on all
+ *       interfaces without authentication.</li>
  * </ul>
  */
 record StandaloneSettings(String accessKey, String secretKey, List<String> initialBuckets,
@@ -83,6 +85,11 @@ record StandaloneSettings(String accessKey, String secretKey, List<String> initi
                 port(env, "CANDYBOX_STANDALONE_S3_HEALTH_PORT", DEFAULT_S3_HEALTH_PORT));
     }
 
+    /** Whether the well-known default secret is in use (the launcher warns about it). */
+    boolean usesDefaultSecret() {
+        return DEFAULT_SECRET_KEY.equals(secretKey);
+    }
+
     /** {@code E/Qw/Qa} for every ledger role: all bookies, acknowledged by a majority. */
     String quorum() {
         return bookies + "/" + bookies + "/" + (bookies / 2 + 1);
@@ -99,7 +106,10 @@ record StandaloneSettings(String accessKey, String secretKey, List<String> initi
         props.setProperty("ledger.password", "candybox");
         props.setProperty("data.dir", dataDir.toString());
         props.setProperty("log.dir", dataDir.toString());
-        props.setProperty("balancer.interval.millis", "1000");
+        // No partition balancer: the single node takes every partition when a Box is created, so
+        // there is nothing to balance, and a running balancer races CandyboxNode.createBox (it can
+        // try to open a partition that does not exist yet and make the create fail).
+        props.setProperty("balancer.interval.millis", "0");
         for (String role : List.of("wal", "manifest", "sstable", "syrup")) {
             props.setProperty("quorum." + role, quorum());
         }
@@ -120,7 +130,9 @@ record StandaloneSettings(String accessKey, String secretKey, List<String> initi
      */
     S3GatewayConfig gatewayConfig(String zkConnect, Path credentialsFile, Map<String, String> env) {
         Properties props = new Properties();
-        props.setProperty("s3.bind", "0.0.0.0:" + S3GatewayConfig.DEFAULT_PORT);
+        // Loopback by default: a binary on a laptop or shared CI host must not offer well-known
+        // credentials to the network. The image sets CANDYBOX_S3_BIND=0.0.0.0:9711.
+        props.setProperty("s3.bind", "127.0.0.1:" + S3GatewayConfig.DEFAULT_PORT);
         props.setProperty("s3.auth.enabled", "true");
         props.setProperty("auth.credentials.file", credentialsFile.toString());
         Map<String, String> wired = new HashMap<>(env);

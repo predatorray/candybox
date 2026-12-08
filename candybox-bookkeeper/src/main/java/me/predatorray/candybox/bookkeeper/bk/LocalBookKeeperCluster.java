@@ -29,7 +29,8 @@ import org.apache.bookkeeper.util.LocalBookKeeper;
  * {@link LocalBookKeeper}. It backs the {@code candybox-standalone} launcher.
  *
  * <p><b>Not for production.</b> All state lives in fresh directories under {@code java.io.tmpdir}
- * and is deleted by {@link #close()}; nothing survives a restart. Bookie journals are not fsynced
+ * and is deleted by {@link #close()} (a killed process leaves them behind); nothing survives a
+ * restart. ZooKeeper and the bookies listen on all interfaces without authentication. Bookie journals are not fsynced
  * ({@code journalSyncData=false}), so a host crash can lose acknowledged writes. Running the
  * embedded ZooKeeper server needs Dropwizard {@code metrics-core} and {@code snappy-java} on the
  * classpath, which BookKeeper does not pull in transitively.
@@ -93,6 +94,8 @@ public final class LocalBookKeeperCluster implements AutoCloseable {
      * {@link LocalBookKeeper} waits for its ZooKeeper server by polling the {@code stat} command,
      * which ZooKeeper 3.5+ refuses unless allow-listed, so without this every start silently waits
      * out a 30 s timeout. Adds {@code stat} to the JVM-wide allow-list, keeping any configured entries.
+     * The system property is process-wide: it applies to every ZooKeeper server started in this JVM
+     * afterwards, and is not restored by {@link #close()}.
      */
     static void allowStatCommand() {
         String current = System.getProperty(FOUR_LETTER_WORDS);

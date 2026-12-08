@@ -89,7 +89,12 @@ public final class S3GatewayMain {
         LOG.info("Candybox S3 gateway stopped");
     }
 
-    /** Starts the gateway without a shutdown hook or blocking the caller. */
+    /**
+     * Starts the gateway without a shutdown hook or blocking the caller.
+     *
+     * <p><b>Internal API:</b> public only for the {@code candybox-standalone} launcher. No
+     * compatibility is promised across releases.
+     */
     public static RunningServer start(S3GatewayConfig config) {
         SecurityConfig security = config.security();
         LOG.info("Starting Candybox S3 gateway (bind={}:{}, zk={}, region={}, node-tls={}, node-auth={})",
@@ -139,7 +144,12 @@ public final class S3GatewayMain {
         return new RunningServer(ready, health, cluster, gateway, client, coordination, transport);
     }
 
-    /** A running gateway; close drains in reverse startup order and is idempotent. */
+    /**
+     * A running gateway; close drains in reverse startup order and is idempotent.
+     *
+     * <p><b>Internal API:</b> public only so the {@code candybox-standalone} launcher can compose a
+     * gateway in-process. No compatibility is promised across releases.
+     */
     public static final class RunningServer implements AutoCloseable {
         private final AtomicBoolean ready;
         private final GatewayHealthServer health;

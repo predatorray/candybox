@@ -36,7 +36,8 @@ S3 is served path-style on port 9711 with access key `candybox`, secret `candybo
 `us-east-1`. The image has a health check on the gateway's `:9712/readyz`, so Testcontainers can use
 `Wait.forHealthcheck()`. `latest-standalone` tracks `main`; releases are tagged `<version>-standalone`
 starting with the next release. Without Docker, `bin/candybox-standalone` in the distribution starts
-the same single process. Every setting is listed under "Standalone dev/test mode" in
+the same single process, with S3 on `127.0.0.1:9711`; its embedded ZooKeeper and bookies listen on
+all interfaces without authentication, so keep it off shared networks. Every setting is listed under "Standalone dev/test mode" in
 [`OPERATIONS.md`](https://github.com/predatorray/candybox/blob/main/OPERATIONS.md#standalone-devtest-mode).
 
 ## Distribution tarball

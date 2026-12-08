@@ -97,6 +97,23 @@ class StandaloneIT {
                 .extracting(o -> o.getKey()).containsExactly("a/b.txt");
     }
 
+    /**
+     * Test suites create buckets all the time. Regression for the PR #278 review (B1): with the
+     * partition balancer running, it raced {@code createBox} and made some creates fail.
+     */
+    @Test
+    void createsManyBucketsBackToBack() throws Exception {
+        awaitReady();
+        for (int i = 0; i < 20; i++) {
+            String bucket = "burst-" + i;
+            s3.createBucket(bucket);
+            s3.putObject(bucket, "k", "v" + i);
+            assertThat(s3.getObjectAsString(bucket, "k")).isEqualTo("v" + i);
+        }
+        assertThat(s3.listBuckets()).extracting(Bucket::getName)
+                .filteredOn(name -> name.startsWith("burst-")).hasSize(20);
+    }
+
     @Test
     void rejectsAWrongSecret() throws Exception {
         awaitReady();

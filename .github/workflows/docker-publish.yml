@@ -26,6 +26,7 @@ jobs:
       commit: ${{ steps.source.outputs.commit }}
       tag: ${{ steps.source.outputs.tag }}
       sha: ${{ steps.source.outputs.sha }}
+      variants: ${{ steps.source.outputs.variants }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,6 +45,13 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
           echo "sha=sha-$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          # Release tags that predate the single-container dev/test image have no `standalone`
+          # Dockerfile target; publish only the node image for them.
+          if grep -Eiq '^FROM[[:space:]].*[[:space:]]AS[[:space:]]+standalone[[:space:]]*$' Dockerfile; then
+            echo 'variants=["node","standalone"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'variants=["node"]' >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     name: Build ${{ matrix.variant }} ${{ matrix.arch }} image
@@ -53,7 +61,8 @@ jobs:
       matrix:
         # `node` is the default Dockerfile target (the storage node image, tags as before);
         # `standalone` is the single-container dev/test image, published with a -standalone suffix.
-        variant: [node, standalone]
+        # (Only `node` when the checked-out source has no `standalone` target, e.g. an older tag.)
+        variant: ${{ fromJSON(needs.prepare.outputs.variants) }}
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -132,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [node, standalone]
+        variant: ${{ fromJSON(needs.prepare.outputs.variants) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

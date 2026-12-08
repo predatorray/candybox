@@ -90,7 +90,10 @@ WORKDIR /opt/candybox
 # `docker build --target standalone -t candybox:standalone .`; see OPERATIONS.md.
 FROM runtime AS standalone
 
+# S3 listens on all container interfaces (the binary defaults to loopback); only 9711/9712 are
+# exposed, so the embedded ZooKeeper and bookies stay inside the container.
 ENV CANDYBOX_STANDALONE_DATA_DIR=/opt/candybox/data \
+    CANDYBOX_S3_BIND=0.0.0.0:9711 \
     CANDYBOX_HEAP_OPTS="-Xms128m -Xmx512m"
 
 # S3 API and the gateway's health/readiness/metrics.

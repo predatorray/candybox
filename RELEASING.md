@@ -255,6 +255,13 @@ development and test image, and publishes it to the same repository with a
 `-standalone` suffix on every tag: `X.Y.Z-standalone`, `sha-<commit>-standalone`,
 and `latest-standalone` from `main`. Both variants are multi-platform and are
 published independently, so one variant's failure does not block the other's manifest.
+A source whose `Dockerfile` has no `standalone` target (a release tag that predates
+it) publishes only the node image, so backfilling an older tag stays green.
+
+The distribution tarball, and therefore the node image, also ships the standalone
+launcher: `bin/candybox-standalone` and the `candybox-standalone`, `metrics-core` and
+`snappy-java` jars in `lib/`. The node image's entrypoint, command and ports are
+unchanged; the launcher is never started unless you run it.
 
 Pushing a `v*` tag starts the publisher. The Release workflow explicitly dispatches
 it after pushing its tag, since pushes made with `GITHUB_TOKEN` do not trigger other

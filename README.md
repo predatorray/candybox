@@ -141,7 +141,9 @@ s3.start();
 String endpoint = "http://" + s3.getHost() + ":" + s3.getMappedPort(9711); // path-style access
 ```
 
-Without Docker, `bin/candybox-standalone` from the distribution starts the same single process.
+Without Docker, `bin/candybox-standalone` from the distribution starts the same single process
+(S3 on `127.0.0.1:9711`; its embedded ZooKeeper and bookies listen on all interfaces, so keep it
+off shared networks).
 See [Standalone dev/test mode](OPERATIONS.md#standalone-devtest-mode) for every setting.
 
 ## Storing and retrieving objects

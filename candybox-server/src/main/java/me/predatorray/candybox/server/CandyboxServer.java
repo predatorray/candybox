@@ -94,7 +94,12 @@ public final class CandyboxServer {
         LOG.info("Candybox node {} stopped", config.nodeId());
     }
 
-    /** A started node; {@link #close()} drains it and is idempotent. */
+    /**
+     * A started node; {@link #close()} drains it and is idempotent.
+     *
+     * <p><b>Internal API:</b> public only so the {@code candybox-standalone} launcher can compose a
+     * node in-process. No compatibility is promised across releases.
+     */
     public static final class RunningServer implements AutoCloseable {
         private final ServerConfig config;
         private final AtomicBoolean ready;
@@ -140,7 +145,12 @@ public final class CandyboxServer {
         }
     }
 
-    /** Wires and starts the node without installing a shutdown hook or blocking. */
+    /**
+     * Wires and starts the node without installing a shutdown hook or blocking.
+     *
+     * <p><b>Internal API:</b> public only for the {@code candybox-standalone} launcher. No
+     * compatibility is promised across releases.
+     */
     public static RunningServer start(ServerConfig config) {
         SecurityConfig security = config.security();
         LOG.info("Starting Candybox node {} (bind={}:{}, advertised={}, zk={}, tls={}, auth={})",

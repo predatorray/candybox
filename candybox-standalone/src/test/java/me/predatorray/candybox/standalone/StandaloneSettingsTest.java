@@ -44,6 +44,9 @@ class StandaloneSettingsTest {
         assertThat(s.nodeHealthPort()).isEqualTo(9710);
         assertThat(s.s3HealthPort()).isEqualTo(9712);
         assertThat(s.quorum()).isEqualTo("1/1/1");
+        assertThat(s.usesDefaultSecret()).isTrue();
+        assertThat(StandaloneSettings.fromEnv(Map.of("CANDYBOX_S3_SECRET_KEY", "x"))
+                .usesDefaultSecret()).isFalse();
     }
 
     @Test
@@ -104,6 +107,8 @@ class StandaloneSettingsTest {
         for (LedgerRole role : LedgerRole.values()) {
             assertThat(node.tuning().quorum(role)).isEqualTo(new QuorumConfig(3, 3, 2));
         }
+        // No balancer: it races createBox on the single node (PR #278 review, B1).
+        assertThat(node.tuning().balancerIntervalMillis()).isZero();
         // Ordinary tuning keys still pass through.
         assertThat(node.tuning().partitionsPerBoxDefault()).isEqualTo(4);
     }
@@ -116,6 +121,7 @@ class StandaloneSettingsTest {
         S3GatewayConfig defaults = s.gatewayConfig(ZK, generated, Map.of("CANDYBOX_HEALTH_PORT", "1"));
         assertThat(defaults.s3AuthEnabled()).isTrue();
         assertThat(defaults.security().credentialsFile()).isEqualTo(generated);
+        assertThat(defaults.bindHost()).isEqualTo("127.0.0.1");
         assertThat(defaults.bindPort()).isEqualTo(9711);
         assertThat(defaults.healthPort()).isEqualTo(9712);
         assertThat(defaults.zookeeperConnect()).isEqualTo(ZK);

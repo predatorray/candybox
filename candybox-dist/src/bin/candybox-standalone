@@ -10,7 +10,10 @@
 # Configured through the environment (see OPERATIONS.md, "Standalone dev/test mode"):
 #   CANDYBOX_S3_ACCESS_KEY / CANDYBOX_S3_SECRET_KEY   default candybox / candyboxsecret
 #   CANDYBOX_S3_INITIAL_BUCKETS                       comma-separated buckets to pre-create
-#   CANDYBOX_S3_REGION, CANDYBOX_S3_BIND, ...         the gateway's usual keys
+#   CANDYBOX_S3_REGION, CANDYBOX_S3_BIND, ...         the gateway's usual keys (S3 binds to
+#                                                     127.0.0.1:9711 unless CANDYBOX_S3_BIND says
+#                                                     otherwise; ZooKeeper and the bookies listen
+#                                                     on all interfaces)
 #   CANDYBOX_STANDALONE_DATA_DIR                      where the throwaway data lives
 #                                                     (default: the JVM's temp directory)
 #   CANDYBOX_STANDALONE_BOOKIES, CANDYBOX_STANDALONE_*_PORT

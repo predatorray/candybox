@@ -618,9 +618,16 @@ GitHub Actions `services:`, a pytest fixture that spawns a binary).
 - **Startup order.** BookKeeper/ZooKeeper, the node, the initial buckets, then the gateway, so
   `GET :9712/readyz` answering 200 means the initial buckets exist. The image's `HEALTHCHECK` probes
   `/readyz`. Startup takes a few seconds (well under Testcontainers' 60 s default).
-- **Ports.** S3 on `9711` and gateway health/metrics on `9712` (the only ones the image exposes).
-  The node (`9709`, loopback only), its health server (`9710`) and ZooKeeper (`2181`) are also
-  bound; with the binary outside a container, move them if they clash.
+- **Ports and exposure.** S3 on `9711` and gateway health/metrics on `9712` (the only ones the
+  image exposes). The binary binds S3 to `127.0.0.1` by default; the image sets
+  `CANDYBOX_S3_BIND=0.0.0.0:9711`. The node (`9709`) listens on loopback only, but its health
+  server (`9710`), the embedded **ZooKeeper (`2181`) and the bookies (free ports) listen on all
+  interfaces without authentication**. Inside a container that is contained; when you run the
+  binary on a shared host, firewall those ports and move them if they clash. The launcher logs a
+  warning while the well-known default secret is in use.
+- **Stale data after a kill.** Data is deleted only on a clean shutdown (SIGTERM, Ctrl-C). A
+  `kill -9` leaves its `zookeeper*`, `bookie*` and `localbookkeeper*` directories behind under the
+  data directory; give each run its own `CANDYBOX_STANDALONE_DATA_DIR` and delete it afterwards.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -629,7 +636,7 @@ GitHub Actions `services:`, a pytest fixture that spawns a binary).
 | `CANDYBOX_S3_REGION` | `us-east-1` | The region clients must sign with (SigV4 checks it). |
 | `CANDYBOX_S3_AUTH_ENABLED` | `true` | Set `false` for an unauthenticated gateway. |
 | `CANDYBOX_AUTH_CREDENTIALS_FILE` | _(generated)_ | Use your own credentials file (several `s3.key.*` accounts) instead of the generated one. `CANDYBOX_S3_ACCESS_KEY` then only names the owner of the initial buckets and must be in the file. |
-| `CANDYBOX_S3_BIND` | `0.0.0.0:9711` | The S3 listener. |
+| `CANDYBOX_S3_BIND` | `127.0.0.1:9711` (`0.0.0.0:9711` in the image) | The S3 listener. |
 | `CANDYBOX_STANDALONE_DATA_DIR` | JVM temp dir | Where the throwaway data lives (`/opt/candybox/data` in the image). |
 | `CANDYBOX_STANDALONE_BOOKIES` | `1` | In-process bookies. |
 | `CANDYBOX_STANDALONE_ZK_PORT` / `_NODE_PORT` / `_NODE_HEALTH_PORT` / `_S3_HEALTH_PORT` | `2181` / `9709` / `9710` / `9712` | Internal ports. |

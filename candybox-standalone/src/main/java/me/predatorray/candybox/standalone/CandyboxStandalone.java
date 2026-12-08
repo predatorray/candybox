@@ -49,7 +49,9 @@ import org.slf4j.LoggerFactory;
  * and the SigV4 S3 gateway. See {@link StandaloneSettings} for the environment it reads.
  *
  * <p><b>Not for production.</b> Data lives in fresh directories under {@code java.io.tmpdir}, is
- * not fsynced, and is deleted on shutdown; every start is an empty cluster. There is no
+ * not fsynced, and is deleted on a clean shutdown (a killed process leaves its directories
+ * behind); every start is an empty cluster. The embedded ZooKeeper and bookies listen on all
+ * interfaces without authentication. There is no
  * replication beyond the in-process bookies and no failover.
  *
  * <p>Startup order: BookKeeper and ZooKeeper, the node, the initial buckets, then the gateway, so
@@ -113,6 +115,12 @@ public final class CandyboxStandalone implements AutoCloseable {
             credentialsFile = writeCredentials(settings, dataDir);
             S3GatewayConfig gatewayConfig = settings.gatewayConfig(cluster.zookeeperConnect(),
                     credentialsFile, env);
+            if (gatewayConfig.s3AuthEnabled() && gatewayConfig.security().credentialsFile()
+                    .equals(credentialsFile) && settings.usesDefaultSecret()) {
+                LOG.warn("Using the well-known default S3 secret for access key '{}'; set "
+                        + "CANDYBOX_S3_SECRET_KEY before exposing port {} beyond this machine",
+                        settings.accessKey(), gatewayConfig.bindPort());
+            }
             createInitialBuckets(settings, nodeConfig, gatewayConfig);
 
             S3GatewayMain.RunningServer gateway = S3GatewayMain.start(gatewayConfig);
