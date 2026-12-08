@@ -361,7 +361,7 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-06T18:51:43Z**, suite ref
+The checked-in header records **2026-12-08T00:56:03Z**, suite ref
 `5522d1c`, and endpoint `http://127.0.0.1:19250` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
 224 passed, 520 failed, 94 skipped, with no collection or fixture errors. There

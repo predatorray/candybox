@@ -7,7 +7,7 @@
 #
 # suite ref : 5522d1c (5522d1c)
 # endpoint  : http://127.0.0.1:19250
-# calibrated: 2026-12-06T18:51:43Z
+# calibrated: 2026-12-08T00:56:03Z
 #
 s3tests/functional/test_s3.py::test_100_continue_error_retry
 s3tests/functional/test_s3.py::test_abort_multipart_upload
