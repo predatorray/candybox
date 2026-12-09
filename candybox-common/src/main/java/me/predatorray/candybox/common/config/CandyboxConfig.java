@@ -127,11 +127,12 @@ public final class CandyboxConfig {
     }
 
     /**
-     * A buffered PUT or part body larger than this many bytes is written to Syrups of its own
-     * outside the partition write lock (its chunk appends, CRC32C and MD5 run concurrently with the
-     * partition's other requests); the lock is then held only to commit it. Smaller bodies keep
-     * sharing the open Syrup and are written under the lock, which saves a ledger per write. A value
-     * {@code <= 0} disables the dedicated path.
+     * A buffered PUT or part body larger than this many bytes is written outside the partition
+     * write lock (its chunk appends, CRC32C and MD5 run concurrently with the partition's other
+     * requests) into a lane Syrup it holds exclusively while it writes; lanes are reused by later
+     * large writes (a small idle pool per partition), so the ledger count follows bytes written,
+     * not writes. The lock is then held only to commit. Smaller bodies keep sharing the open Syrup
+     * and are written under the lock. A value {@code <= 0} disables the dedicated path.
      */
     public long syrupDedicatedThresholdBytes() {
         return syrupDedicatedThresholdBytes;

@@ -333,11 +333,14 @@ public final class SyrupManager implements AutoCloseable {
         int entryLength = n + CHUNK_HEADER_BYTES;
         WritableLedger target;
         if (stream.ownSyrups) {
-            if (stream.lane != null && stream.lane.bytes > 0
-                    && stream.lane.bytes + entryLength > rolloverBytes) {
-                closeOwnSyrup(stream);
-            }
-            if (stream.lane == null) {
+            // Roll a lane that this chunk would push past the size cap, including one just taken
+            // from the idle pool (it may hold up to rolloverBytes - 1 bytes); a fresh lane is empty,
+            // so this ends.
+            while (stream.lane == null || (stream.lane.bytes > 0
+                    && stream.lane.bytes + entryLength > rolloverBytes)) {
+                if (stream.lane != null) {
+                    closeOwnSyrup(stream);
+                }
                 stream.lane = checkoutLane(stream);
             }
             target = stream.lane.ledger;

@@ -224,6 +224,55 @@ class BoxEngineDedicatedWriteTest {
     }
 
     @Test
+    void aLargePutStoresEveryLocatorFieldTheLockedPathStores() {
+        BoxEngine locked = BoxEngine.createNew(BoxName.of("locked-box"), config(0), store, 1,
+                clock, 1L);
+        try {
+            me.predatorray.candybox.common.ObjectHeaders headers =
+                    new me.predatorray.candybox.common.ObjectHeaders(Map.of(
+                            me.predatorray.candybox.common.ObjectHeaders.CACHE_CONTROL, "no-store",
+                            me.predatorray.candybox.common.ObjectHeaders.CONTENT_LANGUAGE, "en"));
+            me.predatorray.candybox.common.ObjectTags tags =
+                    new me.predatorray.candybox.common.ObjectTags(Map.of("project", "candy",
+                            "empty", ""));
+            ObjectAcl acl = new ObjectAcl("User:alice", List.of());
+            byte[] data = random(1000, 14); // well past the 64-byte threshold
+            CandyKey key = CandyKey.of("full");
+            CandyMetadata viaEngine = engine.putCandy(key, new ByteArrayInputStream(data),
+                    "text/plain", Map.of("m", "v"), headers, tags, "token-1", acl,
+                    CandyPrecondition.NONE);
+            CandyMetadata viaLocked = locked.putCandy(key, new ByteArrayInputStream(data),
+                    "text/plain", Map.of("m", "v"), headers, tags, "token-1", acl,
+                    CandyPrecondition.NONE);
+            assertThat(engine.syrupManagerForTest().idleLaneSyrupIds()).isNotEmpty(); // dedicated
+
+            me.predatorray.candybox.common.CandyLocator a = engine.resolveLocator(key);
+            me.predatorray.candybox.common.CandyLocator b = locked.resolveLocator(key);
+            assertThat(a.tags()).isEqualTo(tags).isEqualTo(b.tags());
+            assertThat(a.headers()).isEqualTo(headers).isEqualTo(b.headers());
+            assertThat(a.acl()).isEqualTo(acl).isEqualTo(b.acl());
+            assertThat(a.type()).isEqualTo(b.type());
+            assertThat(a.contentType()).isEqualTo("text/plain").isEqualTo(b.contentType());
+            assertThat(a.userMetadata()).isEqualTo(Map.of("m", "v")).isEqualTo(b.userMetadata());
+            assertThat(a.etag()).isEqualTo(b.etag());
+            assertThat(a.extensions()).isEqualTo(b.extensions());
+            assertThat(a.contentLength()).isEqualTo(b.contentLength());
+            assertThat(a.crc32c()).isEqualTo(b.crc32c());
+            assertThat(a.chunkSize()).isEqualTo(b.chunkSize());
+            assertThat(viaEngine.etag()).isEqualTo(viaLocked.etag());
+
+            // The idempotency token replays the first result instead of writing a new version.
+            CandyMetadata replay = engine.putCandy(key, new ByteArrayInputStream(random(900, 15)),
+                    "text/plain", Map.of(), headers, tags, "token-1", acl,
+                    CandyPrecondition.NONE);
+            assertThat(replay).isEqualTo(viaEngine);
+            assertThat(engine.getCandy(key)).isEqualTo(data);
+        } finally {
+            locked.close();
+        }
+    }
+
+    @Test
     void smallPutsStillShareTheOpenSyrup() {
         BoxEngine locked = BoxEngine.createNew(BoxName.of("locked-box"), config(0), store, 1,
                 clock, 1L);
@@ -362,6 +411,20 @@ class BoxEngineDedicatedWriteTest {
         assertThat(engine.referencedSyrups()).containsAll(idle);
         engine.flush();
         assertThat(engine.manifestState().liveSyrups()).containsAll(idle);
+    }
+
+    @Test
+    void aLaneFromThePoolRollsInsteadOfOverrunningTheSizeCap() {
+        // 9 whole chunks (20-byte entries) and a 6-byte tail: the lane goes back holding 190 of
+        // its 200 bytes, so the next write's first 20-byte chunk must go to a fresh lane.
+        engine.putCandy(CandyKey.of("a"), random(9 * CHUNK + 6, 16), null, Map.of(), null);
+        long laneA = engine.resolveLocator(CandyKey.of("a")).segments().get(0).syrupId();
+        assertThat(engine.syrupManagerForTest().idleLaneSyrupIds()).contains(laneA);
+        engine.putCandy(CandyKey.of("b"), random(5 * CHUNK, 17), null, Map.of(), null);
+        assertThat(engine.resolveLocator(CandyKey.of("b")).segments())
+                .extracting(me.predatorray.candybox.common.SegmentRef::syrupId)
+                .doesNotContain(laneA);
+        assertThat(engine.getCandy(CandyKey.of("b"))).isEqualTo(random(5 * CHUNK, 17));
     }
 
     /** Recovers {@code box} on a successor after {@code prior} closes, and reclaims what is due. */

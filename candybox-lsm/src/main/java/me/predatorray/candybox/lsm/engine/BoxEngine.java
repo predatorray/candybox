@@ -611,7 +611,7 @@ public final class BoxEngine implements AutoCloseable {
         Body body = classify(data);
         if (body.dedicated()) {
             return putCandyDedicated(key, body.in(), contentType, metadata, objectHeaders,
-                    idempotencyToken, acl, condition);
+                    objectTags, idempotencyToken, acl, condition);
         }
         data = body.in();
 
@@ -657,8 +657,8 @@ public final class BoxEngine implements AutoCloseable {
      */
     private CandyMetadata putCandyDedicated(CandyKey key, InputStream data, String contentType,
                                             Map<String, String> metadata, ObjectHeaders headers,
-                                            String idempotencyToken, ObjectAcl acl,
-                                            CandyPrecondition condition) {
+                                            ObjectTags tags, String idempotencyToken,
+                                            ObjectAcl acl, CandyPrecondition condition) {
         // Fail fast before writing any byte, like the locked path; all three are checked again at
         // commit, under the write lock, which is what makes the check and the commit atomic.
         lock.readLock().lock();
@@ -671,8 +671,9 @@ public final class BoxEngine implements AutoCloseable {
         }
         StagedWrite write = beginStagedWrite();
         writeStaged(write, data);
-        return commitStagedPut(write, key, contentType, metadata, headers, idempotencyToken, acl,
-                condition);
+        // The same locator fields as the locked path: every one is passed through explicitly.
+        return commitStagedPut(write, key, contentType, metadata, headers, tags,
+                idempotencyToken, acl, condition);
     }
 
     /** A request body, and whether it is large enough for the dedicated (unlocked) write path. */

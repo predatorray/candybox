@@ -739,7 +739,11 @@ failed delete is retried and a new owner inherits whatever the prior owner had n
   edit), so one whose Candies were all superseded before the flush, or that a failed write left
   behind, is still seen. A staged write still open when its owner crashes or loses the partition
   is therefore reclaimed by the successor if a flush ran after its Syrup was created (a planned
-  handover flushes first); otherwise only the allocation-enumeration backstop (§9a) reclaims it;
+  handover flushes first); otherwise only the allocation-enumeration backstop (§9a) reclaims it.
+  Like the open write Syrup, an **idle lane** stays pinned (and open) until it rolls at
+  `syrupRolloverBytes` or the engine closes, so the dead bytes of deleted Candies in it (and the
+  bytes of aborted writes) are reclaimed only after that: per partition this holds back at most
+  4 lanes' worth (up to 4 × `syrupRolloverBytes`, 4 GiB by default) beyond the open Syrup;
 - **WAL** ledgers rotated out at flush, whose mutations are now durable in an SSTable;
 - at handover, the prior owner's **manifest** ledger and its **WAL**. A non-empty WAL replay is
   flushed to an L0 SSTable in the same edit that rotates to the new WAL, so the replayed writes never
