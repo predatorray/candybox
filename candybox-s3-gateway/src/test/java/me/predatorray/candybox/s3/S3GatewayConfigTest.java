@@ -56,6 +56,23 @@ class S3GatewayConfigTest {
     }
 
     @Test
+    void streamedUploadLimitsDefaultAndAreConfigurable() {
+        S3GatewayConfig d = S3GatewayConfig.fromProperties(props("zookeeper.connect", "zk:2181"),
+                Map.of());
+        assertThat(d.maxStreamedUploads()).isEqualTo(S3GatewayConfig.DEFAULT_MAX_STREAMED_UPLOADS);
+        assertThat(d.streamedUploadIdleTimeoutMillis()).isEqualTo(120_000L);
+        S3GatewayConfig c = S3GatewayConfig.fromProperties(props("zookeeper.connect", "zk:2181",
+                "s3.streamed-uploads.max", "3"),
+                Map.of("CANDYBOX_S3_STREAMED_UPLOADS_MAX", "5",
+                        "CANDYBOX_S3_STREAMED_UPLOADS_IDLE_TIMEOUT_MS", "30000"));
+        assertThat(c.maxStreamedUploads()).isEqualTo(5);
+        assertThat(c.streamedUploadIdleTimeoutMillis()).isEqualTo(30_000L);
+        assertThatThrownBy(() -> S3GatewayConfig.fromProperties(props("zookeeper.connect",
+                "zk:2181", "s3.streamed-uploads.max", "0"), Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void parsesAllFileKeys() {
         S3GatewayConfig c = S3GatewayConfig.fromProperties(props(
                 "zookeeper.connect", "zk:2181",

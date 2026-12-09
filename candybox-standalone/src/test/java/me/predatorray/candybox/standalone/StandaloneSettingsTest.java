@@ -92,7 +92,8 @@ class StandaloneSettingsTest {
                 "CANDYBOX_ZOOKEEPER_CONNECT", "elsewhere:2181",
                 "CANDYBOX_HEALTH_PORT", "1",
                 "CANDYBOX_NODE_ID", "7",
-                "CANDYBOX_PARTITIONS_PER_BOX_DEFAULT", "4");
+                "CANDYBOX_PARTITIONS_PER_BOX_DEFAULT", "4",
+                "CANDYBOX_STREAMED_UPLOADS_MAX_OPEN", "32");
 
         ServerConfig node = s.nodeConfig(ZK, META, Path.of("/tmp/sa"), env);
 
@@ -111,6 +112,7 @@ class StandaloneSettingsTest {
         assertThat(node.tuning().balancerIntervalMillis()).isZero();
         // Ordinary tuning keys still pass through.
         assertThat(node.tuning().partitionsPerBoxDefault()).isEqualTo(4);
+        assertThat(node.tuning().streamedUploadsMaxOpen()).isEqualTo(32);
     }
 
     @Test
@@ -127,13 +129,17 @@ class StandaloneSettingsTest {
         assertThat(defaults.healthPort()).isEqualTo(9712);
         assertThat(defaults.zookeeperConnect()).isEqualTo(ZK);
         assertThat(defaults.region()).isEqualTo("us-east-1");
+        assertThat(defaults.maxStreamedUploads())
+                .isEqualTo(S3GatewayConfig.DEFAULT_MAX_STREAMED_UPLOADS);
 
         S3GatewayConfig overridden = s.gatewayConfig(ZK, generated, Map.of(
                 "CANDYBOX_S3_REGION", "eu-west-1",
                 "CANDYBOX_S3_AUTH_ANY_REGION", "false",
                 "CANDYBOX_S3_BIND", "0.0.0.0:19711",
                 "CANDYBOX_AUTH_CREDENTIALS_FILE", "/etc/candybox/creds.properties",
-                "CANDYBOX_ZOOKEEPER_CONNECT", "elsewhere:2181"));
+                "CANDYBOX_ZOOKEEPER_CONNECT", "elsewhere:2181",
+                "CANDYBOX_S3_STREAMED_UPLOADS_MAX", "8"));
+        assertThat(overridden.maxStreamedUploads()).isEqualTo(8);
         assertThat(overridden.region()).isEqualTo("eu-west-1");
         assertThat(overridden.s3AuthAnyRegion()).isFalse();
         assertThat(overridden.bindPort()).isEqualTo(19711);

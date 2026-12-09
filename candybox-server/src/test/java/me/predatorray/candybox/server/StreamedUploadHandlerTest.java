@@ -221,7 +221,7 @@ class StreamedUploadHandlerTest {
         String id = begin(Message.StreamBeginRequest.put(BOX, "k", null, Map.of(), null, null,
                 List.of(), CandyPrecondition.NONE));
         append("k", id, new byte[10], 10);
-        clock.advance(StreamedUploads.IDLE_TIMEOUT_MILLIS - 1);
+        clock.advance(StreamedUploads.DEFAULT_IDLE_TIMEOUT_MILLIS - 1);
         assertThat(node.streamedUploads().expireIdle()).isZero();
         clock.advance(2);
         assertThat(node.streamedUploads().expireIdle()).isEqualTo(1);
@@ -232,18 +232,40 @@ class StreamedUploadHandlerTest {
 
     @Test
     void openStreamsAreBounded() {
-        for (int i = 0; i < StreamedUploads.MAX_OPEN; i++) {
+        for (int i = 0; i < StreamedUploads.DEFAULT_MAX_OPEN; i++) {
             begin(Message.StreamBeginRequest.put(BOX, "k" + i, null, Map.of(), null, null,
                     List.of(), CandyPrecondition.NONE));
         }
         assertThat(call(Message.StreamBeginRequest.put(BOX, "one-more", null, Map.of(), null,
                 null, List.of(), CandyPrecondition.NONE))).isInstanceOf(Message.BusyResponse.class);
         StreamedUploads.Stats stats = node.streamedUploads().stats();
-        assertThat(stats.open()).isEqualTo(StreamedUploads.MAX_OPEN);
+        assertThat(stats.open()).isEqualTo(StreamedUploads.DEFAULT_MAX_OPEN);
         assertThat(stats.refused()).isEqualTo(1);
         assertThat(HealthServer.renderStreamMetrics(stats))
-                .contains("candybox_upload_streams_open " + StreamedUploads.MAX_OPEN)
+                .contains("candybox_upload_streams_open " + StreamedUploads.DEFAULT_MAX_OPEN)
                 .contains("candybox_upload_streams_refused_total 1");
+    }
+
+    @Test
+    void theStreamLimitsComeFromTheNodeConfig() {
+        CandyboxNode tuned = new CandyboxNode(2, CandyboxConfig.builder()
+                .streamedUploadsMaxOpen(2).streamedUploadsIdleTimeoutMillis(50).build(),
+                new InMemoryLedgerStore(), new InMemoryCoordinationService(), clock);
+        try {
+            tuned.createBox(BoxName.of(BOX), 4);
+            RequestHandler tunedHandler = tuned.requestHandler();
+            java.util.function.Function<String, Message> open = key -> CODEC.decode(
+                    tunedHandler.handle(CODEC.encode(Message.StreamBeginRequest.put(BOX, key, null,
+                            Map.of(), null, null, List.of(), CandyPrecondition.NONE))));
+            assertThat(open.apply("a")).isInstanceOf(Message.StreamBeginResponse.class);
+            assertThat(open.apply("b")).isInstanceOf(Message.StreamBeginResponse.class);
+            assertThat(open.apply("c")).isInstanceOf(Message.BusyResponse.class);
+            clock.advance(51);
+            assertThat(tuned.streamedUploads().expireIdle()).isEqualTo(2);
+            assertThat(open.apply("c")).isInstanceOf(Message.StreamBeginResponse.class);
+        } finally {
+            tuned.close();
+        }
     }
 
     @Test

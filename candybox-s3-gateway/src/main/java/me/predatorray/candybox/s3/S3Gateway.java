@@ -42,6 +42,11 @@ public final class S3Gateway implements AutoCloseable {
         return server.credentialLoadErrors();
     }
 
+    /** Prometheus text for the streamed-upload metrics ({@code candybox_s3_streamed_uploads_*}). */
+    public String streamedUploadMetrics() {
+        return server.streamedUploadMetrics();
+    }
+
     /** The actual bound port (useful when configured with port 0). */
     public int port() {
         return server.port();

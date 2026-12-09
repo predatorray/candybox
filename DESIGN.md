@@ -298,8 +298,9 @@ consults range tombstones across all tables rather than pruning by point range.
 - **streamed put / part** (#248): a body larger than one frame arrives as `STREAM_BEGIN` (key,
   the PUT fields including the standard object headers, or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
   4 MiB from the client by default) and `STREAM_COMMIT` (total length), or `STREAM_ABORT`. The
-  owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most 256 per node, aborted after
-  5 minutes idle; exported as `candybox_upload_streams_*` metrics). Each append takes the partition
+  owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most `streamed.uploads.max.open`
+  (256) per node, aborted after `streamed.uploads.idle.timeout.millis` (5 minutes) idle; exported
+  as `candybox_upload_streams_*` metrics). Each append takes the partition
   write lock only while it writes whole 1 MiB chunks; a remainder under one chunk waits in memory,
   so every chunk but the last is full and the object reads and range-reads like a single PUT. A
   stream writes to Syrups of its own (`SyrupManager.newStagedStream`, rolled at the usual size cap),
@@ -828,7 +829,9 @@ inspection details.
 | Max Candy size | unlimited (`maxCandySizeBytes=0`) | configurable |
 | Max protocol frame | 16 MiB + 64 KiB | `FrameCodec`, rejected before allocation; 64 KiB reserved for metadata |
 | S3 single PUT / part body | `s3.max-object-bytes` (5 GiB) | gateway; bodies over one frame are streamed in 4 MiB appends |
-| Open streamed uploads per node | 256, aborted after 5 min idle | `StreamedUploads`; more are refused with `BUSY` |
+| Open streamed uploads per node | 256, aborted after 5 min idle | `StreamedUploads`; more are refused with `BUSY`; `streamed.uploads.max.open`, `streamed.uploads.idle.timeout.millis` |
+| Concurrent streamed uploads per S3 gateway | 64 | `s3.streamed-uploads.max`; each on its own thread, more get `503 SlowDown` |
+| Streamed upload body idle timeout (gateway) | 120 s | `s3.streamed-uploads.idle-timeout-ms`; `400 RequestTimeout` |
 
 Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/2, Syrup 3/2/2**
 (`QuorumConfig`).
@@ -886,7 +889,25 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   begin); a request refused earlier gets its final response and the connection closes, and a
   refused body already on its way is drained for at most 4 MiB before the connection closes. Gateway memory per such
   upload is the socket buffer plus one 4 MiB append; latency is one synchronous node round trip
-  (with its BookKeeper writes) per 4 MiB. A signed upload of this size must send
+  (with its BookKeeper writes) per 4 MiB. A streamed upload reads its body at the client's pace,
+  so it runs on a thread of its own (`S3StreamedUploads`, created on demand and retired after a
+  minute idle), not on the `s3.worker-threads` pool where it would stall every connection pinned
+  to the same worker thread (#276). At most `s3.streamed-uploads.max` (64) run at once per
+  gateway; one more is answered `503 SlowDown` before its body is read (bounded drain as above),
+  rather than queued. Requests pipelined behind an upload wait for its response, and the socket
+  is not read once its body has arrived until that response is out. The cap bounds threads,
+  memory (about 5 MiB each) and node streams per gateway; a body that sends nothing for
+  `s3.streamed-uploads.idle-timeout-ms` (120 s) fails with `400 RequestTimeout`. There is no
+  minimum-throughput or total-duration limit: a client trickling bytes holds one upload slot (not
+  a worker thread) until it finishes or goes idle. A node connection lost mid-stream (an I/O
+  failure or timeout: an owner restart, or a node without the streaming opcodes) is
+  `503 ServiceUnavailable`; deterministic protocol errors (an oversized frame, a codec error)
+  stay `500`. Nothing is published unless the commit itself was applied: a connection lost during
+  the commit leaves that unknown, so a retry with `If-None-Match: *` may get `412` for the object
+  this request created. A body the HTTP decoder cannot parse (a malformed chunk) is
+  `400 InvalidRequest`, publishes nothing and closes the connection. On shutdown the gateway stops
+  accepting connections and gives running streamed uploads up to 10 s to finish before
+  interrupting them. A signed upload of this size must send
   `x-amz-content-sha256`, and a checksum trailer must be declared in `x-amz-trailer`.
 - **Same-Box copies.** CopyObject and UploadPartCopy are intra-Box operations. Copy and rename
   share Syrup segments (§6). UploadPartCopy buffers the source slice and writes a fresh part.

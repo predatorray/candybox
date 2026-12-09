@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Properties;
+import me.predatorray.candybox.common.config.CandyboxConfig;
 import me.predatorray.candybox.protocol.transport.TcpTransportServer;
 import me.predatorray.candybox.server.HealthServer;
 import org.junit.jupiter.api.Test;
@@ -63,6 +64,20 @@ class ServerConfigTest {
         assertThat(cfg.zookeeperConnect()).isEqualTo("env-zk:2181");
         assertThat(cfg.metadataServiceUri()).isEqualTo("zk://env-zk:2181/ledgers");
         assertThat(cfg.advertisedAddress()).isEqualTo("pod-3.candybox:9000");
+    }
+
+    @Test
+    void streamedUploadLimitsDefaultAndAreConfigurable() {
+        CandyboxConfig defaults = ServerConfig.fromProperties(
+                props("zookeeper.connect", "zk:2181", "node.id", "1"), Map.of()).tuning();
+        assertThat(defaults.streamedUploadsMaxOpen()).isEqualTo(StreamedUploads.DEFAULT_MAX_OPEN);
+        assertThat(defaults.streamedUploadsIdleTimeoutMillis())
+                .isEqualTo(StreamedUploads.DEFAULT_IDLE_TIMEOUT_MILLIS);
+        CandyboxConfig tuned = ServerConfig.fromProperties(props("zookeeper.connect", "zk:2181",
+                "node.id", "1", "streamed.uploads.max.open", "16"),
+                Map.of("CANDYBOX_STREAMED_UPLOADS_IDLE_TIMEOUT_MILLIS", "60000")).tuning();
+        assertThat(tuned.streamedUploadsMaxOpen()).isEqualTo(16);
+        assertThat(tuned.streamedUploadsIdleTimeoutMillis()).isEqualTo(60_000L);
     }
 
     @Test

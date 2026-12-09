@@ -55,6 +55,13 @@ final class GatewayHealthServer implements AutoCloseable {
     /** @param credentialLoadErrors exported as {@code candybox_s3_gateway_credential_load_errors_total} */
     GatewayHealthServer(int port, BooleanSupplier ready, String metricsToken,
                         java.util.function.LongSupplier credentialLoadErrors) {
+        this(port, ready, metricsToken, credentialLoadErrors, () -> "");
+    }
+
+    /** @param moreMetrics further Prometheus text appended to {@code /metrics} (streamed uploads) */
+    GatewayHealthServer(int port, BooleanSupplier ready, String metricsToken,
+                        java.util.function.LongSupplier credentialLoadErrors,
+                        java.util.function.Supplier<String> moreMetrics) {
         try {
             this.http = HttpServer.create(new InetSocketAddress(port), 0);
         } catch (IOException e) {
@@ -78,7 +85,8 @@ final class GatewayHealthServer implements AutoCloseable {
                             + " credentials-file reloads and rejected s3.sts.* sections.\n"
                             + "# TYPE candybox_s3_gateway_credential_load_errors_total counter\n"
                             + "candybox_s3_gateway_credential_load_errors_total "
-                            + credentialLoadErrors.getAsLong() + "\n");
+                            + credentialLoadErrors.getAsLong() + "\n"
+                            + moreMetrics.get());
         });
         http.setExecutor(null);
     }
