@@ -232,7 +232,7 @@ final class S3Sts {
             case INVALID_ACCESS_KEY_ID -> "InvalidClientTokenId";
             case INVALID_TOKEN -> "InvalidClientTokenId";
             case EXPIRED_TOKEN -> "ExpiredTokenException";
-            case AUTHORIZATION_REGION_MISMATCH -> "SignatureDoesNotMatch";
+            case AUTHORIZATION_REGION_MISMATCH, AUTHORIZATION_DATE_MISMATCH -> "SignatureDoesNotMatch";
             case INTERNAL_ERROR -> "InternalFailure";
             default -> error.code();
         };

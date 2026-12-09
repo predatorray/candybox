@@ -412,6 +412,18 @@ strict instances. Gateways are stateless and the flag persists nothing, so rolli
 unsetting it (or setting `false`) and restarting each gateway, which restores the strict AWS
 behavior with no data impact. With `s3.auth.enabled=false` the flag has no effect (logged at INFO).
 
+**Credential-scope date.** Whatever `s3.auth.any-region` is set to, the date in the credential
+scope (`yyyyMMdd`) must equal the date of the request timestamp, as on AWS. The timestamp is
+`x-amz-date` (or, when that header is absent, `Date`) on header-signed requests and `X-Amz-Date` on
+presigned URLs, and must be ISO-8601 basic UTC (`yyyyMMdd'T'HHmmss'Z'`): an RFC 1123 `Date` or an
+out-of-range value such as `T240000Z` is rejected with `400 InvalidRequest`. A mismatched scope date
+is rejected before the signature is checked: header-signed requests (and so signed-streaming
+uploads) get `400 AuthorizationHeaderMalformed`, presigned URLs get
+`400 AuthorizationQueryParametersError`, both with "Invalid credential date. Date is not the same as
+X-Amz-Date.", and the STS endpoint answers `SignatureDoesNotMatch` (with HTTP 400, like its
+scope-region error). Session-token requests are checked the same way. Correct SigV4 signers always
+sign with the request's own date, so only a client clock or signing bug triggers it.
+
 ### Authorization (ACLs)
 
 Data and ACL requests are authorized against the caller's principal (`User:alice`, `Gateway:s3-gw`, ...).
