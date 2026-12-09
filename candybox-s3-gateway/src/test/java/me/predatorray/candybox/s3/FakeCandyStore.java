@@ -47,7 +47,7 @@ import me.predatorray.candybox.common.exception.CandyNotFoundException;
  * Box/Candy semantics and the failure modes the gateway must translate (missing box/key, box exists,
  * box not empty). Keys are kept sorted per Box so listing/pagination behave like the real engine.
  */
-final class FakeCandyStore implements CandyStore {
+class FakeCandyStore implements CandyStore {
 
     /** {@code crc32c} is the content tag, {@code partCount} the stored part count and {@code etag}
      * the stored MD5 ETag, as a node reports them (a multipart object's tag is the CRC32C of its

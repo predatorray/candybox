@@ -42,9 +42,6 @@ import org.slf4j.LoggerFactory;
  */
 final class S3GatewayServer implements AutoCloseable {
 
-    /** A streamed upload body that sends nothing for this long fails with RequestTimeout. */
-    static final long BODY_IDLE_TIMEOUT_MILLIS = 120_000;
-
     private static final Logger LOG = LoggerFactory.getLogger(S3GatewayServer.class);
 
     private final S3GatewayConfig config;
@@ -57,6 +54,7 @@ final class S3GatewayServer implements AutoCloseable {
     private EventLoopGroup boss;
     private EventLoopGroup workers;
     private EventExecutorGroup blockingGroup;
+    private S3StreamedUploads streamedUploads;
     private Channel channel;
 
     S3GatewayServer(S3GatewayConfig config, CandyStore store) {
@@ -106,6 +104,9 @@ final class S3GatewayServer implements AutoCloseable {
         boss = new NioEventLoopGroup(1);
         workers = new NioEventLoopGroup();
         blockingGroup = new DefaultEventExecutorGroup(config.workerThreads());
+        // Streamed upload bodies are read on threads of their own, never on blockingGroup (#276).
+        S3StreamedUploads uploads = new S3StreamedUploads(config.maxStreamedUploads());
+        streamedUploads = uploads;
         javax.net.ssl.SSLContext sslContext = config.security().serverSslContext();
 
         ServerBootstrap bootstrap = new ServerBootstrap()
@@ -122,13 +123,13 @@ final class S3GatewayServer implements AutoCloseable {
                         }
                         ch.pipeline().addLast(new HttpServerCodec());
                         ch.pipeline().addLast(new S3UploadStreamer(maxBody,
-                                config.maxUploadBodyBytes(), BODY_IDLE_TIMEOUT_MILLIS));
+                                config.maxUploadBodyBytes(), config.streamedUploadIdleTimeoutMillis()));
                         ch.pipeline().addLast(new S3BodyLimitHandler(maxBody,
                                 config.maxUploadBodyBytes()));
                         ch.pipeline().addLast(new HttpObjectAggregator(maxContent));
                         // Run the (blocking) handler off the I/O event loop.
                         ch.pipeline().addLast(blockingGroup,
-                                new S3Handler(store, config, authenticator, access, sts));
+                                new S3Handler(store, config, authenticator, access, sts, uploads));
                     }
                 });
 
@@ -140,6 +141,17 @@ final class S3GatewayServer implements AutoCloseable {
     /** Failed credentials-file reloads and rejected {@code s3.sts.*} sections (a metric). */
     long credentialLoadErrors() {
         return credentialLoadErrors.getAsLong();
+    }
+
+    /** Prometheus exposition of the streamed-upload gauges and counters (empty before start). */
+    String streamedUploadMetrics() {
+        S3StreamedUploads uploads = streamedUploads;
+        return uploads == null ? "" : uploads.metrics();
+    }
+
+    /** The streamed-upload pool, or null before {@link #start()}. */
+    S3StreamedUploads streamedUploads() {
+        return streamedUploads;
     }
 
     int port() {
@@ -159,6 +171,9 @@ final class S3GatewayServer implements AutoCloseable {
         }
         if (blockingGroup != null) {
             blockingGroup.shutdownGracefully();
+        }
+        if (streamedUploads != null) {
+            streamedUploads.close();
         }
     }
 }

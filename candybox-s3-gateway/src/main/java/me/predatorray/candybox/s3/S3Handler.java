@@ -92,14 +92,22 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     private final S3AccessControl access;
     /** The STS endpoint on {@code POST /}, or {@code null} when temporary credentials are off. */
     private final S3Sts sts;
+    /**
+     * Where streamed uploads run (#276), off this handler's worker thread; {@code null} runs them
+     * inline (unit tests on an {@code EmbeddedChannel}).
+     */
+    private final S3StreamedUploads streamedUploads;
 
     // Per-connection state, touched only from this handler's executor. HTTP/1.1 responses must go
-    // out in request order, so requests that arrive while a GET body is streaming wait here.
+    // out in request order, so requests that arrive while a GET body or a streamed upload is in
+    // flight wait here. A streamed upload runs on a thread of streamedUploads: it only reads
+    // uploadBody and writes its response, and hands every change of this state back to the
+    // executor (see markClosing and uploadEnded).
     private final ArrayDeque<Object> queued = new ArrayDeque<>();
     private boolean streaming;
     private boolean closing;
     /** The body of the streamed upload being handled (see {@link S3UploadStreamer}), else null. */
-    private S3StreamingBody uploadBody;
+    private volatile S3StreamingBody uploadBody;
 
     /** Auth-disabled handler (anonymous full access) — the pre-SigV4 behavior, used by tests. */
     S3Handler(CandyStore store, S3GatewayConfig config) {
@@ -116,7 +124,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
 
     S3Handler(CandyStore store, S3GatewayConfig config, S3Authenticator authenticator,
               S3AccessControl access, S3Sts sts) {
+        this(store, config, authenticator, access, sts, null);
+    }
+
+    S3Handler(CandyStore store, S3GatewayConfig config, S3Authenticator authenticator,
+              S3AccessControl access, S3Sts sts, S3StreamedUploads streamedUploads) {
         this.sts = sts;
+        this.streamedUploads = streamedUploads;
         this.store = store;
         this.config = config;
         this.authenticator = authenticator;
@@ -158,13 +172,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             return;
         }
         if (msg instanceof S3UploadStreamer.Streamed streamed) {
-            uploadBody = streamed.body();
-            try {
-                handle(ctx, streamed.request());
-            } finally {
-                uploadBody = null;
-                streamed.request().release();
-            }
+            serveStreamed(ctx, streamed);
             return;
         }
         FullHttpRequest request = (FullHttpRequest) msg;
@@ -172,6 +180,93 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             handle(ctx, request);
         } finally {
             request.release();
+        }
+    }
+
+    /**
+     * A streamed upload (#276): runs on a thread of {@link #streamedUploads}, so a client that
+     * sends its body slowly holds that thread only, never this connection's worker thread (shared
+     * with other connections). Requests that arrive meanwhile queue behind it, as behind a
+     * streamed GET. Past {@code s3.streamed-uploads.max} running uploads it is refused with
+     * {@code 503 SlowDown} before its body is read.
+     */
+    private void serveStreamed(ChannelHandlerContext ctx, S3UploadStreamer.Streamed streamed) {
+        if (streamedUploads == null) {
+            runStreamed(ctx, streamed);
+            if (!closing) {
+                ctx.channel().config().setAutoRead(true);
+            }
+            return;
+        }
+        streaming = true;
+        boolean started = streamedUploads.tryStart(() -> {
+            try {
+                runStreamed(ctx, streamed);
+            } finally {
+                try {
+                    ctx.executor().execute(() -> uploadEnded(ctx));
+                } catch (java.util.concurrent.RejectedExecutionException shutDown) {
+                    // The gateway is stopping; the connection closes with it.
+                }
+            }
+        });
+        if (!started) {
+            streaming = false;
+            refuseStreamed(ctx, streamed);
+        }
+    }
+
+    private void runStreamed(ChannelHandlerContext ctx, S3UploadStreamer.Streamed streamed) {
+        uploadBody = streamed.body();
+        try {
+            handle(ctx, streamed.request());
+        } catch (RuntimeException e) {
+            LOG.warn("Streamed upload failed unanswered", e);
+            ctx.channel().close();
+        } finally {
+            uploadBody = null;
+            streamed.request().release();
+        }
+    }
+
+    /** Answers a streamed upload over the cap with 503 SlowDown; its body is not read. */
+    private void refuseStreamed(ChannelHandlerContext ctx, S3UploadStreamer.Streamed streamed) {
+        FullHttpRequest request = streamed.request();
+        uploadBody = streamed.body();
+        try {
+            sendError(ctx, request, S3ErrorCode.SLOW_DOWN, "Too many concurrent streamed uploads"
+                            + " on this gateway (s3.streamed-uploads.max); retry later",
+                    requestTarget(request.uri()).rawPath(), UUID.randomUUID().toString());
+        } finally {
+            uploadBody = null;
+            request.release();
+        }
+    }
+
+    /** Executor: the streamed upload's thread is done; serve what queued behind it. */
+    private void uploadEnded(ChannelHandlerContext ctx) {
+        if (closing) {
+            streaming = false;
+            abandon();
+        } else {
+            streamEnded(ctx);
+        }
+    }
+
+    /**
+     * The connection closes after the response being sent: drop what queued behind it. From a
+     * streamed upload's thread the change is handed to the executor, which runs it before
+     * {@link #uploadEnded} (scheduled later by the same thread).
+     */
+    private void markClosing(ChannelHandlerContext ctx) {
+        if (ctx.executor().inEventLoop()) {
+            closing = true;
+            abandon();
+        } else {
+            ctx.executor().execute(() -> {
+                closing = true;
+                abandon();
+            });
         }
     }
 
@@ -219,6 +314,13 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         String resource = decoder.rawPath();
 
         try {
+            if (request.decoderResult().isFailure()) {
+                // The HTTP decoder gave up on this message (a malformed chunked body, say) and
+                // ignores the rest of the connection: answer and close.
+                HttpUtil.setKeepAlive(request, false);
+                throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed HTTP request: "
+                        + request.decoderResult().cause().getMessage());
+            }
             checkRequestTarget(request.uri());
             if (sts != null && uploadBody == null && S3Sts.isStsRequest(method, parts.bucket())) {
                 S3Sts.Response response = sts.handle(request, requestId);
@@ -610,15 +712,30 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         S3UploadBody upload = new S3UploadBody(uploadBody, request.headers(), auth,
                 config.maxUploadBodyBytes());
         String storedType = contentType;
-        putIfAbsentAware(() -> {
+        putIfAbsentAware(() -> nodeStream(() -> {
             store.putCandyStream(parts.bucket(), parts.key(), upload, storedType, userMeta,
                     headers, tags, ownerOf(auth), cannedGrantTexts(request), precondition);
             return null;
-        });
+        }));
         FullHttpResponse r = empty(HttpResponseStatus.OK);
         r.headers().set(HttpHeaderNames.ETAG, Etag.ofMd5(upload.md5()));
         echoChecksum(r, upload.echo());
         send(ctx, request, r, requestId);
+    }
+
+    /**
+     * Runs a streamed upload against its node. A node connection that fails mid-stream (an owner
+     * restart, or a node that predates the streaming opcodes and drops the connection on them)
+     * is a retriable {@code 503 ServiceUnavailable}, not a {@code 500}: the client retries the
+     * upload, and nothing is published unless the commit itself was applied.
+     */
+    private static <T> T nodeStream(java.util.function.Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (me.predatorray.candybox.protocol.ProtocolException e) {
+            throw new S3Exception(S3ErrorCode.SERVICE_UNAVAILABLE,
+                    "The node connection failed during a streamed upload; retry the upload", e);
+        }
     }
 
     /**
@@ -1107,8 +1224,8 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
         if (uploadBody != null) {
             S3UploadBody streamed = new S3UploadBody(uploadBody, request.headers(), auth,
                     config.maxUploadBodyBytes());
-            PartUploadInfo info = store.uploadPartStream(parts.bucket(), parts.key(), uploadId,
-                    partNumber, streamed);
+            PartUploadInfo info = nodeStream(() -> store.uploadPartStream(parts.bucket(),
+                    parts.key(), uploadId, partNumber, streamed));
             FullHttpResponse r = empty(HttpResponseStatus.OK);
             r.headers().set(HttpHeaderNames.ETAG, '"' + Etag.unquoted(info) + '"');
             echoChecksum(r, streamed.echo());
@@ -1645,8 +1762,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
             ctx.writeAndFlush(response);
         } else if (unread != null) {
             response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-            closing = true;
-            abandon();
+            markClosing(ctx);
             boolean noBodyComing = unread.awaitingContinue();
             unread.discard();
             if (noBodyComing) {

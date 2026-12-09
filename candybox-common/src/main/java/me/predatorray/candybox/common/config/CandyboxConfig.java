@@ -52,6 +52,8 @@ public final class CandyboxConfig {
     private final int multipartMaxParts;
     private final long multipartUploadTtlMillis;
     private final int multipartMaxConcurrentUploadsPerBox;
+    private final int streamedUploadsMaxOpen;
+    private final long streamedUploadsIdleTimeoutMillis;
     private final int partitionsPerBoxDefault;
     private final long balancerIntervalMillis;
     private final int balancerMaxMovesPerRound;
@@ -85,6 +87,8 @@ public final class CandyboxConfig {
         this.multipartMaxParts = b.multipartMaxParts;
         this.multipartUploadTtlMillis = b.multipartUploadTtlMillis;
         this.multipartMaxConcurrentUploadsPerBox = b.multipartMaxConcurrentUploadsPerBox;
+        this.streamedUploadsMaxOpen = b.streamedUploadsMaxOpen;
+        this.streamedUploadsIdleTimeoutMillis = b.streamedUploadsIdleTimeoutMillis;
         this.partitionsPerBoxDefault = b.partitionsPerBoxDefault;
         this.balancerIntervalMillis = b.balancerIntervalMillis;
         this.balancerMaxMovesPerRound = b.balancerMaxMovesPerRound;
@@ -211,6 +215,16 @@ public final class CandyboxConfig {
         return multipartMaxConcurrentUploadsPerBox;
     }
 
+    /** Most streamed uploads (#248) open on one node at once; more are refused as BUSY. */
+    public int streamedUploadsMaxOpen() {
+        return streamedUploadsMaxOpen;
+    }
+
+    /** A streamed upload with no request for this long is aborted by its node. */
+    public long streamedUploadsIdleTimeoutMillis() {
+        return streamedUploadsIdleTimeoutMillis;
+    }
+
     /** Partition count given to a new Box when the creator does not specify one. */
     public int partitionsPerBoxDefault() {
         return partitionsPerBoxDefault;
@@ -270,6 +284,8 @@ public final class CandyboxConfig {
         private int multipartMaxParts = 10_000;                         // S3 cap
         private long multipartUploadTtlMillis = 7L * 24 * 3600 * 1000;  // 7 days
         private int multipartMaxConcurrentUploadsPerBox = 10_000;       // defensive ceiling
+        private int streamedUploadsMaxOpen = 256;
+        private long streamedUploadsIdleTimeoutMillis = 5 * 60_000L;    // 5 minutes
         private int partitionsPerBoxDefault = 8;                        // write spread vs. per-engine cost
         private long balancerIntervalMillis = 0L;                       // balancing round; 0 disables
         private int balancerMaxMovesPerRound = 4;                       // migration rate limit
@@ -410,6 +426,23 @@ public final class CandyboxConfig {
 
         public Builder multipartMaxConcurrentUploadsPerBox(int v) {
             this.multipartMaxConcurrentUploadsPerBox = v;
+            return this;
+        }
+
+        public Builder streamedUploadsMaxOpen(int v) {
+            if (v < 1) {
+                throw new IllegalArgumentException("streamed.uploads.max.open must be positive");
+            }
+            this.streamedUploadsMaxOpen = v;
+            return this;
+        }
+
+        public Builder streamedUploadsIdleTimeoutMillis(long v) {
+            if (v < 1) {
+                throw new IllegalArgumentException(
+                        "streamed.uploads.idle.timeout.millis must be positive");
+            }
+            this.streamedUploadsIdleTimeoutMillis = v;
             return this;
         }
 

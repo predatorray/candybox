@@ -107,7 +107,8 @@ final class S3UploadStreamer extends ChannelInboundHandlerAdapter {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
         if (msg instanceof HttpRequest request && !(msg instanceof FullHttpRequest)) {
-            if (current == null && pending == null && isObjectUpload(request)) {
+            if (current == null && pending == null && request.decoderResult().isSuccess()
+                    && isObjectUpload(request)) {
                 long declared = S3BodyLimitHandler.declaredLength(request);
                 if (declared > inlineLimit && declared <= uploadLimit) {
                     startStreaming(ctx, request, null);
@@ -121,13 +122,21 @@ final class S3UploadStreamer extends ChannelInboundHandlerAdapter {
                 }
             }
         } else if (msg instanceof HttpContent content) {
-            boolean last = msg instanceof LastHttpContent;
+            // A decoding failure (a malformed chunk, say) ends the body: the decoder reads
+            // nothing more from this connection.
+            boolean malformed = content.decoderResult().isFailure();
+            boolean last = msg instanceof LastHttpContent || malformed;
             if (current != null) {
                 S3StreamingBody body = current;
                 if (last) {
                     current = null;
                 }
-                body.offer(content.content(), last);
+                if (malformed) {
+                    content.release();
+                    body.malformed(content.decoderResult().cause());
+                } else {
+                    body.offer(content.content(), last);
+                }
                 return;
             }
             if (pending != null) {
@@ -138,6 +147,9 @@ final class S3UploadStreamer extends ChannelInboundHandlerAdapter {
                             EmptyHttpHeaders.INSTANCE);
                     HttpUtil.setTransferEncodingChunked(full, false);
                     HttpUtil.setContentLength(full, pendingBody.readableBytes());
+                    if (malformed) {
+                        full.setDecoderResult(content.decoderResult());
+                    }
                     pending = null;
                     pendingBody = null;
                     ctx.fireChannelRead(full);
