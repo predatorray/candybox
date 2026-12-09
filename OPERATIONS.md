@@ -661,7 +661,8 @@ verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behavio
   `streamed.uploads.max.open` (default 256, env `CANDYBOX_STREAMED_UPLOADS_MAX_OPEN`) open streams
   (more get `503 SlowDown`) and aborts one idle for `streamed.uploads.idle.timeout.millis`
   (default 300000, 5 minutes; env `CANDYBOX_STREAMED_UPLOADS_IDLE_TIMEOUT_MILLIS`). Keep the
-  node's idle timeout above the gateway's body idle timeout. The node's `/metrics` exports `candybox_upload_streams_open`,
+  node's idle timeout above the gateway's body idle timeout (a gateway logs a WARN at startup when
+  its timeout is not below the nodes' 300 s default). The node's `/metrics` exports `candybox_upload_streams_open`,
   `candybox_upload_streams_opened_total`, `candybox_upload_streams_expired_total` and
   `candybox_upload_streams_refused_total`. Each streamed write uses a Syrup ledger of its own, so a
   multipart upload of large parts creates about one ledger per part (as many as its Syrup
@@ -684,7 +685,7 @@ verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behavio
   over one frame must send `x-amz-content-sha256` (the AWS SDKs do), and a checksum trailer must
   be declared in `x-amz-trailer`. **Upgrade order:** upgrade every node before any gateway. An
   older node drops the connection on the streaming opcodes, so a large upload through a new
-  gateway fails with a retriable `503 ServiceUnavailable` (nothing is stored) until the key's
+  gateway fails with a retriable `503 ServiceUnavailable` (nothing is published) until the key's
   owner is upgraded; uploads that
   fit in one frame are unaffected. Rolling the gateway back restores the one-frame limit.
 - **No server-side encryption (S3 gateway):** data is stored unencrypted, and the gateway rejects

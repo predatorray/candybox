@@ -899,10 +899,15 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   memory (about 5 MiB each) and node streams per gateway; a body that sends nothing for
   `s3.streamed-uploads.idle-timeout-ms` (120 s) fails with `400 RequestTimeout`. There is no
   minimum-throughput or total-duration limit: a client trickling bytes holds one upload slot (not
-  a worker thread) until it finishes or goes idle. A node connection lost mid-stream (an owner
-  restart, or a node without the streaming opcodes) is `503 ServiceUnavailable`, and a body the
-  HTTP decoder cannot parse (a malformed chunk) is `400 InvalidRequest` and closes the
-  connection; neither publishes anything. A signed upload of this size must send
+  a worker thread) until it finishes or goes idle. A node connection lost mid-stream (an I/O
+  failure or timeout: an owner restart, or a node without the streaming opcodes) is
+  `503 ServiceUnavailable`; deterministic protocol errors (an oversized frame, a codec error)
+  stay `500`. Nothing is published unless the commit itself was applied: a connection lost during
+  the commit leaves that unknown, so a retry with `If-None-Match: *` may get `412` for the object
+  this request created. A body the HTTP decoder cannot parse (a malformed chunk) is
+  `400 InvalidRequest`, publishes nothing and closes the connection. On shutdown the gateway stops
+  accepting connections and gives running streamed uploads up to 10 s to finish before
+  interrupting them. A signed upload of this size must send
   `x-amz-content-sha256`, and a checksum trailer must be declared in `x-amz-trailer`.
 - **Same-Box copies.** CopyObject and UploadPartCopy are intra-Box operations. Copy and rename
   share Syrup segments (§6). UploadPartCopy buffers the source slice and writes a fresh part.

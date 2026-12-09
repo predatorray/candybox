@@ -36,14 +36,22 @@ import java.util.concurrent.atomic.AtomicLong;
 final class S3StreamedUploads implements AutoCloseable {
 
     private static final long THREAD_KEEP_ALIVE_SECONDS = 60;
+    /** On close, running uploads get this long to finish before they are interrupted. */
+    static final long DRAIN_MILLIS = 10_000;
 
     private final int max;
+    private final long drainMillis;
     private final Semaphore permits;
     private final ThreadPoolExecutor executor;
     private final AtomicLong started = new AtomicLong();
     private final AtomicLong rejected = new AtomicLong();
 
     S3StreamedUploads(int max) {
+        this(max, DRAIN_MILLIS);
+    }
+
+    S3StreamedUploads(int max, long drainMillis) {
+        this.drainMillis = drainMillis;
         if (max < 1) {
             throw new IllegalArgumentException("s3.streamed-uploads.max must be positive");
         }
@@ -62,23 +70,47 @@ final class S3StreamedUploads implements AutoCloseable {
         this.executor.allowCoreThreadTimeOut(true);
     }
 
+    /** A started upload; {@link #dropped} runs instead of it if shutdown drops it unstarted. */
+    private final class Task implements Runnable {
+        private final Runnable upload;
+        private final Runnable dropped;
+
+        Task(Runnable upload, Runnable dropped) {
+            this.upload = upload;
+            this.dropped = dropped;
+        }
+
+        @Override
+        public void run() {
+            try {
+                upload.run();
+            } finally {
+                permits.release();
+            }
+        }
+
+        void drop() {
+            try {
+                dropped.run();
+            } finally {
+                permits.release();
+            }
+        }
+    }
+
     /**
      * Starts {@code upload} on a thread of its own, or returns false (counted as rejected) when
-     * {@link #max()} uploads are already running or the gateway is shutting down.
+     * {@link #max()} uploads are already running or the gateway is shutting down. If the gateway
+     * shuts down before the upload got a thread, {@code dropped} runs instead (on the closing
+     * thread) to release what the upload holds.
      */
-    boolean tryStart(Runnable upload) {
+    boolean tryStart(Runnable upload, Runnable dropped) {
         if (!permits.tryAcquire()) {
             rejected.incrementAndGet();
             return false;
         }
         try {
-            executor.execute(() -> {
-                try {
-                    upload.run();
-                } finally {
-                    permits.release();
-                }
-            });
+            executor.execute(new Task(upload, dropped));
         } catch (RejectedExecutionException shutDown) {
             permits.release();
             rejected.incrementAndGet();
@@ -123,9 +155,22 @@ final class S3StreamedUploads implements AutoCloseable {
                 + "candybox_s3_streamed_uploads_rejected_total " + rejectedTotal() + "\n";
     }
 
-    /** Interrupts running uploads (their bodies fail) and refuses new ones. */
+    /**
+     * Refuses new uploads, lets running ones finish for up to {@link #DRAIN_MILLIS}, then
+     * interrupts the rest (their bodies fail) and releases any that never got a thread.
+     */
     @Override
     public void close() {
-        executor.shutdownNow();
+        executor.shutdown();
+        try {
+            executor.awaitTermination(drainMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        for (Runnable unstarted : executor.shutdownNow()) {
+            if (unstarted instanceof Task task) {
+                task.drop();
+            }
+        }
     }
 }

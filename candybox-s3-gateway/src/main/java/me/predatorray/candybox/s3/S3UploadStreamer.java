@@ -133,7 +133,7 @@ final class S3UploadStreamer extends ChannelInboundHandlerAdapter {
                 }
                 if (malformed) {
                     content.release();
-                    body.malformed(content.decoderResult().cause());
+                    body.malformed();
                 } else {
                     body.offer(content.content(), last);
                 }

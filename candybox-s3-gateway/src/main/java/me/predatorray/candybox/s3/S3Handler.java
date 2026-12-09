@@ -209,6 +209,10 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                     // The gateway is stopping; the connection closes with it.
                 }
             }
+        }, () -> {
+            // The gateway shut down before this upload got a thread.
+            release(streamed);
+            ctx.channel().close();
         });
         if (!started) {
             streaming = false;
@@ -318,8 +322,7 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
                 // The HTTP decoder gave up on this message (a malformed chunked body, say) and
                 // ignores the rest of the connection: answer and close.
                 HttpUtil.setKeepAlive(request, false);
-                throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed HTTP request: "
-                        + request.decoderResult().cause().getMessage());
+                throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed HTTP request");
             }
             checkRequestTarget(request.uri());
             if (sts != null && uploadBody == null && S3Sts.isStsRequest(method, parts.bucket())) {
@@ -726,16 +729,31 @@ final class S3Handler extends ChannelInboundHandlerAdapter {
     /**
      * Runs a streamed upload against its node. A node connection that fails mid-stream (an owner
      * restart, or a node that predates the streaming opcodes and drops the connection on them)
-     * is a retriable {@code 503 ServiceUnavailable}, not a {@code 500}: the client retries the
-     * upload, and nothing is published unless the commit itself was applied.
+     * is a retriable {@code 503 ServiceUnavailable}, not a {@code 500}. Nothing is published
+     * unless the commit itself was applied: a connection lost during the commit RPC leaves that
+     * unknown, so a retry with {@code If-None-Match: *} may then get 412. Deterministic protocol
+     * errors (an oversized frame, a codec error) carry no I/O cause and stay {@code 500}.
      */
     private static <T> T nodeStream(java.util.function.Supplier<T> call) {
         try {
             return call.get();
         } catch (me.predatorray.candybox.protocol.ProtocolException e) {
+            if (!isConnectionFailure(e)) {
+                throw e;
+            }
             throw new S3Exception(S3ErrorCode.SERVICE_UNAVAILABLE,
                     "The node connection failed during a streamed upload; retry the upload", e);
         }
+    }
+
+    /** Whether {@code e} was caused by the node connection (an I/O failure or timeout). */
+    static boolean isConnectionFailure(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof java.io.IOException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

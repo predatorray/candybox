@@ -310,11 +310,20 @@ class S3StreamedUploadConcurrencyTest {
 
     @Test
     void aNodeConnectionLostDuringAStreamIsARetriable503() throws Exception {
-        store.failStreams = new ProtocolException("RPC failed");
+        store.failStreams = new ProtocolException("RPC failed", new java.io.EOFException());
         try (S3GatewayServer server = server(props(4), store);
              Socket socket = slowUpload(server, "lost", BODY, false)) {
             String head = readHead(socket.getInputStream());
             assertThat(head).startsWith("HTTP/1.1 503").containsIgnoringCase("retry-after: 1");
+        }
+    }
+
+    @Test
+    void aDeterministicProtocolErrorDuringAStreamStaysA500() throws Exception {
+        store.failStreams = new ProtocolException("Frame payload 99 exceeds max 98");
+        try (S3GatewayServer server = server(props(4), store);
+             Socket socket = slowUpload(server, "codec", BODY, false)) {
+            assertThat(readHead(socket.getInputStream())).startsWith("HTTP/1.1 500");
         }
     }
 }

@@ -115,10 +115,14 @@ final class S3StreamingBody extends InputStream {
                 buf.release();
             }
             if (last) {
-                ended = true;
                 // Hold reading until the handler is done with this upload, so requests
                 // pipelined behind it wait in the socket rather than in the gateway (#276).
-                pause = !discarding;
+                // Turned off before the end is visible to the reader: the handler turns reading
+                // back on from another thread once it answered, and must not be overtaken.
+                if (!discarding) {
+                    channel.config().setAutoRead(false);
+                }
+                ended = true;
                 paused = false;
             } else if (!discarding && buffered > HIGH_WATERMARK && !paused) {
                 paused = true;
@@ -144,9 +148,8 @@ final class S3StreamingBody extends InputStream {
      * Event loop: the HTTP decoder found the body malformed (a bad chunk size, say). It reads
      * nothing more from the connection, so the body ends here, failed.
      */
-    void malformed(Throwable cause) {
-        fail(new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed request body: "
-                + (cause == null ? "decoding failed" : cause.getMessage())));
+    void malformed() {
+        fail(new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed request body"));
     }
 
     private void fail(S3Exception why) {

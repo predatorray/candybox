@@ -43,6 +43,9 @@ import org.slf4j.LoggerFactory;
 final class S3GatewayServer implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(S3GatewayServer.class);
+    /** The nodes' default {@code streamed.uploads.idle.timeout.millis} (the node config is not
+     * visible here, so the gateway can only compare against the default). */
+    static final long NODE_STREAM_IDLE_TIMEOUT_MILLIS = 300_000L;
 
     private final S3GatewayConfig config;
     private final CandyStore store;
@@ -106,6 +109,12 @@ final class S3GatewayServer implements AutoCloseable {
         blockingGroup = new DefaultEventExecutorGroup(config.workerThreads());
         // Streamed upload bodies are read on threads of their own, never on blockingGroup (#276).
         S3StreamedUploads uploads = new S3StreamedUploads(config.maxStreamedUploads());
+        if (config.streamedUploadIdleTimeoutMillis() >= NODE_STREAM_IDLE_TIMEOUT_MILLIS) {
+            LOG.warn("s3.streamed-uploads.idle-timeout-ms ({}) is not below the nodes' default"
+                    + " streamed.uploads.idle.timeout.millis ({}): a node may abort a stream the"
+                    + " gateway still waits on; keep the nodes' timeout above the gateway's",
+                    config.streamedUploadIdleTimeoutMillis(), NODE_STREAM_IDLE_TIMEOUT_MILLIS);
+        }
         streamedUploads = uploads;
         javax.net.ssl.SSLContext sslContext = config.security().serverSslContext();
 
@@ -163,6 +172,10 @@ final class S3GatewayServer implements AutoCloseable {
         if (channel != null) {
             channel.close().syncUninterruptibly();
         }
+        // Drain streamed uploads (bounded) while the event loops still carry their bytes.
+        if (streamedUploads != null) {
+            streamedUploads.close();
+        }
         if (boss != null) {
             boss.shutdownGracefully();
         }
@@ -171,9 +184,6 @@ final class S3GatewayServer implements AutoCloseable {
         }
         if (blockingGroup != null) {
             blockingGroup.shutdownGracefully();
-        }
-        if (streamedUploads != null) {
-            streamedUploads.close();
         }
     }
 }
