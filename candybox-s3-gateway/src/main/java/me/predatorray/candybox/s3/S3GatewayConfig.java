@@ -46,6 +46,11 @@ public final class S3GatewayConfig {
     /** Default cap on STS session lifetime: 12 hours, AWS's AssumeRole maximum. */
     public static final int DEFAULT_STS_MAX_DURATION_SECONDS = 43_200;
 
+    /** Default cap on concurrent streamed uploads per gateway (#276). */
+    public static final int DEFAULT_MAX_STREAMED_UPLOADS = 64;
+    /** Default time a streamed upload body may send nothing before it fails with RequestTimeout. */
+    public static final long DEFAULT_STREAMED_UPLOAD_IDLE_TIMEOUT_MILLIS = 120_000L;
+
     private static final String ENV_PREFIX = "CANDYBOX_";
 
     private final String bindHost;
@@ -56,6 +61,8 @@ public final class S3GatewayConfig {
     private final long maxObjectBytes;
     private final int maxFrameSizeBytes;
     private final int workerThreads;
+    private final int maxStreamedUploads;
+    private final long streamedUploadIdleTimeoutMillis;
     private final long routerCacheTtlMillis;
     private final int clientConnectionsPerNode;
     private final int clientMaxConcurrentRequests;
@@ -80,6 +87,8 @@ public final class S3GatewayConfig {
         this.maxObjectBytes = b.maxObjectBytes;
         this.maxFrameSizeBytes = b.maxFrameSizeBytes;
         this.workerThreads = b.workerThreads;
+        this.maxStreamedUploads = b.maxStreamedUploads;
+        this.streamedUploadIdleTimeoutMillis = b.streamedUploadIdleTimeoutMillis;
         this.routerCacheTtlMillis = b.routerCacheTtlMillis;
         this.clientConnectionsPerNode = b.clientConnectionsPerNode;
         this.clientMaxConcurrentRequests = b.clientMaxConcurrentRequests;
@@ -120,6 +129,10 @@ public final class S3GatewayConfig {
                         .orElse(FrameCodec.DEFAULT_MAX_FRAME_BYTES))
                 .workerThreads(r.getInt("s3.worker-threads")
                         .orElse(Math.max(4, Runtime.getRuntime().availableProcessors() * 2)))
+                .maxStreamedUploads(r.getInt("s3.streamed-uploads.max")
+                        .orElse(DEFAULT_MAX_STREAMED_UPLOADS))
+                .streamedUploadIdleTimeoutMillis(r.getLong("s3.streamed-uploads.idle-timeout-ms")
+                        .orElse(DEFAULT_STREAMED_UPLOAD_IDLE_TIMEOUT_MILLIS))
                 .routerCacheTtlMillis(r.getLong("s3.router-cache-ttl-ms").orElse(5_000L))
                 .clientConnectionsPerNode(r.getInt("client.connections.per.node").orElse(4))
                 .clientMaxConcurrentRequests(r.getInt("client.max.concurrent.requests").orElse(64))
@@ -198,6 +211,23 @@ public final class S3GatewayConfig {
 
     public int workerThreads() {
         return workerThreads;
+    }
+
+    /**
+     * {@code s3.streamed-uploads.max}: the most PUT / UploadPart bodies larger than one frame that
+     * this gateway streams at once. Each runs on a thread of its own, outside the
+     * {@code s3.worker-threads} pool; one more is refused with {@code 503 SlowDown} (#276).
+     */
+    public int maxStreamedUploads() {
+        return maxStreamedUploads;
+    }
+
+    /**
+     * {@code s3.streamed-uploads.idle-timeout-ms}: a streamed upload body that sends nothing for
+     * this long fails with {@code 400 RequestTimeout}.
+     */
+    public long streamedUploadIdleTimeoutMillis() {
+        return streamedUploadIdleTimeoutMillis;
     }
 
     public long routerCacheTtlMillis() {
@@ -321,6 +351,8 @@ public final class S3GatewayConfig {
         private int s3StsMaxDurationSeconds = DEFAULT_STS_MAX_DURATION_SECONDS;
         private boolean s3AuthAnyRegion = false;
         private int workerThreads = 8;
+        private int maxStreamedUploads = DEFAULT_MAX_STREAMED_UPLOADS;
+        private long streamedUploadIdleTimeoutMillis = DEFAULT_STREAMED_UPLOAD_IDLE_TIMEOUT_MILLIS;
         private long routerCacheTtlMillis = 5_000L;
         private int clientConnectionsPerNode = 4;
         private int clientMaxConcurrentRequests = 64;
@@ -367,6 +399,23 @@ public final class S3GatewayConfig {
 
         Builder workerThreads(int v) {
             this.workerThreads = v;
+            return this;
+        }
+
+        Builder maxStreamedUploads(int v) {
+            if (v < 1) {
+                throw new IllegalArgumentException("s3.streamed-uploads.max must be positive");
+            }
+            this.maxStreamedUploads = v;
+            return this;
+        }
+
+        Builder streamedUploadIdleTimeoutMillis(long v) {
+            if (v < 1) {
+                throw new IllegalArgumentException(
+                        "s3.streamed-uploads.idle-timeout-ms must be positive");
+            }
+            this.streamedUploadIdleTimeoutMillis = v;
             return this;
         }
 

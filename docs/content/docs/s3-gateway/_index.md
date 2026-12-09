@@ -51,6 +51,9 @@ A single `PutObject` or `UploadPart` body may be up to `s3.max-object-bytes` (5 
 body larger than one node frame (16 MiB) is streamed to the node as it arrives, in 4 MiB pieces,
 instead of being held in memory, and nothing is stored unless the whole body arrives and passes its
 integrity checks. Such a signed upload must send `x-amz-content-sha256`, which the AWS SDKs do.
+Each streamed upload runs on a thread of its own, so slow uploads do not delay other requests; a
+gateway streams at most `s3.streamed-uploads.max` (64 by default) at once and answers one more
+with a retriable `503 SlowDown`.
 
 Multipart upload is fully wired through the gateway: `CreateMultipartUpload` / `UploadPart` /
 `CompleteMultipart` / `AbortMultipartUpload`, plus `UploadPartCopy` and `ListMultipartUploads` /
