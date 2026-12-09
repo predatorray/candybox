@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,8 +54,14 @@ import me.predatorray.candybox.common.auth.S3KeyStore;
 final class S3Authenticator {
 
     private static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
-    private static final DateTimeFormatter SCOPE_DATE =
-            DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
+    /**
+     * Strict ISO-8601 basic {@code yyyyMMdd'T'HHmmss'Z'}: out-of-range fields such as
+     * {@code 20260230} or {@code T240000Z} are rejected rather than rolled over, so the literal
+     * date prefix is the request's UTC day.
+     */
+    private static final DateTimeFormatter STRICT_AMZ_DATE =
+            DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
+                    .withResolverStyle(ResolverStyle.STRICT).withZone(ZoneOffset.UTC);
 
     private final boolean enabled;
     private final boolean allowAnonymous;
@@ -361,7 +368,8 @@ final class S3Authenticator {
 
     private static void checkScopeDate(SigV4.Credential credential, String amzDate,
                                        boolean presigned) {
-        String requestDate = SCOPE_DATE.format(parseAmzDate(amzDate));
+        parseAmzDate(amzDate); // well-formed and in range, so its first 8 chars are the UTC day
+        String requestDate = amzDate.trim().substring(0, 8);
         if (requestDate.equals(credential.date())) {
             return;
         }
@@ -407,7 +415,7 @@ final class S3Authenticator {
 
     private static Instant parseAmzDate(String amzDate) {
         try {
-            return Instant.from(SigV4.AMZ_DATE.withZone(ZoneOffset.UTC).parse(amzDate.trim()));
+            return Instant.from(STRICT_AMZ_DATE.parse(amzDate.trim()));
         } catch (DateTimeParseException e) {
             throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed x-amz-date: " + amzDate);
         }

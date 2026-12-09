@@ -72,8 +72,10 @@ In every mode, as on AWS, the credential-scope date must be the UTC date of
 `x-amz-date` / `X-Amz-Date`: a mismatch gets 400 `AuthorizationHeaderMalformed`
 (header-signed and signed-streaming requests), 400
 `AuthorizationQueryParametersError` (presigned URLs) or `SignatureDoesNotMatch`
-(STS endpoint). The suite's clients always sign consistently, so this check is
-covered by the gateway unit tests rather than the suite.
+(STS endpoint). The timestamp must be ISO-8601 basic UTC with in-range fields;
+anything else (an RFC 1123 `Date`, `T240000Z`) gets 400 `InvalidRequest`. The
+suite's clients always sign consistently, so these checks are covered by the
+gateway unit tests rather than the suite.
 
 A PutObject or UploadPart body larger than one node frame (16 MiB by default) is
 streamed to the key's owner in 4 MiB appends while the gateway verifies it, and the

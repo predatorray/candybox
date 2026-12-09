@@ -272,16 +272,37 @@ class S3AuthenticatorRejectionTest {
     @Test
     void scopeDateIsComparedWithTheUtcDayOfTheRequestTime() {
         // 23:59:59Z on the 14th is accepted with a 20250614 scope (within the clock skew).
-        long beforeMidnight = Instant.parse("2025-06-14T23:59:59Z").toEpochMilli();
-        clock.setTime(beforeMidnight);
-        String date = SigV4.AMZ_DATE.format(Instant.ofEpochMilli(beforeMidnight));
+        assertThat(exchange(signedAt("2025-06-14T23:59:59Z", OTHER_DAY)).status()).isEqualTo(200);
+        // One second later it is the 15th: the same 20250614 scope is rejected.
+        reject(signedAt("2025-06-15T00:00:00Z", OTHER_DAY), 400, "AuthorizationHeaderMalformed",
+                "Invalid credential date");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"20250615T240000Z", "20250230T120000Z", "20250431T000000Z",
+            "20251315T000000Z", "20250615T126000Z"})
+    void outOfRangeRequestDatesAreMalformedNotRolledOver(String date) {
+        // SMART resolution would turn e.g. 20250615T240000Z into the 16th; strict parsing refuses.
+        DefaultFullHttpRequest header = signed();
+        header.headers().set("x-amz-date", date);
+        reject(header, 400, "InvalidRequest", "Malformed x-amz-date");
+        DefaultFullHttpRequest url = presigned();
+        url.setUri(url.uri().replace("X-Amz-Date=" + DATE, "X-Amz-Date=" + date));
+        reject(url, 400, "InvalidRequest", "Malformed x-amz-date");
+    }
+
+    /** A header-signed GET at {@code at} (the clock set there too) with the given scope date. */
+    private DefaultFullHttpRequest signedAt(String at, String scopeDate) {
+        long millis = Instant.parse(at).toEpochMilli();
+        clock.setTime(millis);
+        String date = SigV4.AMZ_DATE.format(Instant.ofEpochMilli(millis));
         DefaultFullHttpRequest request = request(new byte[0]);
         request.headers().set("x-amz-date", date);
         request.headers().set("x-amz-content-sha256", SigV4.hex(SigV4.sha256(new byte[0])));
         Map<String, String> headers = new LinkedHashMap<>();
         List<String> names = List.of("host", "x-amz-content-sha256", "x-amz-date");
         names.forEach(name -> headers.put(name, request.headers().get(name)));
-        SigV4.Credential credential = new SigV4.Credential(KEY.accessKeyId(), OTHER_DAY,
+        SigV4.Credential credential = new SigV4.Credential(KEY.accessKeyId(), scopeDate,
                 "us-east-1", "s3");
         String canonicalHash = SigV4.canonicalRequestHash("GET", "/", Map.of(), headers, names,
                 request.headers().get("x-amz-content-sha256"));
@@ -290,7 +311,7 @@ class S3AuthenticatorRejectionTest {
                 + String.join(";", names) + ", Signature=" + SigV4.signature(
                 SigV4.signingKey(KEY.secretKey(), credential),
                 SigV4.stringToSign(date, credential.scope(), canonicalHash)));
-        assertThat(exchange(request).status()).isEqualTo(200);
+        return request;
     }
 
     @Test
