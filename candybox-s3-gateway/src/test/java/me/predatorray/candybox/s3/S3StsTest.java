@@ -76,6 +76,8 @@ class S3StsTest {
     private final S3Sts anyRegionSts = new S3Sts(anyRegionAuth, tokens, clock, 7200);
     /** The region test requests are signed for. */
     private String signingRegion = "us-east-1";
+    /** The credential-scope date test requests are signed for; null means x-amz-date's day. */
+    private String scopeDate;
     private final FakeCandyStore store = new FakeCandyStore();
 
     @BeforeEach
@@ -347,6 +349,33 @@ class S3StsTest {
         assertThat(wrongSecret.body()).contains("<Code>SignatureDoesNotMatch</Code>");
     }
 
+    @Test
+    void scopeDateMustMatchTheRequestDateForStsAndSessionRequests() {
+        Creds creds = Creds.parse(exchange(stsRequest("AKIDALICE", "alice-secret", null,
+                "Action=GetSessionToken", "sts")).body());
+        scopeDate = "20250614"; // x-amz-date is 2025-06-15; signatures stay valid for this scope
+        for (S3Authenticator auth : List.of(authenticator, anyRegionAuth)) {
+            S3Sts endpoint = auth == authenticator ? sts : anyRegionSts;
+            Response stsResponse = exchange(stsRequest("AKIDALICE", "alice-secret", null,
+                    "Action=GetSessionToken", "sts"), auth, endpoint);
+            assertThat(stsResponse.status()).as(stsResponse.body()).isEqualTo(400);
+            assertThat(stsResponse.body()).contains("<ErrorResponse")
+                    .contains("<Code>SignatureDoesNotMatch</Code>")
+                    .contains("Date in Credential scope does not match YYYYMMDD from ISO-8601 "
+                            + "version of date from HTTP: '20250614' != '20250615'");
+            Response get = exchange(s3Get("/photos/cat.jpg", creds), auth, endpoint);
+            assertThat(get.status()).as(get.body()).isEqualTo(400);
+            assertThat(get.body()).contains("<Code>AuthorizationHeaderMalformed</Code>")
+                    .contains("Invalid credential date");
+            Response presigned = exchange(presignedGet("/photos/cat.jpg", creds), auth, endpoint);
+            assertThat(presigned.status()).as(presigned.body()).isEqualTo(400);
+            assertThat(presigned.body()).contains("<Code>AuthorizationQueryParametersError</Code>")
+                    .contains("Invalid credential date");
+        }
+        scopeDate = null;
+        assertThat(exchange(s3Get("/photos/cat.jpg", creds)).status()).isEqualTo(200);
+    }
+
     private Response assumeRole(String accessKeyId, String secret, String extra) {
         return exchange(stsRequest(accessKeyId, secret, null,
                 "Action=AssumeRole&Version=2011-06-15&RoleArn="
@@ -380,7 +409,7 @@ class S3StsTest {
         DefaultFullHttpRequest request = request(HttpMethod.GET, path, new byte[0]);
         String date = date();
         SigV4.Credential credential = new SigV4.Credential(creds.accessKeyId(),
-                date.substring(0, 8), signingRegion, "s3");
+                scopeDate != null ? scopeDate : date.substring(0, 8), signingRegion, "s3");
         String query = "X-Amz-Algorithm=" + SigV4.ALGORITHM + "&X-Amz-Credential="
                 + (creds.accessKeyId() + "/" + credential.scope()).replace("/", "%2F")
                 + "&X-Amz-Date=" + date + "&X-Amz-Expires=300"
@@ -427,8 +456,8 @@ class S3StsTest {
         }
         Map<String, String> headers = new LinkedHashMap<>();
         names.forEach(name -> headers.put(name, request.headers().get(name)));
-        SigV4.Credential credential = new SigV4.Credential(accessKeyId, date.substring(0, 8),
-                signingRegion, service);
+        SigV4.Credential credential = new SigV4.Credential(accessKeyId,
+                scopeDate != null ? scopeDate : date.substring(0, 8), signingRegion, service);
         String path = request.uri().split("\\?", 2)[0];
         String canonical = SigV4.canonicalRequestHash(request.method().name(), path,
                 SigV4.rawQueryParams(request.uri()), headers, names, payloadHash);
