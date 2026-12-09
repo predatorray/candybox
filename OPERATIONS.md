@@ -657,19 +657,35 @@ verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behavio
   (#248): an S3 PutObject or UploadPart body up to `s3.max-object-bytes` (default 5 GiB) is accepted,
   and one larger than a frame is forwarded to the key's owner in 4 MiB appends while it is
   verified, instead of being held in memory. Each such upload holds about 1 MiB of socket buffer
-  plus one 4 MiB append on the gateway, and one 1 MiB chunk on the node; a node keeps at most 256
-  open streams (more get `503 SlowDown`) and aborts one idle for 5 minutes. Both limits are fixed
-  for now. The node's `/metrics` exports `candybox_upload_streams_open`,
+  plus one 4 MiB append on the gateway, and one 1 MiB chunk on the node; a node keeps at most
+  `streamed.uploads.max.open` (default 256, env `CANDYBOX_STREAMED_UPLOADS_MAX_OPEN`) open streams
+  (more get `503 SlowDown`) and aborts one idle for `streamed.uploads.idle.timeout.millis`
+  (default 300000, 5 minutes; env `CANDYBOX_STREAMED_UPLOADS_IDLE_TIMEOUT_MILLIS`). Keep the
+  node's idle timeout above the gateway's body idle timeout. The node's `/metrics` exports `candybox_upload_streams_open`,
   `candybox_upload_streams_opened_total`, `candybox_upload_streams_expired_total` and
   `candybox_upload_streams_refused_total`. Each streamed write uses a Syrup ledger of its own, so a
   multipart upload of large parts creates about one ledger per part (as many as its Syrup
-  rollovers). A client that sends no
-  body bytes for 120 s gets `400 RequestTimeout`. An upload in flight during a partition handover
+  rollovers). **Gateway threads (#276):** a streamed upload reads its body at the client's pace,
+  so each runs on a thread of its own rather than on the `s3.worker-threads` pool; slow or stalled
+  uploads therefore never delay other connections' GETs, HEADs or small PUTs. A gateway runs at
+  most `s3.streamed-uploads.max` (default 64, env `CANDYBOX_S3_STREAMED_UPLOADS_MAX`) at once;
+  one more gets `503 SlowDown` (with `Retry-After: 1`) before its body is read, and the connection
+  closes after draining at most 4 MiB of it. Size the cap so that cap × gateways stays below the
+  nodes' `streamed.uploads.max.open`, and so that about 5 MiB of memory per upload fits the
+  gateway's heap. The gateway's `/metrics` exports `candybox_s3_streamed_uploads_active`,
+  `candybox_s3_streamed_uploads_max`, `candybox_s3_streamed_uploads_started_total` and
+  `candybox_s3_streamed_uploads_rejected_total`; a rising rejected count means the cap (or the
+  client concurrency) needs attention. A client that sends no body bytes for
+  `s3.streamed-uploads.idle-timeout-ms` (default 120000, env
+  `CANDYBOX_S3_STREAMED_UPLOADS_IDLE_TIMEOUT_MS`) gets `400 RequestTimeout`; there is no
+  minimum-throughput limit, so a client trickling bytes holds its upload slot until it finishes.
+  A malformed chunked body gets `400 InvalidRequest` and the connection closes. An upload in flight during a partition handover
   or node restart fails with `503 ServiceUnavailable`, and the client retries it. A signed upload
   over one frame must send `x-amz-content-sha256` (the AWS SDKs do), and a checksum trailer must
   be declared in `x-amz-trailer`. **Upgrade order:** upgrade every node before any gateway. An
   older node drops the connection on the streaming opcodes, so a large upload through a new
-  gateway fails with an error (nothing is stored) until the key's owner is upgraded; uploads that
+  gateway fails with a retriable `503 ServiceUnavailable` (nothing is stored) until the key's
+  owner is upgraded; uploads that
   fit in one frame are unaffected. Rolling the gateway back restores the one-frame limit.
 - **No server-side encryption (S3 gateway):** data is stored unencrypted, and the gateway rejects
   SSE requests instead of ignoring them. SSE-S3 / SSE-KMS headers on PutObject, CopyObject and

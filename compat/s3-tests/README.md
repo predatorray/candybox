@@ -76,7 +76,10 @@ AWS. Two restrictions apply only to such large bodies: a signed request must sen
 `x-amz-content-sha256` (`400 InvalidRequest` otherwise; the AWS SDKs always send
 it), and an `aws-chunked` checksum trailer must be declared in `x-amz-trailer`. An
 upload in flight when its partition changes owner fails with `503`, and nodes must
-be upgraded before the gateway (an older node refuses streamed uploads). The
+be upgraded before the gateway (an older node refuses streamed uploads, which the
+gateway reports as `503`). A gateway streams at most `s3.streamed-uploads.max`
+(default 64) such bodies at once, each on its own thread; one more gets
+`503 SlowDown` before its body is read. The
 suite's objects and parts fit in one frame, so streaming is covered by the gateway
 unit tests and the `S3StreamedUploadIT` integration test (a 100 MiB PUT and a
 64 MiB part), not by the allowlist.

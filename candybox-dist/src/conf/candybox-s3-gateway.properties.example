@@ -29,6 +29,16 @@ s3.region=us-east-1
 # Size of the blocking worker pool that issues Candybox client calls. Default: 2 x CPU cores (min 4).
 # s3.worker-threads=8
 
+# Most PUT / UploadPart bodies larger than one frame streamed at once. Each runs on a thread of
+# its own (not the worker pool), so slow uploads cannot stall other requests; one more is refused
+# with 503 SlowDown. Keep (this x gateways) below the nodes' streamed.uploads.max.open.
+# Default: 64.
+# s3.streamed-uploads.max=64
+
+# A streamed upload body that sends nothing for this long fails with 400 RequestTimeout (ms).
+# Default: 120000.
+# s3.streamed-uploads.idle-timeout-ms=120000
+
 # Box->owner resolution cache TTL (ms). Default: 5000.
 # s3.router-cache-ttl-ms=5000
 
