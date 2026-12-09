@@ -1,0 +1,45 @@
+name: Standalone image
+
+# Builds the single-container dev/test image (Dockerfile target `standalone`) from THIS checkout and
+# smoke-tests it: the Docker HEALTHCHECK (/readyz) must turn healthy within Testcontainers' default
+# 60 s, the container must run unprivileged, and SigV4 bucket/object calls must work with the
+# configured credentials, including an initial bucket. Runs on every PR and push, like the S3 gate,
+# because a change in any module can break the image end to end.
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+
+concurrency:
+  group: standalone-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Build and smoke-test the standalone image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Reuse the S3 gate's cache (same Maven build stage); write a separate scope.
+      - name: Build candybox:standalone from source
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: standalone
+          load: true
+          tags: candybox:standalone
+          cache-from: |
+            type=gha
+            type=gha,scope=standalone
+          cache-to: type=gha,mode=max,scope=standalone
+
+      - name: Smoke-test the image
+        run: compat/standalone/smoke-test.sh candybox:standalone

@@ -110,6 +110,10 @@ to two narrow SPIs, and those SPIs run on BookKeeper and ZooKeeper.
   optional SigV4 auth and S3 ACLs.
 - `candybox-admin-api` and `candybox-web`: a stateless JSON admin API, plus the SPA that it serves from
   the classpath at `/ui/`.
+- `candybox-standalone`: a development/test-only launcher that runs an embedded ZooKeeper, in-process
+  bookies (`LocalBookKeeperCluster` in `candybox-bookkeeper`), one node and the S3 gateway in one JVM
+  with throwaway data. It backs `bin/candybox-standalone` and the `-standalone` image (Dockerfile
+  target `standalone`). Never present it as a production deployment.
 - `candybox-dist` packages the `bin/ lib/ conf/` distribution. `candybox-integration-tests` holds all
   the `*IT` tests.
 
