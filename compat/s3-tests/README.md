@@ -68,6 +68,13 @@ service (`s3`, or `sts` on the STS endpoint). The CI
 stack keeps the strict default, so the suite does not exercise this option; the
 gateway unit tests do.
 
+In every mode, as on AWS, the credential-scope date must be the UTC date of
+`x-amz-date` / `X-Amz-Date`: a mismatch gets 400 `AuthorizationHeaderMalformed`
+(header-signed and signed-streaming requests), 400
+`AuthorizationQueryParametersError` (presigned URLs) or `SignatureDoesNotMatch`
+(STS endpoint). The suite's clients always sign consistently, so this check is
+covered by the gateway unit tests rather than the suite.
+
 A PutObject or UploadPart body larger than one node frame (16 MiB by default) is
 streamed to the key's owner in 4 MiB appends while the gateway verifies it, and the
 object or part is published only after the whole body passed every check, so the

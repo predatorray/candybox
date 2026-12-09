@@ -236,6 +236,80 @@ class S3AuthenticatorRejectionTest {
                 + "\r\n\r\n");
     }
 
+    /** A scope date other than x-amz-date's day, with a signature valid for that scope. */
+    private static final String OTHER_DAY = "20250614";
+
+    @Test
+    void scopeDateMustMatchTheHeaderRequestDate() {
+        assertThat(DATE).startsWith("20250615");
+        for (S3Authenticator auth : List.of(authenticator, anyRegion)) {
+            DefaultFullHttpRequest request = request(new byte[0]);
+            request.headers().set("x-amz-content-sha256", SigV4.hex(SigV4.sha256(new byte[0])));
+            sign(request, List.of("host", "x-amz-content-sha256", "x-amz-date"), "us-east-1",
+                    KEY.secretKey(), OTHER_DAY);
+            reject(auth, request, 400, "AuthorizationHeaderMalformed",
+                    "Invalid credential date. Date is not the same as X-Amz-Date.");
+        }
+    }
+
+    @Test
+    void scopeDateMustMatchTheDateHeaderFallback() {
+        DefaultFullHttpRequest request = request(new byte[0]);
+        request.headers().set("Date", DATE);
+        sign(request, List.of("host", "date"), "us-east-1", KEY.secretKey(), OTHER_DAY);
+        reject(request, 400, "AuthorizationHeaderMalformed", "Invalid credential date");
+    }
+
+    @Test
+    void scopeDateMustMatchThePresignedRequestDate() {
+        for (S3Authenticator auth : List.of(authenticator, anyRegion)) {
+            reject(auth, presigned("us-east-1", KEY.secretKey(), OTHER_DAY), 400,
+                    "AuthorizationQueryParametersError",
+                    "Invalid credential date. Date is not the same as X-Amz-Date.");
+        }
+    }
+
+    @Test
+    void scopeDateIsComparedWithTheUtcDayOfTheRequestTime() {
+        // 23:59:59Z on the 14th is accepted with a 20250614 scope (within the clock skew).
+        long beforeMidnight = Instant.parse("2025-06-14T23:59:59Z").toEpochMilli();
+        clock.setTime(beforeMidnight);
+        String date = SigV4.AMZ_DATE.format(Instant.ofEpochMilli(beforeMidnight));
+        DefaultFullHttpRequest request = request(new byte[0]);
+        request.headers().set("x-amz-date", date);
+        request.headers().set("x-amz-content-sha256", SigV4.hex(SigV4.sha256(new byte[0])));
+        Map<String, String> headers = new LinkedHashMap<>();
+        List<String> names = List.of("host", "x-amz-content-sha256", "x-amz-date");
+        names.forEach(name -> headers.put(name, request.headers().get(name)));
+        SigV4.Credential credential = new SigV4.Credential(KEY.accessKeyId(), OTHER_DAY,
+                "us-east-1", "s3");
+        String canonicalHash = SigV4.canonicalRequestHash("GET", "/", Map.of(), headers, names,
+                request.headers().get("x-amz-content-sha256"));
+        request.headers().set("Authorization", SigV4.ALGORITHM + " Credential="
+                + KEY.accessKeyId() + "/" + credential.scope() + ", SignedHeaders="
+                + String.join(";", names) + ", Signature=" + SigV4.signature(
+                SigV4.signingKey(KEY.secretKey(), credential),
+                SigV4.stringToSign(date, credential.scope(), canonicalHash)));
+        assertThat(exchange(request).status()).isEqualTo(200);
+    }
+
+    @Test
+    void streamedUploadWithAMismatchedScopeDateIsRefusedBeforeItsBody() {
+        DefaultFullHttpRequest request = request(new byte[0]);
+        request.setMethod(HttpMethod.PUT);
+        request.setUri("/photos/object");
+        request.headers().set("Content-Encoding", "aws-chunked");
+        request.headers().set("x-amz-content-sha256", SigV4.STREAMING_SIGNED);
+        sign(request, List.of("host", "x-amz-content-sha256", "x-amz-date"), "us-east-1",
+                KEY.secretKey(), OTHER_DAY);
+        // The streamed path (S3UploadBody) only ever gets an S3Auth from authenticate().
+        assertThatThrownBy(() -> authenticator.authenticate(request))
+                .isInstanceOf(S3Exception.class)
+                .satisfies(e -> assertThat(((S3Exception) e).error())
+                        .isEqualTo(S3ErrorCode.AUTHORIZATION_DATE_MISMATCH));
+        reject(request, 400, "AuthorizationHeaderMalformed", "Invalid credential date");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"abc", "0", "604801"})
     void invalidPresignedExpiry(String expiry) {
@@ -334,6 +408,11 @@ class S3AuthenticatorRejectionTest {
 
     private void sign(DefaultFullHttpRequest request, List<String> signedHeaders, String region,
                       String secret) {
+        sign(request, signedHeaders, region, secret, DATE.substring(0, 8));
+    }
+
+    private void sign(DefaultFullHttpRequest request, List<String> signedHeaders, String region,
+                      String secret, String scopeDate) {
         if (signedHeaders.contains("date")) {
             request.headers().remove("x-amz-date");
         }
@@ -346,7 +425,7 @@ class S3AuthenticatorRejectionTest {
         Map<String, String> headers = new LinkedHashMap<>();
         signedHeaders.forEach(name -> headers.put(name, request.headers().get(name)));
         SigV4.Credential credential = new SigV4.Credential(KEY.accessKeyId(),
-                DATE.substring(0, 8), region, "s3");
+                scopeDate, region, "s3");
         String path = request.uri().split("\\?", 2)[0];
         String canonicalHash = SigV4.canonicalRequestHash(request.method().name(), path,
                 SigV4.rawQueryParams(request.uri()), headers, signedHeaders, payloadHash);
@@ -362,9 +441,13 @@ class S3AuthenticatorRejectionTest {
     }
 
     private DefaultFullHttpRequest presigned(String region, String secret) {
+        return presigned(region, secret, DATE.substring(0, 8));
+    }
+
+    private DefaultFullHttpRequest presigned(String region, String secret, String scopeDate) {
         DefaultFullHttpRequest request = request(new byte[0]);
         SigV4.Credential credential = new SigV4.Credential(KEY.accessKeyId(),
-                DATE.substring(0, 8), region, "s3");
+                scopeDate, region, "s3");
         String base = "/?X-Amz-Algorithm=" + SigV4.ALGORITHM + "&X-Amz-Credential="
                 + (KEY.accessKeyId() + "/" + credential.scope()).replace("/", "%2F")
                 + "&X-Amz-Date=" + DATE + "&X-Amz-Expires=300&X-Amz-SignedHeaders=host";

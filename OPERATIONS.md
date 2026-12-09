@@ -406,6 +406,15 @@ the STS endpoint). `GetBucketLocation` keeps returning `s3.region`. Keep the str
 for AWS-faithful deployments; the option is meant for development, testing and S3-compatible setups.
 An empty scope region is always rejected with `400 AuthorizationHeaderMalformed`.
 
+Independently of `s3.auth.any-region`, the credential-scope date (`yyyyMMdd`) must equal the UTC date
+of the request's `x-amz-date` (or `Date` fallback) / `X-Amz-Date`, as on AWS. A mismatch is rejected
+before the signature is checked: header-signed requests (and so signed-streaming uploads) get
+`400 AuthorizationHeaderMalformed`, presigned URLs get `400 AuthorizationQueryParametersError`, both
+with "Invalid credential date. Date is not the same as X-Amz-Date.", and the STS endpoint answers
+`SignatureDoesNotMatch` (with HTTP 400, like its scope-region error). This applies to session-token
+requests too. Correct SigV4 signers always sign with the request's own date, so only a client clock
+or signing bug triggers it.
+
 Set the flag identically on every gateway behind one endpoint: during a rolling change, or with mixed
 values, a client signing for another region gets `400 AuthorizationHeaderMalformed` only from the
 strict instances. Gateways are stateless and the flag persists nothing, so rolling back is just

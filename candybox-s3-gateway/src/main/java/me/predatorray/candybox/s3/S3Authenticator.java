@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -52,6 +53,8 @@ import me.predatorray.candybox.common.auth.S3KeyStore;
 final class S3Authenticator {
 
     private static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
+    private static final DateTimeFormatter SCOPE_DATE =
+            DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
 
     private final boolean enabled;
     private final boolean allowAnonymous;
@@ -187,7 +190,7 @@ final class S3Authenticator {
                     "Missing x-amz-date / Date header on a signed request");
         }
         checkSkew(amzDate);
-        checkScope(header.credential(), service);
+        checkScope(header.credential(), service, amzDate, false);
         String headerToken = request.headers().get("x-amz-security-token");
         requireSignedToken(headerToken, header.signedHeaders());
         Resolved caller = resolve(header.credential().accessKeyId(), headerToken);
@@ -234,7 +237,7 @@ final class S3Authenticator {
         } catch (IllegalArgumentException e) {
             throw new S3Exception(S3ErrorCode.INVALID_REQUEST, e.getMessage());
         }
-        checkScope(credential, "s3");
+        checkScope(credential, "s3", amzDate, true);
         checkExpiry(amzDate, expiresRaw);
         String tokenParam = first(rawQuery, "X-Amz-Security-Token");
         // A query token is part of the canonical query string, so it is always signed.
@@ -331,11 +334,18 @@ final class S3Authenticator {
                 "The AWS access key Id you provided does not exist in our records."));
     }
 
-    private void checkScope(SigV4.Credential credential, String service) {
+    /**
+     * Checks the credential scope against this gateway and the request: the service, the region
+     * (unless {@code s3.auth.any-region}) and the date, which must be the UTC date of the request's
+     * {@code x-amz-date} / {@code X-Amz-Date} whatever the region setting (#277).
+     */
+    private void checkScope(SigV4.Credential credential, String service, String amzDate,
+                            boolean presigned) {
         if (!service.equals(credential.service())) {
             throw new S3Exception(S3ErrorCode.INVALID_REQUEST, "Credential scope service must be '"
                     + service + "', got '" + credential.service() + "'");
         }
+        checkScopeDate(credential, amzDate, presigned);
         if (credential.region().isBlank()) {
             throw new S3Exception(S3ErrorCode.AUTHORIZATION_REGION_MISMATCH,
                     "Credential scope region must not be empty");
@@ -347,6 +357,25 @@ final class S3Authenticator {
                     "Credential scope region '" + credential.region()
                             + "' does not match this gateway's region '" + region + "'");
         }
+    }
+
+    private static void checkScopeDate(SigV4.Credential credential, String amzDate,
+                                       boolean presigned) {
+        String requestDate = SCOPE_DATE.format(parseAmzDate(amzDate));
+        if (requestDate.equals(credential.date())) {
+            return;
+        }
+        if (presigned) {
+            throw new S3Exception(S3ErrorCode.PRESIGNED_DATE_MISMATCH);
+        }
+        if ("sts".equals(credential.service())) {
+            // STS's wording (S3Sts renders this error as SignatureDoesNotMatch).
+            throw new S3Exception(S3ErrorCode.AUTHORIZATION_DATE_MISMATCH,
+                    "Date in Credential scope does not match YYYYMMDD from ISO-8601 version of "
+                            + "date from HTTP: '" + credential.date() + "' != '" + requestDate
+                            + "', from '" + amzDate.trim() + "'.");
+        }
+        throw new S3Exception(S3ErrorCode.AUTHORIZATION_DATE_MISMATCH);
     }
 
     private void checkSkew(String amzDate) {
