@@ -32,6 +32,13 @@ enum S3ErrorCode {
     EXPIRED_TOKEN(400, "ExpiredToken", "The provided token has expired."),
     AUTHORIZATION_REGION_MISMATCH(400, "AuthorizationHeaderMalformed",
             "The authorization header is malformed; the region is wrong."),
+    /** Header-signed request whose credential-scope date is not the date of x-amz-date. */
+    AUTHORIZATION_DATE_MISMATCH(400, "AuthorizationHeaderMalformed",
+            "The authorization header is malformed; Invalid credential date. "
+                    + "Date is not the same as X-Amz-Date."),
+    /** Presigned request whose credential-scope date is not the date of X-Amz-Date. */
+    PRESIGNED_DATE_MISMATCH(400, "AuthorizationQueryParametersError",
+            "Invalid credential date. Date is not the same as X-Amz-Date."),
     X_AMZ_CONTENT_SHA256_MISMATCH(400, "XAmzContentSHA256Mismatch",
             "The provided 'x-amz-content-sha256' header does not match what was computed."),
     NO_SUCH_KEY(404, "NoSuchKey", "The specified key does not exist."),
