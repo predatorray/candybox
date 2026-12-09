@@ -53,6 +53,13 @@
             <artifactId>candybox-web</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- The single-process dev/test launcher (bin/candybox-standalone) and the runtime-only jars
+             its embedded ZooKeeper server needs (metrics-core, snappy-java). -->
+        <dependency>
+            <groupId>me.predatorray.candybox</groupId>
+            <artifactId>candybox-standalone</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- The single production SLF4J binding (tests elsewhere use slf4j-simple). -->
         <dependency>
             <groupId>ch.qos.logback</groupId>

@@ -7,6 +7,8 @@
 #   docker run … zetaplusae/candybox server [config-path]  # storage node (optional config path)
 #   docker run … zetaplusae/candybox admin-api             # the dashboard / admin HTTP API (port 9713)
 #   docker run … zetaplusae/candybox s3-gateway [config]   # the S3 gateway (alias for the script)
+#   docker run … zetaplusae/candybox standalone            # dev/test: whole cluster in one JVM
+#                                                          # (the default of the -standalone image)
 #   docker run … zetaplusae/candybox candybox <args…>      # client CLI (honors CANDYBOX_SERVER / -s)
 #   docker run … zetaplusae/candybox <anything-else>       # run it verbatim (escape hatch)
 #
@@ -30,6 +32,11 @@ case "${1:-server}" in
   s3-gateway)
     shift || true
     exec candybox-s3-gateway "$@"
+    ;;
+  standalone)
+    # Development/testing only: ZooKeeper, bookies, a node and the S3 gateway in one JVM.
+    shift || true
+    exec candybox-standalone "$@"
     ;;
   candybox | candybox-server)
     # Explicit binary name: run it as given (e.g. `candybox list-boxes`).

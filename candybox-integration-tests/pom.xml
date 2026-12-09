@@ -52,6 +52,12 @@
             <groupId>me.predatorray.candybox</groupId>
             <artifactId>candybox-s3-gateway</artifactId>
         </dependency>
+        <!-- The single-process dev/test launcher, exercised end to end by StandaloneIT. Compile
+             scope so report-aggregate includes it in the coverage report. -->
+        <dependency>
+            <groupId>me.predatorray.candybox</groupId>
+            <artifactId>candybox-standalone</artifactId>
+        </dependency>
         <!-- Not used by the ITs; declared with compile scope only so report-aggregate includes
              candybox-admin-api (its unit-test jacoco.exec) in the coverage report. -->
         <dependency>
@@ -104,14 +110,12 @@
         <dependency>
             <groupId>io.dropwizard.metrics</groupId>
             <artifactId>metrics-core</artifactId>
-            <version>4.2.25</version>
             <scope>test</scope>
         </dependency>
         <!-- ZooKeeper's snapshot/txnlog uses snappy-java; also not pulled transitively here. -->
         <dependency>
             <groupId>org.xerial.snappy</groupId>
             <artifactId>snappy-java</artifactId>
-            <version>1.1.10.9</version>
             <scope>test</scope>
         </dependency>
         <!-- AWS SDK for Java v1 as a real S3 client: it checks single-part ETags against the MD5 it

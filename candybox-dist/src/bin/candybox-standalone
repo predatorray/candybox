@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# Starts a whole Candybox cluster in ONE foreground JVM for development and tests, like
+# `minio server`: an embedded ZooKeeper, in-process BookKeeper bookies, one storage node and the
+# SigV4 S3 gateway (S3 on :9711, readiness on :9712/readyz). NOT FOR PRODUCTION: data is
+# throwaway (not fsynced, deleted on shutdown), and every start is an empty cluster.
+#
+# Usage: candybox-standalone
+#
+# Configured through the environment (see OPERATIONS.md, "Standalone dev/test mode"):
+#   CANDYBOX_S3_ACCESS_KEY / CANDYBOX_S3_SECRET_KEY   default candybox / candyboxsecret
+#   CANDYBOX_S3_INITIAL_BUCKETS                       comma-separated buckets to pre-create
+#   CANDYBOX_S3_REGION, CANDYBOX_S3_BIND, ...         the gateway's usual keys (S3 binds to
+#                                                     127.0.0.1:9711 unless CANDYBOX_S3_BIND says
+#                                                     otherwise; ZooKeeper and the bookies listen
+#                                                     on all interfaces)
+#   CANDYBOX_STANDALONE_DATA_DIR                      where the throwaway data lives
+#                                                     (default: the JVM's temp directory)
+#   CANDYBOX_STANDALONE_BOOKIES, CANDYBOX_STANDALONE_*_PORT
+#   CANDYBOX_HEAP_OPTS / CANDYBOX_EXTRA_OPTS          JVM options
+#
+# Set CANDYBOX_DRY_RUN=1 to print the resolved java command instead of executing it.
+#
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=candybox-env.sh
+source "$BIN_DIR/candybox-env.sh"
+
+DATA_OPTS=()
+if [[ -n "${CANDYBOX_STANDALONE_DATA_DIR:-}" ]]; then
+  mkdir -p "$CANDYBOX_STANDALONE_DATA_DIR"
+  DATA_OPTS=("-Djava.io.tmpdir=$CANDYBOX_STANDALONE_DATA_DIR")
+fi
+
+CMD=("$JAVA" "${CANDYBOX_JVM_OPTS[@]}" ${DATA_OPTS[@]+"${DATA_OPTS[@]}"} -cp "$CLASSPATH"
+     me.predatorray.candybox.standalone.CandyboxStandalone)
+
+if [[ -n "${CANDYBOX_DRY_RUN:-}" ]]; then
+  printf '%s ' "${CMD[@]}"
+  printf '\n'
+  exit 0
+fi
+
+exec "${CMD[@]}"

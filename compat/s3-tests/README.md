@@ -288,6 +288,7 @@ also needs Docker Compose and the AWS CLI for the signed readiness probe.
 |---|---|---|
 | [`docker-compose.yml`](../../docker-compose.yml) | ZooKeeper, 3 bookies, 3 nodes, gateway and admin API/dashboard from `zetaplusae/candybox:latest` | Demo stack; S3 auth is disabled by default, so it does not reproduce the authenticated gate |
 | [`docker-compose.ci.yml`](docker-compose.ci.yml) | ZooKeeper, 3 bookies, 1 node and an authenticated gateway built from local source | Compatibility gate and recommended local setup |
+| Standalone image (`docker build --target standalone`) | ZooKeeper, 1 in-process bookie, 1 node and an authenticated gateway in one container | Optional quick target; see [below](#against-the-standalone-image). Not the gate |
 
 Both expose S3 on port 9711, so run only one at a time. The image publishing
 workflow now builds both `linux/amd64` and `linux/arm64`; published Candybox images
@@ -323,6 +324,27 @@ docker compose -f compat/s3-tests/docker-compose.ci.yml up -d
 # Tear down (-v also removes any attached non-external volumes).
 docker compose -f compat/s3-tests/docker-compose.ci.yml down -v
 ```
+
+### Against the standalone image
+
+The single-container dev/test image (see `OPERATIONS.md`, "Standalone dev/test
+mode") can also be the target. Mount this directory's credentials file so the
+suite's accounts exist, and wait for the container's health check:
+
+```bash
+docker build --target standalone -t candybox:standalone .
+docker run -d --name candybox-s3tests -p 9711:9711 \
+  -v "$PWD/compat/s3-tests/gateway-credentials.properties:/etc/candybox/creds.properties:ro" \
+  -e CANDYBOX_AUTH_CREDENTIALS_FILE=/etc/candybox/creds.properties \
+  candybox:standalone
+until [ "$(docker inspect -f '{{.State.Health.Status}}' candybox-s3tests)" = healthy ]; do sleep 1; done
+compat/s3-tests/run.sh
+docker rm -f candybox-s3tests
+```
+
+The gate and the recorded calibration use only `docker-compose.ci.yml`. The
+standalone image uses one bookie (ledger quorum 1/1/1) and throwaway storage, so
+its results are not calibration evidence, and CI does not run the suite against it.
 
 The checked-in allowlist is already calibrated: a normal first run should run
 the gate, not overwrite it. To investigate the full suite or deliberately
@@ -491,3 +513,7 @@ SHA in the allowlist header.
   The workflow currently uploads **only the allowlist**, not `badge.json`; obtain
   the matching badge from a local calibration or reconstruct its payload from
   that same run's passed/collected counts using the calculation in `run.sh`.
+
+The separate [`standalone-image.yml`](../../.github/workflows/standalone-image.yml)
+workflow only smoke-tests the single-container image (health check, unprivileged
+user, signed bucket and object calls). It does not run this suite.
