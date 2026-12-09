@@ -647,7 +647,11 @@ Other gateway and node keys keep their usual `CANDYBOX_*` overrides (for example
 `CANDYBOX_PARTITIONS_PER_BOX_DEFAULT` or `CANDYBOX_MULTIPART_MIN_PART_BYTES`), except the addresses, ports
 and ZooKeeper/BookKeeper locations, which the launcher always wires itself. Unlike a regular gateway,
 the standalone launcher enables `s3.auth.any-region` by default (the signature itself is still
-verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behaviour.
+verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behaviour. The
+streamed-upload limits keep their defaults (`CANDYBOX_S3_STREAMED_UPLOADS_MAX=64` on the gateway,
+`CANDYBOX_STREAMED_UPLOADS_MAX_OPEN=256` on the node); each running streamed upload (a body over
+16 MiB) holds about 5 MiB of gateway heap, so with the image's 512 MiB heap lower
+`CANDYBOX_S3_STREAMED_UPLOADS_MAX` if a test runs many large uploads at once.
 
 ## Known limitations / deferred work
 
