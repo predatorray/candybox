@@ -31,17 +31,17 @@ import me.predatorray.candybox.protocol.Message;
 /**
  * The streamed uploads open on this node (#248): each one a {@link StagedWrite} on the engine of
  * the key's partition, addressed by a random id and bound to the Box, key and principal that opened
- * it. Bounded in number ({@link #MAX_OPEN}, each buffering less than one Syrup chunk), and an upload
- * idle for {@link #IDLE_TIMEOUT_MILLIS} is aborted, so a client that vanishes mid-upload cannot pin
+ * it. Bounded in number ({@link #maxOpen}, each buffering less than one Syrup chunk), and an upload
+ * idle for {@link #idleTimeoutMillis} is aborted, so a client that vanishes mid-upload cannot pin
  * memory or Syrups for long. Streams live only in this process: a restart or ownership handover
  * loses them, and the client must start the upload again.
  */
 final class StreamedUploads {
 
-    /** At most this many streams are open on a node; more are refused as retriable BUSY. */
-    static final int MAX_OPEN = 256;
-    /** A stream with no request for this long is aborted. */
-    static final long IDLE_TIMEOUT_MILLIS = 5 * 60_000L;
+    /** Default cap on the streams open on a node; more are refused as retriable BUSY. */
+    static final int DEFAULT_MAX_OPEN = 256;
+    /** Default time after which a stream with no request is aborted. */
+    static final long DEFAULT_IDLE_TIMEOUT_MILLIS = 5 * 60_000L;
 
     /** One open stream. Requests on it are serialized by synchronizing on it. */
     static final class Upload {
@@ -75,6 +75,10 @@ final class StreamedUploads {
 
     private final ConcurrentMap<String, Upload> open = new ConcurrentHashMap<>();
     private final Clock clock;
+    /** At most this many streams are open on a node ({@code streamed.uploads.max.open}). */
+    private final int maxOpen;
+    /** A stream with no request for this long is aborted ({@code streamed.uploads.idle.timeout.millis}). */
+    private final long idleTimeoutMillis;
     private final java.util.concurrent.atomic.AtomicLong opened = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong expired = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong refused = new java.util.concurrent.atomic.AtomicLong();
@@ -88,15 +92,32 @@ final class StreamedUploads {
     }
 
     StreamedUploads(Clock clock) {
-        this.clock = clock;
+        this(clock, DEFAULT_MAX_OPEN, DEFAULT_IDLE_TIMEOUT_MILLIS);
     }
 
-    /** Opens a stream on {@code engine}; refused as BUSY when {@link #MAX_OPEN} are open. */
+    StreamedUploads(Clock clock, int maxOpen, long idleTimeoutMillis) {
+        if (maxOpen < 1 || idleTimeoutMillis < 1) {
+            throw new IllegalArgumentException("streamed upload limits must be positive");
+        }
+        this.clock = clock;
+        this.maxOpen = maxOpen;
+        this.idleTimeoutMillis = idleTimeoutMillis;
+    }
+
+    int maxOpen() {
+        return maxOpen;
+    }
+
+    long idleTimeoutMillis() {
+        return idleTimeoutMillis;
+    }
+
+    /** Opens a stream on {@code engine}; refused as BUSY when {@link #maxOpen} are open. */
     Upload open(Principal principal, BoxEngine engine, Message.StreamBeginRequest begin,
                 ObjectAcl acl) {
-        if (open.size() >= MAX_OPEN) {
+        if (open.size() >= maxOpen) {
             expireIdle();
-            if (open.size() >= MAX_OPEN) {
+            if (open.size() >= maxOpen) {
                 refused.incrementAndGet();
                 throw new BusyException("Too many open upload streams on this node");
             }
@@ -134,12 +155,12 @@ final class StreamedUploads {
     }
 
     /**
-     * Aborts the streams idle for longer than {@link #IDLE_TIMEOUT_MILLIS}; returns how many. Each
+     * Aborts the streams idle for longer than {@link #idleTimeoutMillis}; returns how many. Each
      * is aborted under its lock, so a request already working on it finishes first; the next one
      * finds the stream gone ({@code UnknownStream}).
      */
     int expireIdle() {
-        long cutoff = clock.currentTimeMillis() - IDLE_TIMEOUT_MILLIS;
+        long cutoff = clock.currentTimeMillis() - idleTimeoutMillis;
         int count = 0;
         for (Iterator<Map.Entry<String, Upload>> it = open.entrySet().iterator(); it.hasNext(); ) {
             Upload upload = it.next().getValue();

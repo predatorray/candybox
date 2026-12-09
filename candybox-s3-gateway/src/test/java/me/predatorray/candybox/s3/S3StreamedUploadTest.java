@@ -503,4 +503,55 @@ class S3StreamedUploadTest {
         InputStream unused = body;
         assertThat(unused).isNotNull();
     }
+
+    @Test
+    void readingIsAlreadyOffWhenTheReaderSeesTheEndOfTheBody() throws Exception {
+        // The handler turns reading back on (from another thread) only after the reader saw the
+        // end; reading must be off by then, or that resume could be overtaken (#276).
+        for (int round = 0; round < 20; round++) {
+            EmbeddedChannel ch = new SlowPauseChannel();
+            S3StreamingBody body = new S3StreamingBody(ch, 60_000);
+            CompletableFuture<Boolean> autoReadAtEnd = CompletableFuture.supplyAsync(() -> {
+                byte[] buf = new byte[64];
+                try {
+                    while (body.read(buf, 0, buf.length) >= 0) {
+                        // drain
+                    }
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                return ch.config().isAutoRead();
+            });
+            body.offer(Unpooled.wrappedBuffer(new byte[10]), false);
+            body.offer(Unpooled.wrappedBuffer(new byte[10]), true);
+            assertThat(autoReadAtEnd.get(10, TimeUnit.SECONDS)).as("round " + round).isFalse();
+            assertThat(ch.config().isAutoRead()).isFalse();
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    /** A channel whose {@code setAutoRead(false)} takes a while, to widen the race above. */
+    private static final class SlowPauseChannel extends EmbeddedChannel {
+        private io.netty.channel.ChannelConfig slow;
+
+        @Override
+        public synchronized io.netty.channel.ChannelConfig config() {
+            if (slow == null) {
+                slow = new io.netty.channel.DefaultChannelConfig(this) {
+                    @Override
+                    public io.netty.channel.ChannelConfig setAutoRead(boolean autoRead) {
+                        if (!autoRead) {
+                            try {
+                                Thread.sleep(20);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        return super.setAutoRead(autoRead);
+                    }
+                };
+            }
+            return slow;
+        }
+    }
 }

@@ -136,7 +136,7 @@ public final class S3GatewayMain {
                 GatewayReadiness.DEFAULT_TTL_MILLIS);
         GatewayHealthServer health = new GatewayHealthServer(config.healthPort(),
                 () -> ready.get() && cluster.getAsBoolean(), security.metricsAuthToken(),
-                gateway::credentialLoadErrors);
+                gateway::credentialLoadErrors, gateway::streamedUploadMetrics);
         health.start();
 
         LOG.info("Candybox S3 gateway is up: S3 on {}, health on {}", gateway.port(), health.port());

@@ -55,6 +55,8 @@ final class S3StreamingBody extends InputStream {
     private long buffered;
     private boolean ended;
     private boolean failed;
+    /** Why the body failed (when {@link #failed}). */
+    private S3Exception failure;
     private boolean discarding;
     private boolean paused;
     private long drained;
@@ -113,7 +115,15 @@ final class S3StreamingBody extends InputStream {
                 buf.release();
             }
             if (last) {
+                // Hold reading until the handler is done with this upload, so requests
+                // pipelined behind it wait in the socket rather than in the gateway (#276).
+                // Turned off before the end is visible to the reader: the handler turns reading
+                // back on from another thread once it answered, and must not be overtaken.
+                if (!discarding) {
+                    channel.config().setAutoRead(false);
+                }
                 ended = true;
+                paused = false;
             } else if (!discarding && buffered > HIGH_WATERMARK && !paused) {
                 paused = true;
                 pause = true;
@@ -130,9 +140,23 @@ final class S3StreamingBody extends InputStream {
 
     /** Event loop: the connection closed before the body ended. */
     void connectionClosed() {
+        fail(new S3Exception(S3ErrorCode.INCOMPLETE_BODY,
+                "The connection closed before the request body ended"));
+    }
+
+    /**
+     * Event loop: the HTTP decoder found the body malformed (a bad chunk size, say). It reads
+     * nothing more from the connection, so the body ends here, failed.
+     */
+    void malformed() {
+        fail(new S3Exception(S3ErrorCode.INVALID_REQUEST, "Malformed request body"));
+    }
+
+    private void fail(S3Exception why) {
         synchronized (this) {
             if (!ended) {
                 failed = true;
+                failure = why;
                 ended = true;
             }
             releaseBuffers();
@@ -192,8 +216,7 @@ final class S3StreamingBody extends InputStream {
                 }
             }
             if (failed) {
-                throw new S3Exception(S3ErrorCode.INCOMPLETE_BODY,
-                        "The connection closed before the request body ended");
+                throw new S3Exception(failure.error(), failure.getMessage());
             }
             if (buffers.isEmpty()) {
                 return -1; // ended, or discarded
@@ -218,6 +241,11 @@ final class S3StreamingBody extends InputStream {
 
     private void resumeReading() {
         channel.eventLoop().execute(() -> {
+            synchronized (this) {
+                if (ended && !discarding) {
+                    return; // the handler resumes reading once it answered this upload
+                }
+            }
             channel.config().setAutoRead(true);
             channel.read();
         });

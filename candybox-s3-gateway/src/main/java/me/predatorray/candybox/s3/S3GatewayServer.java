@@ -42,10 +42,10 @@ import org.slf4j.LoggerFactory;
  */
 final class S3GatewayServer implements AutoCloseable {
 
-    /** A streamed upload body that sends nothing for this long fails with RequestTimeout. */
-    static final long BODY_IDLE_TIMEOUT_MILLIS = 120_000;
-
     private static final Logger LOG = LoggerFactory.getLogger(S3GatewayServer.class);
+    /** The nodes' default {@code streamed.uploads.idle.timeout.millis} (the node config is not
+     * visible here, so the gateway can only compare against the default). */
+    static final long NODE_STREAM_IDLE_TIMEOUT_MILLIS = 300_000L;
 
     private final S3GatewayConfig config;
     private final CandyStore store;
@@ -57,6 +57,7 @@ final class S3GatewayServer implements AutoCloseable {
     private EventLoopGroup boss;
     private EventLoopGroup workers;
     private EventExecutorGroup blockingGroup;
+    private S3StreamedUploads streamedUploads;
     private Channel channel;
 
     S3GatewayServer(S3GatewayConfig config, CandyStore store) {
@@ -106,6 +107,15 @@ final class S3GatewayServer implements AutoCloseable {
         boss = new NioEventLoopGroup(1);
         workers = new NioEventLoopGroup();
         blockingGroup = new DefaultEventExecutorGroup(config.workerThreads());
+        // Streamed upload bodies are read on threads of their own, never on blockingGroup (#276).
+        S3StreamedUploads uploads = new S3StreamedUploads(config.maxStreamedUploads());
+        if (config.streamedUploadIdleTimeoutMillis() >= NODE_STREAM_IDLE_TIMEOUT_MILLIS) {
+            LOG.warn("s3.streamed-uploads.idle-timeout-ms ({}) is not below the nodes' default"
+                    + " streamed.uploads.idle.timeout.millis ({}): a node may abort a stream the"
+                    + " gateway still waits on; keep the nodes' timeout above the gateway's",
+                    config.streamedUploadIdleTimeoutMillis(), NODE_STREAM_IDLE_TIMEOUT_MILLIS);
+        }
+        streamedUploads = uploads;
         javax.net.ssl.SSLContext sslContext = config.security().serverSslContext();
 
         ServerBootstrap bootstrap = new ServerBootstrap()
@@ -122,13 +132,13 @@ final class S3GatewayServer implements AutoCloseable {
                         }
                         ch.pipeline().addLast(new HttpServerCodec());
                         ch.pipeline().addLast(new S3UploadStreamer(maxBody,
-                                config.maxUploadBodyBytes(), BODY_IDLE_TIMEOUT_MILLIS));
+                                config.maxUploadBodyBytes(), config.streamedUploadIdleTimeoutMillis()));
                         ch.pipeline().addLast(new S3BodyLimitHandler(maxBody,
                                 config.maxUploadBodyBytes()));
                         ch.pipeline().addLast(new HttpObjectAggregator(maxContent));
                         // Run the (blocking) handler off the I/O event loop.
                         ch.pipeline().addLast(blockingGroup,
-                                new S3Handler(store, config, authenticator, access, sts));
+                                new S3Handler(store, config, authenticator, access, sts, uploads));
                     }
                 });
 
@@ -142,6 +152,17 @@ final class S3GatewayServer implements AutoCloseable {
         return credentialLoadErrors.getAsLong();
     }
 
+    /** Prometheus exposition of the streamed-upload gauges and counters (empty before start). */
+    String streamedUploadMetrics() {
+        S3StreamedUploads uploads = streamedUploads;
+        return uploads == null ? "" : uploads.metrics();
+    }
+
+    /** The streamed-upload pool, or null before {@link #start()}. */
+    S3StreamedUploads streamedUploads() {
+        return streamedUploads;
+    }
+
     int port() {
         return ((InetSocketAddress) channel.localAddress()).getPort();
     }
@@ -150,6 +171,10 @@ final class S3GatewayServer implements AutoCloseable {
     public void close() {
         if (channel != null) {
             channel.close().syncUninterruptibly();
+        }
+        // Drain streamed uploads (bounded) while the event loops still carry their bytes.
+        if (streamedUploads != null) {
+            streamedUploads.close();
         }
         if (boss != null) {
             boss.shutdownGracefully();
