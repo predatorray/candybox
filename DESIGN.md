@@ -40,6 +40,7 @@ candybox-s3-gateway     Path-style S3 HTTP adapter with optional SigV4 authentic
 candybox-admin-api      JSON API, cluster metrics scraping, and static dashboard hosting at /ui/.
 candybox-web            React/TypeScript dashboard packaged with the Maven frontend profile.
 candybox-dist           Packages the runnable distribution (`bin/ lib/ conf/`).
+candybox-standalone     Dev/test only: embedded ZooKeeper + in-process bookies + one node + the S3 gateway in one JVM (throwaway data).
 candybox-charts         Helm chart for Kubernetes deployments.
 candybox-integration-tests  Embedded BookKeeper (LocalBookKeeper, bundles in-JVM ZooKeeper) end-to-end + contract ITs.
 ```

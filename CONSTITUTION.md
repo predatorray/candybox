@@ -1,6 +1,6 @@
 # Candybox Constitution
 
-Version: **1.1.0**
+Version: **1.1.1**
 
 This constitution defines Candybox's product guarantees, architecture, and rules
 for spec-driven development. Specifications, plans, code, tests, and user
@@ -53,6 +53,9 @@ Candybox uses Java 17 and a Maven multi-module build.
   adapters without a separate authoritative object store.
 - `candybox-dist` packages runnable binaries and deployment assets.
   `candybox-integration-tests` holds tests against real embedded backends.
+  `candybox-standalone` runs ZooKeeper, bookies, one node, and the S3 gateway in
+  one process with throwaway data, for development and tests only; it is not a
+  deployment topology and carries none of the durability or availability above.
 
 ### Storage and request flow
 
@@ -381,6 +384,12 @@ them closes the connection, so nodes must be upgraded before gateways. Rollback:
 rolling back a gateway restores the one-frame body limit; rolling back nodes
 before gateways fails large uploads with a retriable 503 and stores nothing. No
 persisted format changes, so either rollback leaves stored data readable.
+
+Amendment 1.1.1 (#252): lists `candybox-standalone`, a development and test
+launcher (section I, component responsibilities). Clarification only: no
+guarantee changes, because the launcher composes the existing components and is
+excluded from every deployment guarantee. No wire, format, or configuration
+compatibility impact.
 
 Supporting documentation MUST explain this constitution consistently.
 Contradictions require explicit resolution, evidence, and an amendment when a
