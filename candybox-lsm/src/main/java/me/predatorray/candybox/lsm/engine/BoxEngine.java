@@ -682,8 +682,9 @@ public final class BoxEngine implements AutoCloseable {
     /**
      * Whether {@code data} is longer than the dedicated-write threshold. A
      * {@link ByteArrayInputStream} (every request the node serves) reports its exact length; any
-     * other stream is read up to one byte past the threshold, and that prefix is put back in front
-     * of the rest.
+     * other stream (only embedded callers pass one) is read up to one byte past the threshold
+     * into a heap buffer (so up to 4 MiB by default), and that prefix is put back in front of the
+     * rest.
      */
     private Body classify(InputStream data) {
         long threshold = config.syrupDedicatedThresholdBytes();
@@ -1961,11 +1962,21 @@ public final class BoxEngine implements AutoCloseable {
         if (openSyrup >= 0) {
             referenced.add(openSyrup);
         }
-        // Open staged writes pin the Syrups their chunks went to until commit or abort.
-        for (StagedWrite write : openStaged) {
-            referenced.addAll(write.stream.syrupIds());
-        }
+        referenced.addAll(stagingSyrupsLocked());
         return referenced;
+    }
+
+    /**
+     * The Syrups of staged writes: the idle lanes kept for the next one, then those of every open
+     * write (in that order, so a lane moving from the pool to a write is seen at least once).
+     * They are pinned like the open write Syrup, and every flush records them in the live set.
+     */
+    private java.util.Set<Long> stagingSyrupsLocked() {
+        java.util.Set<Long> syrups = syrupManager.idleLaneSyrupIds();
+        for (StagedWrite write : openStaged) {
+            syrups.addAll(write.stream.syrupIds());
+        }
+        return syrups;
     }
 
     /**
@@ -2559,6 +2570,11 @@ public final class BoxEngine implements AutoCloseable {
         }
     }
 
+    /** Test hook: this engine's Syrup writer. */
+    SyrupManager syrupManagerForTest() {
+        return syrupManager;
+    }
+
     /** A consistent snapshot of the current LSM state (for compaction picking / inspection). */
     public ManifestState manifestState() {
         return manifest.current();
@@ -2577,6 +2593,9 @@ public final class BoxEngine implements AutoCloseable {
         lock.writeLock().lock();
         try {
             closed = true;
+            // Releasing a staged write waits (holding the write lock) for a chunk append that its
+            // writer, running outside the lock, may have in flight: at most one BookKeeper add,
+            // bounded by the add timeout. abortStaged waits the same way.
             for (StagedWrite write : openStaged) {
                 write.markDone();
                 syrupManager.release(write.stream);
@@ -2796,6 +2815,7 @@ public final class BoxEngine implements AutoCloseable {
     private void flushLocked() {
         Memtable flushing = active;
         if (flushing.isEmpty()) {
+            recordSyrupsLocked();
             return;
         }
         L0Table table = writeL0(flushing);
@@ -2824,11 +2844,32 @@ public final class BoxEngine implements AutoCloseable {
     }
 
     /**
+     * A flush with nothing in the memtable still records the Syrups created since the last flush
+     * (including those of open staged writes and idle lanes) in the live set, with one fenced
+     * manifest edit, so a pre-handover flush leaves a successor able to reclaim them even if the
+     * writes holding them never finish.
+     */
+    private void recordSyrupsLocked() {
+        Set<Long> unrecorded = new LinkedHashSet<>(unflushedSyrups);
+        unrecorded.addAll(stagingSyrupsLocked());
+        unrecorded.removeAll(manifest.current().liveSyrups());
+        if (!unrecorded.isEmpty()) {
+            manifest.apply(ManifestEdit.builder().addedSyrups(unrecorded).build());
+            recomputeOrphanSyrupsLocked(clock.currentTimeMillis());
+        }
+        unflushedSyrups.clear();
+    }
+
+    /**
      * Writes {@code flushing} to an L0 SSTable, collecting the Syrups it references (plus those created
      * since the last flush, for live-Syrup tracking / GC) and its max HLC.
      */
     private L0Table writeL0(Memtable flushing) {
         Set<Long> syrups = new LinkedHashSet<>(unflushedSyrups);
+        // Staged writes still open (and idle lanes) join the live set now, not only when they end:
+        // if this owner stops before they do, a successor still knows these Syrups and reclaims
+        // whatever no committed write references. They stay pinned while open.
+        syrups.addAll(stagingSyrupsLocked());
         Hlc maxHlc = Hlc.MIN;
         Iterator<Mutation> scan = flushing.iterator();
         while (scan.hasNext()) {

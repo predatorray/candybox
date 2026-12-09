@@ -56,13 +56,21 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * in-memory fake, optionally with an artificial delay per append ({@code bench.appendMicros}) and
  * per ledger creation ({@code bench.createMicros}) standing in for BookKeeper round trips. Each
  * scenario runs {@code bench.runs} times. {@code -Dbench.mode=part} uploads the large bodies as
- * multipart parts ({@code uploadPart}) instead of PUTs; the report shows the median of the per-run medians and
+ * multipart parts ({@code uploadPart}) instead of PUTs, and {@code -Dbench.writers=N} runs N
+ * large writers concurrently (each issuing {@code bench.puts} writes). The report also counts the
+ * ledgers each run created.
+ *
+ * <p>Limits: an in-memory store with synthetic delays is not BookKeeper or ZooKeeper (real ledger
+ * creation is a ZooKeeper write, and real appends contend for bookie bandwidth), and one partition
+ * on one JVM shows lock contention only, not cluster throughput or heap pressure from many
+ * concurrent large writes. Treat its numbers as relative; the report shows the median of the per-run medians and
  * p99s.
  */
 @EnabledIfSystemProperty(named = "candybox.bench", matches = "true")
 class PutLockHoldBenchmark {
 
     private static final int PUTS = Integer.getInteger("bench.puts", 20);
+    private static final int WRITERS = Integer.getInteger("bench.writers", 1);
     private static final int SIZE = Integer.getInteger("bench.size", 16 << 20);
     private static final int RUNS = Integer.getInteger("bench.runs", 5);
     private static final long APPEND_MICROS = Long.getLong("bench.appendMicros", 0);
@@ -72,9 +80,10 @@ class PutLockHoldBenchmark {
 
     @Test
     void report() throws Exception {
-        System.out.printf("PutLockHoldBenchmark: %d x %d-byte " + (PARTS ? "parts" : "PUTs")
-                        + " per run, %d runs, append delay "
-                        + "%d us, create delay %d us, gap %d ms, %d CPUs, %s%n", PUTS, SIZE, RUNS,
+        System.out.printf("PutLockHoldBenchmark: %d writer(s) x %d x %d-byte "
+                        + (PARTS ? "parts" : "PUTs") + " per run, %d runs, append delay "
+                        + "%d us, create delay %d us, gap %d ms, %d CPUs, %s%n", WRITERS, PUTS,
+                SIZE, RUNS,
                 APPEND_MICROS, CREATE_MICROS, GAP_MILLIS, Runtime.getRuntime().availableProcessors(),
                 System.getProperty("java.vm.name") + " " + System.getProperty("java.version"));
         byte[] body = new byte[SIZE];
@@ -93,6 +102,7 @@ class PutLockHoldBenchmark {
         List<Double> probeMaxes = new ArrayList<>();
         List<Double> putMedians = new ArrayList<>();
         List<Double> probeCounts = new ArrayList<>();
+        List<Double> ledgers = new ArrayList<>();
         for (int r = 0; r < runs; r++) {
             Result result = once(threshold, body);
             probeMedians.add(percentile(result.probeMillis, 50));
@@ -100,17 +110,19 @@ class PutLockHoldBenchmark {
             probeMaxes.add(percentile(result.probeMillis, 100));
             putMedians.add(percentile(result.putMillis, 50));
             probeCounts.add((double) result.probeMillis.size());
+            ledgers.add((double) result.ledgersCreated);
         }
         if (label.startsWith("warm-up")) {
             return;
         }
         System.out.printf("%-24s small PUT: median %7.2f ms, p99 %7.2f ms, max %7.2f ms, "
-                        + "%6.0f probes | %d MiB %s: median %7.2f ms%n", label,
-                median(probeMedians), median(probeP99s), median(probeMaxes), median(probeCounts),
-                SIZE >> 20, PARTS ? "part" : "PUT", median(putMedians));
+                        + "%6.0f probes | %d MiB %s: median %7.2f ms | %3.0f ledgers created%n",
+                label, median(probeMedians), median(probeP99s), median(probeMaxes),
+                median(probeCounts), SIZE >> 20, PARTS ? "part" : "PUT", median(putMedians),
+                median(ledgers));
     }
 
-    private record Result(List<Double> probeMillis, List<Double> putMillis) {
+    private record Result(List<Double> probeMillis, List<Double> putMillis, int ledgersCreated) {
     }
 
     private static Result once(long threshold, byte[] body) throws Exception {
@@ -151,21 +163,38 @@ class PutLockHoldBenchmark {
                 String uploadId = PARTS
                         ? engine.createMultipartUpload(CandyKey.of("mp"), null, Map.of()) : null;
                 prober.start();
-                for (int i = 0; i < PUTS; i++) {
-                    long start = System.nanoTime();
-                    if (PARTS) {
-                        engine.uploadPart(uploadId, i + 1, body);
-                    } else {
-                        engine.putCandy(CandyKey.of("big-" + i), body, null, Map.of(), null);
-                    }
-                    puts.add((System.nanoTime() - start) / 1e6);
-                    if (GAP_MILLIS > 0) {
-                        Thread.sleep(GAP_MILLIS);
-                    }
+                int ledgersBefore = memory.listLedgers().size();
+                List<Thread> writers = new ArrayList<>();
+                for (int w = 0; w < WRITERS; w++) {
+                    int writer = w;
+                    Thread t = new Thread(() -> {
+                        for (int i = 0; i < PUTS; i++) {
+                            int n = writer * PUTS + i;
+                            long start = System.nanoTime();
+                            if (PARTS) {
+                                engine.uploadPart(uploadId, n + 1, body);
+                            } else {
+                                engine.putCandy(CandyKey.of("big-" + n), body, null, Map.of(),
+                                        null);
+                            }
+                            synchronized (puts) {
+                                puts.add((System.nanoTime() - start) / 1e6);
+                            }
+                            if (GAP_MILLIS > 0) {
+                                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(GAP_MILLIS));
+                            }
+                        }
+                    }, "bench-writer-" + w);
+                    t.start();
+                    writers.add(t);
+                }
+                for (Thread t : writers) {
+                    t.join();
                 }
                 done.set(true);
                 prober.join();
-                return new Result(new ArrayList<>(probes), puts);
+                return new Result(new ArrayList<>(probes), puts,
+                        memory.listLedgers().size() - ledgersBefore);
             } finally {
                 engine.close();
             }

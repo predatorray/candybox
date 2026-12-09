@@ -345,6 +345,61 @@ class BoxEngineDedicatedWriteTest {
     }
 
     @Test
+    void largeWritesReuseLaneSyrupsInsteadOfALedgerEach() {
+        engine.putCandy(CandyKey.of("first"), random(5, 1), null, Map.of(), null);
+        int ledgers = store.listLedgers().size();
+        for (int i = 0; i < 10; i++) { // 5 chunks = 100 bytes each; lanes roll at 200 bytes
+            engine.putCandy(CandyKey.of("big-" + i), random(5 * CHUNK, i), null, Map.of(), null);
+        }
+        assertThat(store.listLedgers().size() - ledgers).isEqualTo(5);
+        for (int i = 0; i < 10; i++) {
+            assertThat(engine.getCandy(CandyKey.of("big-" + i))).isEqualTo(random(5 * CHUNK, i));
+        }
+        // An idle lane is pinned like the open Syrup, and a flush records it in the live set.
+        engine.putCandy(CandyKey.of("half"), random(5 * CHUNK, 99), null, Map.of(), null);
+        Set<Long> idle = engine.syrupManagerForTest().idleLaneSyrupIds();
+        assertThat(idle).isNotEmpty();
+        assertThat(engine.referencedSyrups()).containsAll(idle);
+        engine.flush();
+        assertThat(engine.manifestState().liveSyrups()).containsAll(idle);
+    }
+
+    /** Recovers {@code box} on a successor after {@code prior} closes, and reclaims what is due. */
+    private List<Long> reclaimOnSuccessor(BoxName box, BoxEngine prior) {
+        long manifestLedger = prior.manifestLedgerId();
+        prior.close();
+        BoxEngine successor = BoxEngine.recover(box, config(THRESHOLD), store, 2, clock,
+                manifestLedger, 2L);
+        try {
+            clock.advance(10_000);
+            return successor.claimReclaimableSyrups(clock.currentTimeMillis(), Set.of());
+        } finally {
+            successor.close();
+        }
+    }
+
+    @Test
+    void aFlushRecordsAnOpenWritesSyrupsSoASuccessorReclaimsThemAfterHandover() {
+        for (boolean emptyMemtable : new boolean[] {true, false}) {
+            BoxName box = BoxName.of(emptyMemtable ? "handover-empty" : "handover-busy");
+            BoxEngine prior = BoxEngine.createNew(box, config(THRESHOLD), store, 1, clock, 1L);
+            StagedWrite write = prior.beginStagedWrite();
+            prior.appendStaged(write, random(3 * CHUNK, 13), 0, 3 * CHUNK);
+            Set<Long> staged = write.stream.syrupIds();
+            assertThat(staged).isNotEmpty();
+            if (!emptyMemtable) {
+                prior.putCandy(CandyKey.of("small"), new byte[] {1}, null, Map.of(), null);
+            }
+            prior.flush(); // e.g. the best-effort flush before a planned handover
+            assertThat(prior.manifestState().liveSyrups()).containsAll(staged);
+            assertThat(prior.referencedSyrups()).containsAll(staged); // still pinned while open
+
+            // The owner stops with the write still open: its bytes were never committed.
+            assertThat(reclaimOnSuccessor(box, prior)).containsAll(staged);
+        }
+    }
+
+    @Test
     void anOversizedBodyFailsWithoutPublishing() {
         byte[] huge = random(4_096 + 1, 9);
         assertThatThrownBy(() -> engine.putCandy(CandyKey.of("huge"), huge, null, Map.of(), null))

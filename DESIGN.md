@@ -298,35 +298,47 @@ consults range tombstones across all tables rather than pruning by point range.
   A body of at most `syrupDedicatedThresholdBytes` (4 MiB by default) is written under the
   partition write lock into the shared open Syrup, so small objects do not cost a ledger each. A
   larger body (#275), and a multipart part of the same size, goes through a staged write (below)
-  instead: its chunk appends, CRC32C and MD5 run **outside the write lock** into Syrups of its own,
-  and the lock is taken only to commit (idempotency and stall checks, precondition, HLC stamp, WAL
-  append and memtable, or the part's manifest edit). The commit is the linearization point, so of
-  two overlapping PUTs to one key the later commit wins, whatever order their bytes arrived in.
-  Fencing is unchanged: the Syrups are fresh ledgers, and only the WAL / manifest append publishes
-  them, with the owner's token. The precondition and stall checks also run once before any byte is
-  written (under the read lock), so a PUT that would fail then writes nothing.
+  instead: its chunk appends, CRC32C and MD5 run **outside the write lock** into a *lane* Syrup it
+  holds exclusively while it writes, and the lock is taken only to commit (idempotency and stall
+  checks, precondition, HLC stamp, WAL append and memtable, or the part's manifest edit). The
+  commit is the linearization point, so of two overlapping PUTs to one key the later commit wins,
+  whatever order their bytes arrived in. Fencing is unchanged: only the WAL / manifest append
+  publishes the bytes, with the owner's token. The precondition and stall checks also run once
+  before any byte is written (under the read lock), so a PUT that would fail then writes nothing.
+  **Lanes**: a finished write returns its lane to a per-partition pool of at most 4 idle lanes,
+  so the next large write keeps filling it; a lane rolls at `syrupRolloverBytes` like the open
+  Syrup. A partition therefore has at most one open Syrup, 4 idle lanes and one lane per large
+  write in flight, and its Syrup count grows with bytes written (one per `syrupRolloverBytes`),
+  not with the number of writes. Idle lanes are pinned like the open Syrup. The number of large
+  writes in flight per partition (and so of lanes and 1 MiB chunk buffers) is bounded by the node's
+  request concurrency: `server.handler.threads` for buffered requests, plus at most
+  `streamed.uploads.max.open` (256) open streams per node.
 - **streamed put / part** (#248): a body larger than one frame arrives as `STREAM_BEGIN` (key,
   the PUT fields including the standard object headers, or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
   4 MiB from the client by default) and `STREAM_COMMIT` (total length), or `STREAM_ABORT`. The
   owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most `streamed.uploads.max.open`
   (256) per node, aborted after `streamed.uploads.idle.timeout.millis` (5 minutes) idle; exported
   as `candybox_upload_streams_*` metrics). Appends and the final chunk
-  write do not take the partition write lock (#275): the stream's own Syrups are pinned through the
-  open write, and its calls serialize on the stream. Whole 1 MiB chunks are written as they arrive;
+  write do not take the partition write lock (#275): the stream's Syrups are pinned through the
+  open write, and its calls serialize on the stream. (Releasing a stream, on abort or engine close,
+  waits under the write lock for at most one in-flight chunk append.) Whole 1 MiB chunks are
+  written as they arrive;
   a remainder under one chunk waits in memory,
   so every chunk but the last is full and the object reads and range-reads like a single PUT. A
-  stream writes to Syrups of its own (`SyrupManager.newStagedStream`, rolled at the usual size cap),
-  not the shared open Syrup, so interleaved writes cannot split it: it has one segment per Syrup it
-  fills, like a buffered put, and a multipart locator of streamed parts stays within the 256 KiB
-  cap at 10,000 parts. The cost is one Syrup ledger per streamed write (each over 16 MiB). The
+  stream writes to a lane it holds exclusively (`SyrupManager.newStagedStream`, rolled at the usual
+  size cap), not the shared open Syrup, so interleaved writes cannot split it: it has one segment
+  per Syrup it fills, like a buffered put, and a multipart locator of streamed parts stays within
+  the 256 KiB cap at 10,000 parts. A committed stream returns its lane to the pool; an aborted one
+  closes it. The
   client sends a partial append after 30 s, so a slow source does not hit the node's idle
   timeout.
   The running CRC32C and MD5 cover the whole body. Commit is the ordinary put (precondition,
   HLC, WAL, memtable) or part upsert (manifest edit) under the write lock. While open, a stream's
   Syrups count as referenced (`referencedSyrups`, `heldSyrups`), recorded before the first chunk
-  goes to each; the commit or abort that ends the write hands them, under the write lock, to the
-  set the next flush joins to the live set, so after an abort, a failed commit or an idle expiry
-  they are ordinary orphan candidates. A stream is bound to the engine, Box, key and
+  goes to each. Every flush (including one with an empty memtable, such as the best-effort flush
+  before a planned handover) records the Syrups of open writes and idle lanes in the live set, and
+  the commit or abort that ends a write hands its Syrups to the next flush, so after an abort, a
+  failed commit or an idle expiry they are ordinary orphan candidates. A stream is bound to the engine, Box, key and
   principal that opened it; an append at the wrong offset, a commit of the wrong length, or a
   request after a handover (a new engine) aborts it, and the client gets the retriable
   `UnknownStream` error. Streams are in memory only, so a node restart loses them; their bytes are
@@ -722,11 +734,12 @@ failed delete is retried and a new owner inherits whatever the prior owner had n
 - **Syrups** no longer referenced by any SSTable, the memtable, an in-flight multipart upload, the
   open write Syrup, or an open staged write (a streamed upload, or a large PUT / part writing
   outside the write lock) — claimed from the live set into the pending deletes. Each flush adds
-  every Syrup created since the previous one (a staged write's once it is committed or aborted) to
-  the live set, so one whose Candies were all superseded before the flush, or that a failed write
-  left behind, is still seen. A staged write still open when its owner crashes or loses the
-  partition leaves Syrups no manifest recorded; only the allocation-enumeration backstop (§9a)
-  reclaims them, as for a streamed upload;
+  every Syrup created since the previous one to the live set, including those of open staged
+  writes and idle lanes (a flush with an empty memtable records them with a plain `addedSyrups`
+  edit), so one whose Candies were all superseded before the flush, or that a failed write left
+  behind, is still seen. A staged write still open when its owner crashes or loses the partition
+  is therefore reclaimed by the successor if a flush ran after its Syrup was created (a planned
+  handover flushes first); otherwise only the allocation-enumeration backstop (§9a) reclaims it;
 - **WAL** ledgers rotated out at flush, whose mutations are now durable in an SSTable;
 - at handover, the prior owner's **manifest** ledger and its **WAL**. A non-empty WAL replay is
   flushed to an L0 SSTable in the same edit that rotates to the new WAL, so the replayed writes never

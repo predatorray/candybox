@@ -25,7 +25,7 @@ and configure each instance through the environment.
 | `server.drain.timeout.millis` | How long a shutdown lets in-flight requests finish before their connections are cut. | `10000` |
 | `quorum.*` | BookKeeper replication per ledger role (`E/Qw/Qa`). | `3/3/2` (WAL, manifest), `3/2/2` (data) |
 | `compaction.interval.millis` | Background maintenance tick: compaction, ledger GC, rename-intent finalize, and the multipart and locator-relay sweeps. `0` disables it. | 15000 (15 s) |
-| `syrup.dedicated.threshold.bytes` | A single-frame PUT or part body larger than this is written to Syrups of its own outside the partition write lock, which is then held only for the commit; smaller bodies share the open Syrup under the lock. `0` disables it. | 4194304 (4 MiB) |
+| `syrup.dedicated.threshold.bytes` | A single-frame PUT or part body larger than this is written outside the partition write lock, into reused per-partition lane Syrups, and the lock is then held only for the commit; smaller bodies share the open Syrup under the lock. `0` disables it. | 4194304 (4 MiB) |
 | `multipart.upload.ttl.millis` | How long an abandoned multipart upload is kept before a background sweep aborts it. | 7 days |
 | `streamed.uploads.max.open` | Streamed uploads (S3 bodies over one frame) open on one node at once; more are refused as BUSY. | 256 |
 | `streamed.uploads.idle.timeout.millis` | A streamed upload with no request for this long is aborted by its node. | 300000 (5 min) |
