@@ -64,7 +64,7 @@ class StandaloneIT {
                 "CANDYBOX_STANDALONE_NODE_PORT", Integer.toString(freePort()),
                 "CANDYBOX_STANDALONE_NODE_HEALTH_PORT", Integer.toString(freePort()),
                 "CANDYBOX_STANDALONE_S3_HEALTH_PORT", Integer.toString(freePort())));
-        s3 = client(SECRET_KEY);
+        s3 = client(SECRET_KEY, "us-east-1");
     }
 
     @AfterAll
@@ -114,10 +114,24 @@ class StandaloneIT {
                 .filteredOn(name -> name.startsWith("burst-")).hasSize(20);
     }
 
+    /** The launcher enables s3.auth.any-region: fixtures often sign with their own default region. */
+    @Test
+    void acceptsRequestsSignedForAnyRegion() throws Exception {
+        awaitReady();
+        AmazonS3 elsewhere = client(SECRET_KEY, "ap-south-1");
+        try {
+            assertThat(elsewhere.listBuckets()).extracting(Bucket::getName).contains("warehouse");
+            assertThat(elsewhere.getObjectAsString("warehouse", "seed/hello.txt"))
+                    .isEqualTo("hello standalone");
+        } finally {
+            elsewhere.shutdown();
+        }
+    }
+
     @Test
     void rejectsAWrongSecret() throws Exception {
         awaitReady();
-        AmazonS3 wrong = client("not-the-secret");
+        AmazonS3 wrong = client("not-the-secret", "us-east-1");
         try {
             assertThatThrownBy(wrong::listBuckets)
                     .isInstanceOfSatisfying(AmazonS3Exception.class,
@@ -144,10 +158,10 @@ class StandaloneIT {
         return status;
     }
 
-    private static AmazonS3 client(String secret) {
+    private static AmazonS3 client(String secret, String signingRegion) {
         return AmazonS3ClientBuilder.standard()
                 .withEndpointConfiguration(new AwsClientBuilder.EndpointConfiguration(
-                        "http://127.0.0.1:" + standalone.s3Port(), "us-east-1"))
+                        "http://127.0.0.1:" + standalone.s3Port(), signingRegion))
                 .withPathStyleAccessEnabled(true)
                 .withCredentials(new AWSStaticCredentialsProvider(
                         new BasicAWSCredentials(ACCESS_KEY, secret)))

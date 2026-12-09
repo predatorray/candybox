@@ -18,7 +18,7 @@ def _hmac(key, msg):
     return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
 
 
-def request(endpoint, access_key, secret_key, method, path, body=b""):
+def request(endpoint, access_key, secret_key, method, path, body=b"", region=REGION):
     """Sends one SigV4 (header-signed) request; returns (status, body bytes)."""
     url = urllib.parse.urlsplit(endpoint)
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -35,10 +35,10 @@ def request(endpoint, access_key, secret_key, method, path, body=b""):
         signed,
         payload_hash,
     ])
-    scope = f"{day}/{REGION}/s3/aws4_request"
+    scope = f"{day}/{region}/s3/aws4_request"
     to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope,
                          hashlib.sha256(canonical.encode("utf-8")).hexdigest()])
-    key = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret_key).encode("utf-8"), day), REGION), "s3"),
+    key = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret_key).encode("utf-8"), day), region), "s3"),
                 "aws4_request")
     signature = hmac.new(key, to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
     headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
@@ -78,6 +78,10 @@ def main():
 
     status, body = s3("GET", "/smoke-bucket/dir/hello.txt")
     check("GetObject round-trips the bytes", status == 200 and body == payload, f"({status})")
+
+    status, body = request(endpoint, access_key, secret_key, "GET", "/", region="ap-south-1")
+    check("a request signed for another region is accepted (any-region)", status == 200,
+          f"({status}) {body[:300]!r}")
 
     status, _ = request(endpoint, access_key, "wrong-secret", "GET", "/")
     check("a wrong secret is rejected with 403", status == 403, f"({status})")

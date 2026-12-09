@@ -633,7 +633,8 @@ GitHub Actions `services:`, a pytest fixture that spawns a binary).
 |---|---|---|
 | `CANDYBOX_S3_ACCESS_KEY` / `CANDYBOX_S3_SECRET_KEY` | `candybox` / `candyboxsecret` | The S3 credentials; the key maps to principal `User:<access key>`. |
 | `CANDYBOX_S3_INITIAL_BUCKETS` | _(none)_ | Comma-separated buckets created before readiness, owned by the access key's principal (like SeaweedFS's `-bucket`). |
-| `CANDYBOX_S3_REGION` | `us-east-1` | The region clients must sign with (SigV4 checks it). |
+| `CANDYBOX_S3_REGION` | `us-east-1` | The region the gateway reports (for example for `?location`). |
+| `CANDYBOX_S3_AUTH_ANY_REGION` | `true` | Accept SigV4 requests signed for any region, as test fixtures often sign with their own default. Set `false` to require `CANDYBOX_S3_REGION`. (The gateway's own default is `false`.) |
 | `CANDYBOX_S3_AUTH_ENABLED` | `true` | Set `false` for an unauthenticated gateway. |
 | `CANDYBOX_AUTH_CREDENTIALS_FILE` | _(generated)_ | Use your own credentials file (several `s3.key.*` accounts) instead of the generated one. `CANDYBOX_S3_ACCESS_KEY` then only names the owner of the initial buckets and must be in the file. |
 | `CANDYBOX_S3_BIND` | `127.0.0.1:9711` (`0.0.0.0:9711` in the image) | The S3 listener. |
@@ -644,9 +645,9 @@ GitHub Actions `services:`, a pytest fixture that spawns a binary).
 
 Other gateway and node keys keep their usual `CANDYBOX_*` overrides (for example
 `CANDYBOX_PARTITIONS_PER_BOX_DEFAULT` or `CANDYBOX_MULTIPART_MIN_PART_BYTES`), except the addresses, ports
-and ZooKeeper/BookKeeper locations, which the launcher always wires itself. The gateway accepts only
-requests signed for `CANDYBOX_S3_REGION`; an option to accept any signing region is proposed in #240
-and is not enabled here.
+and ZooKeeper/BookKeeper locations, which the launcher always wires itself. Unlike a regular gateway,
+the standalone launcher enables `s3.auth.any-region` by default (the signature itself is still
+verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behaviour.
 
 ## Known limitations / deferred work
 

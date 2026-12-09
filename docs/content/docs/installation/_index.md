@@ -32,8 +32,8 @@ docker run -d -p 9711:9711 -e CANDYBOX_S3_INITIAL_BUCKETS=test-bucket \
   zetaplusae/candybox:latest-standalone
 ```
 
-S3 is served path-style on port 9711 with access key `candybox`, secret `candyboxsecret` and region
-`us-east-1`. The image has a health check on the gateway's `:9712/readyz`, so Testcontainers can use
+S3 is served path-style on port 9711 with access key `candybox` and secret `candyboxsecret`; requests
+signed for any region are accepted (the gateway reports `us-east-1`). The image has a health check on the gateway's `:9712/readyz`, so Testcontainers can use
 `Wait.forHealthcheck()`. `latest-standalone` tracks `main`; releases are tagged `<version>-standalone`
 starting with the next release. Without Docker, `bin/candybox-standalone` in the distribution starts
 the same single process, with S3 on `127.0.0.1:9711`; its embedded ZooKeeper and bookies listen on

@@ -120,6 +120,7 @@ class StandaloneSettingsTest {
 
         S3GatewayConfig defaults = s.gatewayConfig(ZK, generated, Map.of("CANDYBOX_HEALTH_PORT", "1"));
         assertThat(defaults.s3AuthEnabled()).isTrue();
+        assertThat(defaults.s3AuthAnyRegion()).isTrue();
         assertThat(defaults.security().credentialsFile()).isEqualTo(generated);
         assertThat(defaults.bindHost()).isEqualTo("127.0.0.1");
         assertThat(defaults.bindPort()).isEqualTo(9711);
@@ -129,10 +130,12 @@ class StandaloneSettingsTest {
 
         S3GatewayConfig overridden = s.gatewayConfig(ZK, generated, Map.of(
                 "CANDYBOX_S3_REGION", "eu-west-1",
+                "CANDYBOX_S3_AUTH_ANY_REGION", "false",
                 "CANDYBOX_S3_BIND", "0.0.0.0:19711",
                 "CANDYBOX_AUTH_CREDENTIALS_FILE", "/etc/candybox/creds.properties",
                 "CANDYBOX_ZOOKEEPER_CONNECT", "elsewhere:2181"));
         assertThat(overridden.region()).isEqualTo("eu-west-1");
+        assertThat(overridden.s3AuthAnyRegion()).isFalse();
         assertThat(overridden.bindPort()).isEqualTo(19711);
         assertThat(overridden.security().credentialsFile())
                 .isEqualTo(Path.of("/etc/candybox/creds.properties"));

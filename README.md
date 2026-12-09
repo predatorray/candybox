@@ -113,8 +113,8 @@ and as `<version>-standalone` starting with the next release, or build it yourse
 ```bash
 docker run -d -p 9711:9711 -e CANDYBOX_S3_INITIAL_BUCKETS=test-bucket \
   zetaplusae/candybox:latest-standalone
-# S3 at http://127.0.0.1:9711 (path-style), access key candybox, secret candyboxsecret,
-# region us-east-1. The image's health check turns healthy once :9712/readyz returns 200.
+# S3 at http://127.0.0.1:9711 (path-style), access key candybox, secret candyboxsecret; any
+# signing region is accepted. The health check turns healthy once :9712/readyz returns 200.
 ```
 
 GitHub Actions service container (the runner waits for the image's health check):

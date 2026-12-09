@@ -125,7 +125,7 @@ record StandaloneSettings(String accessKey, String secretKey, List<String> initi
     }
 
     /**
-     * The gateway's configuration: SigV4 on by default and {@code credentialsFile} as the default
+     * The gateway's configuration: SigV4 on by default (accepting any signing region) and {@code credentialsFile} as the default
      * credentials file; the environment may override both (and the region, bind address, limits).
      */
     S3GatewayConfig gatewayConfig(String zkConnect, Path credentialsFile, Map<String, String> env) {
@@ -134,6 +134,9 @@ record StandaloneSettings(String accessKey, String secretKey, List<String> initi
         // credentials to the network. The image sets CANDYBOX_S3_BIND=0.0.0.0:9711.
         props.setProperty("s3.bind", "127.0.0.1:" + S3GatewayConfig.DEFAULT_PORT);
         props.setProperty("s3.auth.enabled", "true");
+        // Like a MinIO test fixture: accept SigV4 signed for any region (clients and SDKs often
+        // default to a region of their own). CANDYBOX_S3_AUTH_ANY_REGION=false restores the check.
+        props.setProperty("s3.auth.any-region", "true");
         props.setProperty("auth.credentials.file", credentialsFile.toString());
         Map<String, String> wired = new HashMap<>(env);
         wired.put("CANDYBOX_ZOOKEEPER_CONNECT", zkConnect);
