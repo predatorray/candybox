@@ -405,14 +405,26 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-08T00:56:03Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19250` (the CI Compose stack with
-SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
+The checked-in header records **2026-12-10T03:43:45Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:9711` (the CI Compose stack with
+SigV4 and ACLs enabled). That full run collected 838 tests:
 224 passed, 520 failed, 94 skipped, with no collection or fixture errors. There
 are **224** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**26% (224/838)** (integer percentage rounded down).
+**26% (224/838)** (integer percentage rounded down). Upstream `master`
+(`5b39871` at the time) differs from `5522d1c` only in its README, so this is
+also the result for the suite's current tests.
 
-**Changes from the 2026-12-05T02:18:02Z calibration (same suite revision).**
+**Changes from the 2026-12-08T00:56:03Z calibration (same suite revision).**
+None: the same 224 tests pass, and nothing was added or removed. This run
+covers `main` with everything merged since that calibration: temporary
+credentials (#251), `s3.auth.any-region` (#240), the standalone image (#252),
+the credential-scope date check (#277), streamed uploads off the worker threads
+(#276), and large PUT/part bytes written outside the partition write lock
+(#275). ceph/s3-tests does not exercise those features, as described above;
+the gateway unit and integration tests are their evidence.
+
+**Changes in the 2026-12-08T00:56:03Z calibration, compared with the
+2026-12-05T02:18:02Z one (same suite revision).**
 Nothing was removed. Eleven object tagging tests were added; they pass because
 Get/Put/DeleteObjectTagging, `x-amz-tagging` on PutObject and
 CreateMultipartUpload, and `x-amz-tagging-count` are implemented (#250):
