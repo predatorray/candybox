@@ -38,7 +38,10 @@ import me.predatorray.candybox.common.exception.StorageException;
  * more than one {@link SegmentRef}. This shared-Syrup layout (rather than one Syrup per Candy) keeps
  * the ledger count down; the space-amplification tradeoff under deletes is documented in DESIGN.md.
  *
- * <p>Not thread-safe on its own; the owning {@code BoxEngine} serializes writes for a Box.
+ * <p>Writes to the shared open Syrup ({@link #writeCandy}, and streams created with
+ * {@link Stream#Stream()}) serialize on this manager. A staged stream ({@link #newStagedStream})
+ * writes only to Syrups of its own and serializes on the stream instead, so staged streams can be
+ * written concurrently with each other and with shared writes.
  */
 public final class SyrupManager implements AutoCloseable {
 
@@ -101,8 +104,15 @@ public final class SyrupManager implements AutoCloseable {
     public static final class Stream {
         /** A staged stream writes to Syrups of its own (see {@link #newStagedStream}). */
         private final boolean ownSyrups;
-        private WritableLedger ownSyrup;
-        private long bytesInOwnSyrup;
+        /** The lane this stream holds exclusively while it writes, if any. */
+        private Lane lane;
+        /**
+         * Every Syrup this stream created or wrote to, recorded before its first chunk is
+         * appended; readable without the stream's monitor (so a reader never waits for an
+         * in-flight append).
+         */
+        private final java.util.Set<Long> touchedSyrups =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
         private final Crc32c.Accumulator whole = new Crc32c.Accumulator();
         private final java.security.MessageDigest md5 = ObjectEtag.newMd5();
         private final List<SegmentRef> segments = new ArrayList<>();
@@ -125,30 +135,54 @@ public final class SyrupManager implements AutoCloseable {
 
         /** Bytes accepted so far, including the buffered tail. */
         public long length() {
-            return total + tailLength;
+            if (!ownSyrups) {
+                return total + tailLength; // serialized by the manager's caller
+            }
+            synchronized (this) {
+                return total + tailLength;
+            }
         }
 
-        /** The Syrups this stream has written chunks into so far. */
+        /**
+         * The Syrups this stream has created or written chunks into so far. Safe to call from
+         * any thread while another appends: a Syrup is listed before any chunk goes to it.
+         */
         public java.util.Set<Long> syrupIds() {
-            java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
-            for (SegmentRef seg : segments) {
-                ids.add(seg.syrupId());
-            }
-            if (segSyrupId != -1) {
-                ids.add(segSyrupId);
-            }
-            return ids;
+            return new java.util.LinkedHashSet<>(touchedSyrups);
         }
+    }
+
+    /** A lane Syrup and the bytes written to it so far; held by at most one stream at a time. */
+    private static final class Lane {
+        final WritableLedger ledger;
+        long bytes;
+
+        Lane(WritableLedger ledger) {
+            this.ledger = ledger;
+        }
+    }
+
+    /** The monitor that serializes calls for {@code stream}. */
+    private Object monitor(Stream stream) {
+        return stream.ownSyrups ? stream : this;
     }
 
     /**
      * A stream for a staged write whose bytes arrive over many calls, interleaved with other
-     * writes. It writes to Syrups of its own (rolled at the same size cap) rather than the shared
-     * open Syrup, so its chunks stay contiguous: it has one segment per Syrup it fills, however
-     * many appends it took, exactly like a {@link #writeCandy}. (Sharing the open Syrup would split
-     * it at every interleaved write, and a multipart locator of such parts could outgrow the
-     * locator cap.) The cost is one Syrup ledger per open staged write. {@link #finish} or
-     * {@link #release} closes it.
+     * writes. It writes to a <em>lane</em>: an open Syrup it holds exclusively until it finishes,
+     * rather than the shared open Syrup, so its chunks stay contiguous: it has one segment per
+     * Syrup it fills, however many appends it took, exactly like a {@link #writeCandy}. (Sharing
+     * the open Syrup would split it at every interleaved write, and a multipart locator of such
+     * parts could outgrow the locator cap.) A finished stream returns its lane to a small idle
+     * pool (at most {@link #MAX_IDLE_LANES}; a lane past the size cap is closed), so later staged
+     * writes keep filling the same ledgers and the ledger count stays bounded by the bytes written
+     * and the number of writes in flight at once, not by the number of writes. {@link #release}
+     * (an abandoned write) closes the lane instead of returning it.
+     *
+     * <p>Calls for a staged stream serialize on the stream, not on this manager, so they can run
+     * outside the engine's write lock. Its Syrups are not reported to the manager's
+     * {@code onSyrupCreated} callback; the caller tracks them through {@link Stream#syrupIds()}
+     * while the write is open, and the idle lanes through {@link #idleLaneSyrupIds()}.
      */
     public Stream newStagedStream() {
         return new Stream(true);
@@ -158,22 +192,83 @@ public final class SyrupManager implements AutoCloseable {
      * Closes a stream's own Syrup without finishing it (an abandoned staged write); its bytes stay
      * in the ledger for GC. Idempotent; a no-op for a stream sharing the open Syrup.
      */
-    public synchronized void release(Stream stream) {
-        stream.finished = true;
-        stream.tail = null;
-        closeOwnSyrup(stream);
+    public void release(Stream stream) {
+        synchronized (monitor(stream)) {
+            stream.finished = true;
+            stream.tail = null;
+            closeOwnSyrup(stream);
+        }
     }
 
     private static void closeOwnSyrup(Stream stream) {
-        if (stream.ownSyrup != null) {
-            WritableLedger ledger = stream.ownSyrup;
-            stream.ownSyrup = null;
-            try {
-                ledger.close();
-            } catch (RuntimeException ignored) {
-                // Already fenced or failed: nothing more is written to it either way.
+        if (stream.lane != null) {
+            Lane lane = stream.lane;
+            stream.lane = null;
+            closeQuietly(lane.ledger);
+        }
+    }
+
+    private static void closeQuietly(WritableLedger ledger) {
+        try {
+            ledger.close();
+        } catch (RuntimeException ignored) {
+            // Already fenced or failed: nothing more is written to it either way.
+        }
+    }
+
+    /** Idle lanes kept open for reuse by later staged writes, per manager (partition). */
+    static final int MAX_IDLE_LANES = 4;
+
+    // Idle lanes, most recently returned first. Guarded by itself.
+    private final java.util.ArrayDeque<Lane> idleLanes = new java.util.ArrayDeque<>();
+    // The ids of the idle lanes, readable without a monitor. A lane is added to a stream's
+    // touchedSyrups before it leaves this set, so a reader that reads this set first and the open
+    // streams' sets second never misses a lane in transit.
+    private final java.util.Set<Long> idleLaneIds =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private boolean lanesClosed;
+
+    /**
+     * The ids of the idle lane Syrups: open, held by no stream, and kept for the next staged write.
+     * Read this before the open streams' {@link Stream#syrupIds()} to see every lane.
+     */
+    public java.util.Set<Long> idleLaneSyrupIds() {
+        return new java.util.HashSet<>(idleLaneIds);
+    }
+
+    /** Takes an idle lane for {@code stream}, or creates a fresh one. */
+    private Lane checkoutLane(Stream stream) {
+        Lane lane;
+        synchronized (idleLanes) {
+            lane = idleLanes.pollFirst();
+        }
+        if (lane == null) {
+            lane = new Lane(ledgerStore.createLedger(syrupConfig));
+            stream.touchedSyrups.add(lane.ledger.ledgerId());
+        } else {
+            stream.touchedSyrups.add(lane.ledger.ledgerId()); // before it leaves idleLaneIds
+            idleLaneIds.remove(lane.ledger.ledgerId());
+        }
+        return lane;
+    }
+
+    /** Returns a finished stream's lane to the idle pool, or closes it if full or not wanted. */
+    private void returnLane(Stream stream) {
+        Lane lane = stream.lane;
+        if (lane == null) {
+            return;
+        }
+        stream.lane = null;
+        if (lane.bytes < rolloverBytes) {
+            synchronized (idleLanes) {
+                if (!lanesClosed && idleLanes.size() < MAX_IDLE_LANES) {
+                    idleLaneIds.add(lane.ledger.ledgerId());
+                    idleLanes.addFirst(lane);
+                    return;
+                }
             }
         }
+        closeQuietly(lane.ledger);
     }
 
     /**
@@ -181,7 +276,13 @@ public final class SyrupManager implements AutoCloseable {
      * shorter than a chunk is buffered (at most one chunk per stream) until more bytes or
      * {@link #finish} arrive.
      */
-    public synchronized void append(Stream stream, byte[] data, int off, int len) {
+    public void append(Stream stream, byte[] data, int off, int len) {
+        synchronized (monitor(stream)) {
+            appendLocked(stream, data, off, len);
+        }
+    }
+
+    private void appendLocked(Stream stream, byte[] data, int off, int len) {
         if (stream.finished) {
             throw new IllegalStateException("Stream already finished");
         }
@@ -203,7 +304,13 @@ public final class SyrupManager implements AutoCloseable {
     }
 
     /** Writes the buffered tail (if any) as the last chunk and returns the whole Candy's result. */
-    public synchronized SyrupWriteResult finish(Stream stream) {
+    public SyrupWriteResult finish(Stream stream) {
+        synchronized (monitor(stream)) {
+            return finishLocked(stream);
+        }
+    }
+
+    private SyrupWriteResult finishLocked(Stream stream) {
         if (stream.finished) {
             throw new IllegalStateException("Stream already finished");
         }
@@ -213,7 +320,7 @@ public final class SyrupManager implements AutoCloseable {
         }
         stream.finished = true;
         stream.tail = null;
-        closeOwnSyrup(stream);
+        returnLane(stream);
         if (stream.segSyrupId != -1) {
             stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst, stream.segLast));
             stream.segSyrupId = -1;
@@ -226,22 +333,24 @@ public final class SyrupManager implements AutoCloseable {
         int entryLength = n + CHUNK_HEADER_BYTES;
         WritableLedger target;
         if (stream.ownSyrups) {
-            if (stream.ownSyrup != null && stream.bytesInOwnSyrup > 0
-                    && stream.bytesInOwnSyrup + entryLength > rolloverBytes) {
-                closeOwnSyrup(stream);
+            // Roll a lane that this chunk would push past the size cap, including one just taken
+            // from the idle pool (it may hold up to rolloverBytes - 1 bytes); a fresh lane is empty,
+            // so this ends.
+            while (stream.lane == null || (stream.lane.bytes > 0
+                    && stream.lane.bytes + entryLength > rolloverBytes)) {
+                if (stream.lane != null) {
+                    closeOwnSyrup(stream);
+                }
+                stream.lane = checkoutLane(stream);
             }
-            if (stream.ownSyrup == null) {
-                stream.ownSyrup = ledgerStore.createLedger(syrupConfig);
-                stream.bytesInOwnSyrup = 0;
-                onSyrupCreated.accept(stream.ownSyrup.ledgerId());
-            }
-            target = stream.ownSyrup;
+            target = stream.lane.ledger;
         } else {
             rollIfNeeded(entryLength);
             target = currentSyrup;
         }
 
         long syrupId = target.ledgerId();
+        stream.touchedSyrups.add(syrupId);
         if (syrupId != stream.segSyrupId) {
             if (stream.segSyrupId != -1) {
                 stream.segments.add(new SegmentRef(stream.segSyrupId, stream.segFirst,
@@ -267,7 +376,7 @@ public final class SyrupManager implements AutoCloseable {
                 closeOwnSyrup(stream); // the staged write fails; its partial chunks are orphans
                 throw e;
             }
-            stream.bytesInOwnSyrup += entryLength;
+            stream.lane.bytes += entryLength;
         } else {
             entryId = appendOrAbandon(entry);
             bytesInCurrentSyrup += entryLength;
@@ -343,6 +452,13 @@ public final class SyrupManager implements AutoCloseable {
         if (currentSyrup != null) {
             currentSyrup.close();
             currentSyrup = null;
+        }
+        synchronized (idleLanes) {
+            lanesClosed = true;
+            for (Lane lane : idleLanes) {
+                closeQuietly(lane.ledger);
+            }
+            idleLanes.clear();
         }
     }
 }

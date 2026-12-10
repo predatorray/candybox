@@ -146,6 +146,19 @@ class ServerConfigTest {
     }
 
     @Test
+    void mapsTheDedicatedSyrupWriteThresholdFromFileAndEnvironment() {
+        assertThat(ServerConfig.fromProperties(props("zookeeper.connect", "zk:2181", "node.id", "1"),
+                Map.of()).tuning().syrupDedicatedThresholdBytes()).isEqualTo(4L << 20);
+        assertThat(ServerConfig.fromProperties(props("zookeeper.connect", "zk:2181", "node.id", "1",
+                "syrup.dedicated.threshold.bytes", "1048576"), Map.of()).tuning()
+                .syrupDedicatedThresholdBytes()).isEqualTo(1048576L);
+        assertThat(ServerConfig.fromProperties(props("zookeeper.connect", "zk:2181", "node.id", "1",
+                "syrup.dedicated.threshold.bytes", "1048576"),
+                Map.of("CANDYBOX_SYRUP_DEDICATED_THRESHOLD_BYTES", "0")).tuning()
+                .syrupDedicatedThresholdBytes()).isZero();
+    }
+
+    @Test
     void appliesListenerDefaultsWhenUnset() {
         ServerConfig cfg = ServerConfig.fromProperties(
                 props("zookeeper.connect", "zk:2181", "node.id", "1"), Map.of());
