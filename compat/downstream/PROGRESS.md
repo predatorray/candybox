@@ -152,3 +152,22 @@ open Flink S3A HA hang lead.
 - Discovery-only per-step split of s3_test (not part of patch): fails put_get_delete_list (G1),
   get_opts (G4), s3_encryption (G7), put_get_attributes (G5), tagging (G2/G8),
   copy_if_not_exists (G3), put_opts (G3); passes listing, multipart, signing, pagination, copy.
+
+## Re-verification on main @ 98c85e4 (2026-12-10, image candybox-standalone built from main)
+
+- object_store: CI env with SSE-KMS -> every write 501 (SSE still unsupported, #249). Without SSE:
+  65/67 lib aws:: (s3_test fails on empty `start-after=` -> 400 "CandyKey must be a non-empty
+  string"; same for empty `marker=`); signature-enforcement 10/10; s3_test per-step split 18/22
+  (all 4 failures = empty start-after).
+- OpenDAL: 158/161; remaining 3 = multipart full-object checksums (CreateMPU ignores
+  x-amz-checksum-algorithm/type, Complete neither verifies nor echoes the whole-object CRC,
+  HEAD/GET with checksum mode return nothing, ListParts has no checksums).
+- pyarrow: 98 pass; 2 need real AWS. (The earlier fileinfos failure came from my module order.)
+- Iceberg: 75/76; 1 env-only (ambient AWS_* env in sandbox).
+- Paimon: 51/52; testSessionTokenAuth needs STS, which the standalone image leaves off and only
+  starts with a hand-made credentials file holding s3.sts.key.*; with that, S3FileIOTest 21/21.
+- Flink: native all ITs pass; base 6/6; S5Cmd ITs pass; hadoop/presto HA ITs time out because the
+  test lists with prefix "/test-cluster/jrs" (leading slash) - SeaweedFS/MinIO strip it, AWS and
+  Candybox do not (AWS-correct; test relies on a MinIO-ism).
+- Also observed: Object Lock silently accepted (bucket flag, x-amz-object-lock-* on PUT/MPU; locked
+  object deletable); x-amz-storage-class accepted but not returned.
