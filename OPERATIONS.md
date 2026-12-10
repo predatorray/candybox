@@ -43,6 +43,7 @@ All knobs are configurable; pick defaults unless a workload demands otherwise.
 | `bloomBitsPerKey` | 10 | SSTable bloom filter sizing (~1% FPR). |
 | `memtableFlushThresholdBytes` | 4 MiB | Memtable size that triggers a flush to an L0 SSTable. |
 | `syrupRolloverBytes` | 1 GiB | Open Syrup size before rolling to a fresh one. |
+| `syrupDedicatedThresholdBytes` (`syrup.dedicated.threshold.bytes`) | 4 MiB | A buffered (single-frame) PUT or part body larger than this is written outside the partition write lock: its BookKeeper appends, CRC32C and MD5 no longer block the partition's other requests, and the lock is held only for the commit. Such writes go to *lane* Syrups that each write holds exclusively and that are then reused (at most 4 idle lanes per partition, each rolled at `syrupRolloverBytes`), so the ledger count still grows with bytes written, not with object count: per partition, expect one open shared Syrup, up to 4 idle lanes, and one lane per large write in flight. Smaller bodies keep sharing the open Syrup under the lock. `0` (or negative) disables the dedicated path. Env `CANDYBOX_SYRUP_DEDICATED_THRESHOLD_BYTES`. |
 | `maxFrameSizeBytes` | 16 MiB + 64 KiB | Protocol frame cap; oversized/malformed frames are rejected pre-allocation. 64 KiB is reserved for metadata, so the largest single-frame PUT / part / GET carries 16 MiB of data. Larger S3 PUT and part bodies are streamed across frames. |
 | `ownershipLeaseTtlMillis` | 10 s | Partition ownership lease TTL; must be renewed within it. |
 | `leaseRenewIntervalMillis` | 3 s | Lease heartbeat interval; `0` disables the background heartbeat. |
@@ -158,11 +159,19 @@ SDK v1 `getObject`, ETag-comparing sync tools) still fails for them. CopyObject,
 key with `x-amz-metadata-directive: REPLACE`, keeps that ETag because it does not reread the bytes;
 rewrite such an object with a PUT (or a multipart upload) to give it an MD5 ETag.
 
-Computing the MD5 costs CPU on the partition owner while it writes object bytes, inside the
-partition's write lock: roughly 600 MiB/s per core (measured with the JDK `MessageDigest` on a 16 MiB
-buffer), so about 27 ms for a 16 MiB PUT, on top of the BookKeeper appends. The S3 gateway also
-hashes a single PUT once for its ETag, reusing the `Content-MD5` check's digest when the client sent
-one. There is no switch to disable MD5 ETags.
+Computing the MD5 costs CPU on the partition owner while it writes object bytes: roughly
+600 MiB/s per core (measured with the JDK `MessageDigest` on a 16 MiB buffer), so about 27 ms for a
+16 MiB PUT, on top of the BookKeeper appends. For a PUT or part body larger than
+`syrup.dedicated.threshold.bytes` (4 MiB by default) and for every streamed upload, that work runs
+outside the partition write lock, so it delays only the request itself; the lock is held just for
+the commit (precondition check, HLC stamp, WAL append or manifest edit). Smaller bodies are still
+hashed under the lock, which costs at most a few milliseconds each. The S3 gateway also hashes a
+single PUT once for its ETag, reusing the `Content-MD5` check's digest when the client sent one.
+There is no switch to disable MD5 ETags.
+
+`PutLockHoldBenchmark` (in `candybox-lsm` tests; run it with `-Dcandybox.bench=true`, see its
+Javadoc) measures how long a small PUT waits behind 16 MiB PUTs or parts on the same partition,
+with the dedicated path on and off.
 
 S3 CopyObject with `x-amz-metadata-directive: REPLACE` sends copy requests with body version 4,
 which older nodes reject. Upgrade every node before the gateways (or native clients) that issue

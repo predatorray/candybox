@@ -240,7 +240,10 @@ class LedgerReclamationTest {
         Set<Long> before = Set.copyOf(store.listLedgers());
         int chunk = config.sizeLimits().chunkSizeBytes();
         InputStream disconnecting = new InputStream() {
-            private long remaining = 2L * chunk;
+            // Past the dedicated-write threshold, so the PUT has begun writing its own Syrups
+            // (outside the write lock) when the client goes away; a shorter body fails while it
+            // is still being sized, before any Syrup is created.
+            private long remaining = config.syrupDedicatedThresholdBytes() + 2L * chunk;
 
             @Override
             public int read() throws IOException {

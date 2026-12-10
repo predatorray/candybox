@@ -304,6 +304,7 @@ public final class ServerConfig {
                     .compactionIntervalMillis(DEFAULT_MAINTENANCE_INTERVAL_MILLIS);
             applyLong("memtable.flush.threshold.bytes", b::memtableFlushThresholdBytes);
             applyLong("syrup.rollover.bytes", b::syrupRolloverBytes);
+            applyLong("syrup.dedicated.threshold.bytes", b::syrupDedicatedThresholdBytes);
             applyLong("ownership.lease.ttl.millis", b::ownershipLeaseTtlMillis);
             applyLong("lease.renew.interval.millis", b::leaseRenewIntervalMillis);
             applyLong("router.cache.ttl.millis", b::routerCacheTtlMillis);
