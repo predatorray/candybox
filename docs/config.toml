@@ -27,6 +27,14 @@ enableGitInfo = true
     startLevel = 2
     endLevel = 3
 
+# Google Analytics (GA4). Left empty here so local builds and previews send nothing;
+# the Docs workflow sets it from the GA_MEASUREMENT_ID repository variable through the
+# HUGO_SERVICES_GOOGLEANALYTICS_ID env var. Hugo only emits the tag in production builds
+# (`hugo`, not `hugo server`).
+[services]
+  [services.googleAnalytics]
+    ID = ''
+
 [params]
   # hugo-book options — see https://github.com/alex-shpak/hugo-book#configuration
   BookLogo = 'logo.svg'              # sidebar brand logo (served from static/logo.svg)
