@@ -16,6 +16,40 @@ theme = 'hugo-book'
 # content/docs tree is all that is needed for the sidebar.
 enableGitInfo = true
 
+# Front-end assets come from npm (see package.json; run `npm ci` in docs/ before building).
+# Declaring any mount replaces Hugo's defaults, so the standard project folders are listed
+# again before the npm-provided ones. Only the files a template actually uses (via
+# resources.Get / js.Build) end up in public/.
+[module]
+  [[module.mounts]]
+    source = 'content'
+    target = 'content'
+  [[module.mounts]]
+    source = 'data'
+    target = 'data'
+  [[module.mounts]]
+    source = 'layouts'
+    target = 'layouts'
+  [[module.mounts]]
+    source = 'i18n'
+    target = 'i18n'
+  [[module.mounts]]
+    source = 'archetypes'
+    target = 'archetypes'
+  [[module.mounts]]
+    source = 'assets'
+    target = 'assets'
+  [[module.mounts]]
+    source = 'static'
+    target = 'static'
+  # Self-hosted brand fonts (no third-party font CDN): Inter for text, JetBrains Mono for code.
+  [[module.mounts]]
+    source = 'node_modules/@fontsource-variable/inter/files'
+    target = 'assets/fonts/inter'
+  [[module.mounts]]
+    source = 'node_modules/@fontsource-variable/jetbrains-mono/files'
+    target = 'assets/fonts/jetbrains-mono'
+
 # Use a clean URL layout (/docs/getting-started/ rather than .../index.html).
 [markup]
   [markup.goldmark.renderer]

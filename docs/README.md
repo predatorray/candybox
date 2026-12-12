@@ -10,9 +10,16 @@ touches `docs/`.
 
 ```
 docs/
-├── config.toml              # Hugo site configuration
+├── config.toml              # Hugo site configuration (incl. module mounts for npm fonts)
+├── package.json             # React, MUI and fonts for the home page (npm ci)
+├── assets/
+│   ├── _custom.scss         # brand theme for the manual pages (overrides hugo-book's)
+│   └── js/home/             # the home page: a React + MUI app bundled by Hugo's js.Build
+├── layouts/
+│   ├── home.html            # home page shell: mounts the React app, no-JS fallback
+│   └── _partials/           # GTM + fonts (docs/inject/head), manual top bar, home helpers
 ├── content/
-│   ├── _index.md            # landing page (https://predatorray.github.io/candybox/)
+│   ├── _index.md            # home page: its front matter holds all the home page copy
 │   └── docs/                # the manual; this section becomes the left sidebar
 │       ├── getting-started/
 │       ├── installation/
@@ -28,10 +35,27 @@ docs/
 To add a page, drop a markdown file (with a `title` and `weight` front matter) into the right folder
 under `content/docs/`. The sidebar order follows `weight`.
 
+## Home page and brand theme
+
+The home page is a React app built with [MUI](https://mui.com/) components. Hugo bundles it itself
+with [`js.Build`](https://gohugo.io/functions/js/build/) (esbuild) from `assets/js/home/`, resolving
+`react` and `@mui/material` from `docs/node_modules`, so there is no separate JavaScript build step.
+
+- **Copy** lives in the `home:` front matter of `content/_index.md`; editing text, links, features
+  or code samples needs no JavaScript. Internal links (starting with `/`) are checked at build time,
+  and `%release%` expands to `params.candyboxRelease`. The rules are in a comment in that file.
+- **Look**: the MUI theme is `assets/js/home/theme.js`; sections are in `assets/js/home/sections/`.
+- The Markdown body of `content/_index.md` is what visitors without JavaScript see.
+
+The manual pages keep the hugo-book layout, restyled with the same palette and fonts in
+`assets/_custom.scss` (light and dark). Inter and JetBrains Mono are self-hosted from the
+`@fontsource-variable` npm packages, mounted under `assets/fonts/` in `config.toml`.
+
 ## Prerequisites
 
 - **Hugo extended**, version **0.158.0 or newer** (the theme requires it). Install from
   <https://gohugo.io/installation/>.
+- **Node.js 20 or newer** with npm, to install the home page's front-end dependencies.
 - The theme submodule. After cloning the repo:
 
   ```bash
@@ -44,6 +68,7 @@ under `content/docs/`. The sidebar order follows `weight`.
 
 ```bash
 cd docs
+npm ci               # once, and again whenever package-lock.json changes
 hugo server          # live-reloading preview at http://localhost:1313/candybox/
 ```
 
@@ -51,10 +76,11 @@ hugo server          # live-reloading preview at http://localhost:1313/candybox/
 
 ```bash
 cd docs
+npm ci
 hugo --gc --minify   # output written to docs/public/
 ```
 
-`docs/public/` is generated output and is git-ignored.
+`docs/public/` is generated output and `docs/node_modules/` holds npm packages; both are git-ignored.
 
 ## Analytics
 

@@ -39,6 +39,19 @@ jobs:
           submodules: recursive
           fetch-depth: 0          # enableGitInfo needs full history for last-modified dates
 
+      # The home page (React + MUI) and the site fonts come from docs/package-lock.json;
+      # Hugo bundles them itself with js.Build, so `npm ci` is the only JS step.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Install front-end dependencies
+        working-directory: docs
+        run: npm ci --no-audit --no-fund
+
       - name: Install Hugo
         uses: peaceiris/actions-hugo@v3
         with:

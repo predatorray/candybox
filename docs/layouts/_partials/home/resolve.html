@@ -1,0 +1,31 @@
+{{- /*
+  Prepares the home page's front-matter `home` block for the React app (see layouts/home.html).
+  Walks maps and lists recursively and:
+    - resolves every `link` that starts with "/" to the page's RelPermalink, failing the build
+      when no page matches, so the home page can never ship a broken internal link;
+    - replaces "%release%" in every string with params.candyboxRelease.
+  Call it as: partial "home/resolve.html" (dict "value" $x "key" "")
+*/ -}}
+{{- $v := .value -}}
+{{- $out := $v -}}
+{{- if reflect.IsMap $v -}}
+  {{- $out = dict -}}
+  {{- range $k, $x := $v -}}
+    {{- $out = merge $out (dict $k (partial "home/resolve.html" (dict "value" $x "key" $k))) -}}
+  {{- end -}}
+{{- else if reflect.IsSlice $v -}}
+  {{- $out = slice -}}
+  {{- range $v -}}
+    {{- $out = $out | append (partial "home/resolve.html" (dict "value" . "key" "")) -}}
+  {{- end -}}
+{{- else if eq (printf "%T" $v) "string" -}}
+  {{- $out = replace $v "%release%" (string site.Params.candyboxRelease) -}}
+  {{- if and (eq .key "link") (hasPrefix $out "/") -}}
+    {{- with site.GetPage $out -}}
+      {{- $out = .RelPermalink -}}
+    {{- else -}}
+      {{- errorf "content/_index.md: home link %q does not match any page" $out -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- return $out -}}

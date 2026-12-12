@@ -1,0 +1,53 @@
+{{- /*
+  The home page. It does not use the hugo-book layout: it is a React + MUI app bundled by
+  Hugo's js.Build (esbuild) from assets/js/home/, with node_modules installed by `npm ci`.
+  All copy comes from the `home` front matter of content/_index.md, passed to the app as JSON.
+  The Markdown body of that page is rendered in <noscript> for visitors without JavaScript.
+*/ -}}
+{{- $home := partial "home/resolve.html" (dict "value" .Params.home "key" "") -}}
+{{- $data := dict
+    "home" $home
+    "release" (string site.Params.candyboxRelease)
+    "year" now.Year
+    "siteTitle" site.Title
+    "rootURL" ("" | relURL)
+-}}
+{{- $defines := dict "process.env.NODE_ENV" (cond hugo.IsProduction `"production"` `"development"`) -}}
+{{- $opts := dict
+    "targetPath" "js/home.js"
+    "target" "es2020"
+    "minify" hugo.IsProduction
+    "sourceMap" (cond hugo.IsProduction "" "inline")
+    "JSX" "automatic"
+    "defines" $defines
+-}}
+{{- $js := resources.Get "js/home/main.jsx" | js.Build $opts | fingerprint -}}
+<!DOCTYPE html>
+<html lang="{{ default .Site.Language.Name .Site.Language.Locale }}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="{{ .Description | plainify }}">
+  <meta name="theme-color" content="#07080c">
+  <meta name="color-scheme" content="dark">
+  <title>{{ site.Title }} — {{ $home.hero.title }} {{ $home.hero.highlight | strings.TrimSuffix "." }}</title>
+  {{ partial "opengraph.html" . }}
+  {{ partial "schema.html" . }}
+  {{ partial "docs/html-head-favicon" . }}
+  <link rel="canonical" href="{{ .Permalink }}">
+  {{ partial "docs/inject/head" . }}
+  <style>
+    html,body{margin:0;background:#07080c;color:#eef0f6;font-family:"Inter Variable",ui-sans-serif,system-ui,sans-serif}
+    .nojs{max-width:52rem;margin:0 auto;padding:3rem 1.5rem;line-height:1.6}
+    .nojs a{color:#a48cff}.nojs a.anchor{display:none}
+    .nojs table{border-collapse:collapse}.nojs td,.nojs th{border:1px solid #2a2d38;padding:.3rem .6rem}
+  </style>
+  <script defer src="{{ $js.RelPermalink }}" integrity="{{ $js.Data.Integrity }}"></script>
+</head>
+<body>
+  {{ partial "docs/inject/body" . }}
+  <div id="root"></div>
+  <noscript><main class="nojs">{{ .Content }}</main></noscript>
+  <script id="home-data" type="application/json">{{ $data | jsonify | safeJS }}</script>
+</body>
+</html>

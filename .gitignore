@@ -8,4 +8,5 @@ target/
 # Hugo documentation build output (docs/)
 docs/public/
 docs/resources/
+docs/node_modules/
 .hugo_build.lock

@@ -1,0 +1,10 @@
+{{- /* Slim brand bar above every manual page; styled by .cbx-topbar in assets/_custom.scss. */ -}}
+{{- $release := string site.Params.candyboxRelease -}}
+<nav class="cbx-topbar" aria-label="Site">
+  <a class="cbx-topbar-release" href="{{ site.Params.BookRepo }}/releases/tag/v{{ $release }}">v{{ $release }}</a>
+  <a class="cbx-topbar-link" href="{{ "" | relURL }}">Home</a>
+  <a class="cbx-topbar-link" href="{{ site.Params.BookRepo }}">GitHub</a>
+  {{- with site.GetPage "/docs/getting-started" }}
+  <a class="cbx-topbar-cta" href="{{ .RelPermalink }}">Get started</a>
+  {{- end }}
+</nav>
