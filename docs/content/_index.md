@@ -176,6 +176,7 @@ home:
         links:
           - { label: Source code, link: "https://github.com/predatorray/candybox" }
           - { label: Issues, link: "https://github.com/predatorray/candybox/issues" }
+          - { label: Discussions, link: "https://github.com/predatorray/candybox/discussions" }
           - { label: License, link: "https://github.com/predatorray/candybox/blob/main/LICENSE" }
     legal: >-
       Apache, Apache BookKeeper and Apache ZooKeeper are trademarks of the Apache Software
