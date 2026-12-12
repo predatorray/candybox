@@ -1,0 +1,388 @@
+// Candybox brand theme for the hugo-book manual pages. hugo-book imports this file last and
+// includes the theme-light / theme-dark mixins defined here, so they replace the theme's.
+// Colours and fonts match the home page (assets/js/home/theme.js) and the logo.
+
+$cbx-violet: #7c6cff;
+$cbx-pink: #ff5c8a;
+$cbx-yellow: #ffc247;
+$cbx-teal: #4ecdc4;
+$cbx-blue: #3a6ff8;
+$cbx-gradient: linear-gradient(100deg, $cbx-violet 0%, $cbx-pink 55%, $cbx-yellow 100%);
+
+$cbx-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+  "Helvetica Neue", Arial, sans-serif;
+$cbx-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
+  Consolas, monospace;
+
+@mixin theme-light {
+  --body-background: #ffffff;
+  --body-background-tint: none;
+  --body-font-color: #1b1c26;
+
+  --color-link: #5b35d5;
+  --color-visited-link: #7a34b8;
+
+  --icon-filter: none;
+
+  --gray-100: #f6f6fa;
+  --gray-200: #e9e9f1;
+  --gray-500: #9aa1b2;
+
+  --cbx-border: #e6e6ef;
+  --cbx-muted: #5d6275;
+  --cbx-code-bg: #f6f6fa;
+  --cbx-pre-bg: #0f1117;
+  --cbx-pre-fg: #e8e9f0;
+  --cbx-active-bg: #{rgba($cbx-violet, 0.1)};
+  --cbx-surface: #ffffff;
+
+  @include accent("default", #64748b);
+  @include accent("note", $cbx-blue);
+  @include accent("tip", #1f9d8f);
+  @include accent("important", $cbx-violet);
+  @include accent("warning", #d98a00);
+  @include accent("caution", #e0365f);
+
+  @include accent("info", $cbx-blue);
+  @include accent("success", #1f9d8f);
+  @include accent("danger", #e0365f);
+}
+
+@mixin theme-dark {
+  --body-background: #0b0c11;
+  --body-background-tint: none;
+  --body-font-color: #e6e8ef;
+
+  --color-link: #b3a4ff;
+  --color-visited-link: #d3a4ff;
+
+  --icon-filter: brightness(0) invert(1);
+
+  --gray-100: #14161e;
+  --gray-200: #1f2230;
+  --gray-500: #8a90a2;
+
+  --cbx-border: rgba(255, 255, 255, 0.08);
+  --cbx-muted: #9aa1b2;
+  --cbx-code-bg: rgba(255, 255, 255, 0.06);
+  --cbx-pre-bg: #10121a;
+  --cbx-pre-fg: #e8e9f0;
+  --cbx-active-bg: #{rgba($cbx-violet, 0.16)};
+  --cbx-surface: #10121a;
+
+  @include accent("default", #94a3b8);
+  @include accent("note", #6f95ff);
+  @include accent("tip", $cbx-teal);
+  @include accent("important", #a48cff);
+  @include accent("warning", $cbx-yellow);
+  @include accent("caution", $cbx-pink);
+
+  @include accent("info", #6f95ff);
+  @include accent("success", $cbx-teal);
+  @include accent("danger", $cbx-pink);
+}
+
+:root {
+  --font-size: 16px;
+  --border-radius: 10px;
+}
+
+body {
+  font-family: $cbx-sans;
+  font-feature-settings: "cv11", "ss01";
+}
+
+::selection {
+  background: rgba($cbx-violet, 0.35);
+}
+
+// ---------------------------------------------------------------- sidebar
+
+.book-menu .book-menu-content {
+  border-inline-end: 1px solid var(--cbx-border);
+}
+
+.book-brand {
+  a {
+    gap: 0.6rem;
+  }
+
+  img {
+    height: 1.9rem;
+    width: auto;
+  }
+
+  span {
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+}
+
+.book-search input {
+  border-radius: var(--border-radius);
+  border: 1px solid var(--cbx-border);
+  background: var(--gray-100);
+  padding: 0.55rem 0.75rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+
+  &:focus {
+    border-color: rgba($cbx-violet, 0.6);
+    box-shadow: 0 0 0 3px rgba($cbx-violet, 0.18);
+  }
+}
+
+.book-menu nav {
+  a,
+  label {
+    border-radius: 8px;
+    padding: 0.35rem 0.6rem;
+    margin-inline-start: -0.6rem;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  a[href]:hover {
+    background: var(--gray-100);
+    opacity: 1;
+  }
+
+  a.active {
+    color: var(--color-link);
+    background: var(--cbx-active-bg);
+    font-weight: 600;
+  }
+
+  li {
+    margin: 0.15rem 0;
+  }
+}
+
+// ---------------------------------------------------------------- top bar (inject/content-before)
+
+.cbx-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  margin: -$padding-16 0 $padding-16;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--cbx-border);
+  font-size: var(--font-size-smaller);
+
+  a {
+    flex: none;
+    color: var(--cbx-muted);
+    padding: 0.35rem 0.7rem;
+    border-radius: 8px;
+    transition: background-color 0.15s ease, color 0.15s ease;
+
+    &:hover {
+      color: var(--body-font-color);
+      background: var(--gray-100);
+    }
+  }
+
+  .cbx-topbar-release {
+    margin-inline-end: auto;
+    font-weight: 600;
+    font-size: var(--font-size-smallest);
+    border: 1px solid var(--cbx-border);
+    border-radius: 999px;
+    padding: 0.2rem 0.7rem;
+  }
+
+  .cbx-topbar-cta {
+    color: #fff;
+    font-weight: 600;
+    background-image: linear-gradient(135deg, $cbx-violet, $cbx-pink);
+    box-shadow: 0 6px 20px -8px rgba($cbx-violet, 0.8);
+
+    &:hover {
+      color: #fff;
+      filter: brightness(1.08);
+      background-image: linear-gradient(135deg, $cbx-violet, $cbx-pink);
+    }
+  }
+}
+
+@media screen and (max-width: $mobile-breakpoint) {
+  .cbx-topbar {
+    margin-top: 0;
+  }
+  .cbx-topbar .cbx-topbar-link {
+    display: none;
+  }
+}
+
+// ---------------------------------------------------------------- article
+
+.book-page {
+  padding-inline: $padding-16 * 2;
+}
+
+.markdown {
+  line-height: 1.75;
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+  }
+
+  h1 {
+    font-size: 2.4rem;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    margin-top: 0.5rem;
+
+    &::after {
+      content: "";
+      display: block;
+      width: 3.5rem;
+      height: 4px;
+      margin-top: 0.85rem;
+      border-radius: 4px;
+      background: $cbx-gradient;
+    }
+  }
+
+  h2 {
+    font-size: 1.6rem;
+    margin-top: 2.75rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--cbx-border);
+  }
+
+  h3 {
+    font-size: 1.25rem;
+    margin-top: 2rem;
+  }
+
+  a[href] {
+    text-decoration: underline;
+    text-decoration-color: rgba($cbx-violet, 0.35);
+    text-underline-offset: 3px;
+    transition: text-decoration-color 0.15s ease;
+
+    &:hover {
+      text-decoration-color: currentColor;
+    }
+  }
+
+  h1 a.anchor,
+  h2 a.anchor,
+  h3 a.anchor {
+    text-decoration: none;
+  }
+
+  code {
+    font-family: $cbx-mono;
+    font-variant-ligatures: none; // keep "->" and "!=" as typed
+    font-size: 0.85em;
+    background: var(--cbx-code-bg);
+    border: 1px solid var(--cbx-border);
+    border-radius: 6px;
+    padding: 0.1em 0.35em;
+  }
+
+  // Code blocks stay dark in both themes, like the home page's code windows.
+  pre,
+  .highlight pre,
+  .highlight .chroma {
+    font-family: $cbx-mono;
+    font-variant-ligatures: none;
+    border-radius: 12px;
+    background: var(--cbx-pre-bg) !important;
+    color: var(--cbx-pre-fg);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    box-shadow: 0 18px 40px -28px rgba($cbx-violet, 0.6);
+  }
+
+  pre {
+    padding: 1.1rem 1.25rem;
+    line-height: 1.65;
+
+    code {
+      background: none;
+      border: 0;
+      padding: 0;
+      font-size: 0.85rem;
+      color: inherit;
+    }
+  }
+
+  blockquote {
+    border-radius: 0 var(--border-radius) var(--border-radius) 0;
+  }
+
+  table {
+    border-radius: var(--border-radius);
+    border: 1px solid var(--cbx-border);
+    border-collapse: separate;
+    border-spacing: 0;
+    overflow: hidden;
+
+    th {
+      background: var(--gray-100);
+      font-weight: 600;
+    }
+
+    th,
+    td {
+      border: 0;
+      border-bottom: 1px solid var(--cbx-border);
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+  }
+
+  img {
+    border-radius: var(--border-radius);
+  }
+}
+
+// Syntax colours for the dark code blocks (Chroma classes; config sets noClasses = false).
+.highlight .chroma {
+  .c, .c1, .cm, .cs, .ch, .cp { color: #6b7286; font-style: italic; }
+  .k, .kd, .kn, .kr, .kt, .kc, .nt { color: $cbx-pink; }
+  .s, .s1, .s2, .sb, .sc, .sd, .se, .sh, .si, .sx, .na { color: $cbx-teal; }
+  .m, .mi, .mf, .mh, .il, .no { color: $cbx-yellow; }
+  .nf, .fm, .nb, .bp, .nc { color: #a48cff; }
+  .o, .ow, .p { color: #c4c7d4; }
+  .nv, .vg, .vi, .vc, .nn, .n, .nx { color: #e8e9f0; }
+  .gd { color: $cbx-pink; }
+  .gi { color: $cbx-teal; }
+  .hl { background: rgba(255, 255, 255, 0.06); }
+  .ln, .lnt { color: #4b5063; }
+}
+
+// ---------------------------------------------------------------- table of contents
+
+.book-toc .book-toc-content {
+  border-inline-start: 1px solid var(--cbx-border);
+
+  nav a {
+    color: var(--cbx-muted);
+    transition: color 0.15s ease;
+
+    &:hover {
+      color: var(--color-link);
+    }
+  }
+}
+
+.book-footer {
+  border-top: 1px solid var(--cbx-border);
+  margin-top: 3rem;
+}
+
+// ---------------------------------------------------------------- scrollbars
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gray-200) transparent;
+}
