@@ -1,0 +1,42 @@
+{{- /*
+  /llms.txt (https://llmstxt.org): a Markdown index of the manual for language models and agents.
+  Each entry links to a page's Markdown copy (the `markdown` output format, index.md). Pages are
+  listed in sidebar order, grouped by the manual's top-level sections.
+*/ -}}
+{{- $docs := site.GetPage "/docs" -}}
+{{- define "llms-entry" -}}
+- [{{ .Title }}]({{ (.OutputFormats.Get "markdown").Permalink }}){{ with .Description }}: {{ . | plainify | strings.TrimSpace }}{{ end }}
+{{ end -}}
+# {{ site.Title }}
+
+> {{ .Description | plainify | strings.TrimSpace }}
+
+Candybox is a distributed, S3-like object store written in Java 17. Object bytes are stored in
+Apache BookKeeper ledgers, and a sorted LSM-tree index (also kept in BookKeeper) points at them;
+ZooKeeper handles membership, leases and metadata. Each bucket (a "Box") is hash-partitioned, and
+every partition has a single fenced owner node. Clients use a TCP API, the `candybox` CLI, the Java
+client library, or an S3-compatible HTTP gateway.
+
+Vocabulary used throughout: Box = bucket, Candy = object, CandyKey = object key, Syrup = a data
+ledger that holds object bytes.
+
+Every page of the manual is also available as Markdown by appending `index.md` to its URL; the
+links below point at those files.
+
+## Overview
+
+- [Home]({{ (.OutputFormats.Get "markdown").Permalink }}): What Candybox is, what it is good at, and where to start.
+{{ template "llms-entry" $docs }}
+{{- range $docs.Pages.ByWeight }}
+{{- if .Params.bookHidden }}{{ continue }}{{ end }}
+## {{ .Title }}
+
+{{ template "llms-entry" . }}
+{{- range .Pages.ByWeight }}{{ if not .Params.bookHidden }}{{ template "llms-entry" . }}{{ end }}{{ end }}
+{{- end }}
+## Optional
+
+- [DESIGN.md](https://raw.githubusercontent.com/predatorray/candybox/main/DESIGN.md): The full design document: record formats, read, write and merge paths, manifest and fencing, compaction, garbage collection, size limits and v1 simplifications.
+- [OPERATIONS.md](https://raw.githubusercontent.com/predatorray/candybox/main/OPERATIONS.md): The complete operations guide: topology, consistency and backpressure, failure modes and recovery, observability and security.
+- [S3 compatibility](https://raw.githubusercontent.com/predatorray/candybox/main/compat/s3-tests/README.md): Supported S3 scope, known limitations, and how compatibility is measured.
+- [README](https://raw.githubusercontent.com/predatorray/candybox/main/README.md): Project README with features and links.

@@ -1,5 +1,6 @@
 ---
 title: Documentation
+description: Overview of the Candybox manual and where to start.
 type: docs
 weight: 1
 bookFlatSection: false

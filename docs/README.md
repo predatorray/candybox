@@ -17,6 +17,9 @@ docs/
 │   └── js/home/             # the home page: a React + MUI app bundled by Hugo's js.Build
 ├── layouts/
 │   ├── home.html            # home page shell: mounts the React app, no-JS fallback
+│   ├── home.llms.txt        # /llms.txt, the documentation index for agents
+│   ├── all.markdown.md      # index.md, the Markdown copy of each page
+│   ├── _markup/, _shortcodes/  # Markdown variants of code blocks, tabs and hints for index.md
 │   └── _partials/           # GTM + fonts (docs/inject/head), manual top bar, home helpers
 ├── content/
 │   ├── _index.md            # home page: its front matter holds all the home page copy
@@ -32,8 +35,9 @@ docs/
     └── hugo-book/           # theme, vendored as a git submodule
 ```
 
-To add a page, drop a markdown file (with a `title` and `weight` front matter) into the right folder
-under `content/docs/`. The sidebar order follows `weight`.
+To add a page, drop a markdown file (with `title`, `description` and `weight` front matter) into the
+right folder under `content/docs/`. The sidebar order follows `weight`, and the `description` is the
+page's one-line summary in `llms.txt` and its `<meta name="description">`.
 
 ## Home page and brand theme
 
@@ -45,11 +49,31 @@ with [`js.Build`](https://gohugo.io/functions/js/build/) (esbuild) from `assets/
   or code samples needs no JavaScript. Internal links (starting with `/`) are checked at build time,
   and `%release%` expands to `params.candyboxRelease`. The rules are in a comment in that file.
 - **Look**: the MUI theme is `assets/js/home/theme.js`; sections are in `assets/js/home/sections/`.
-- The Markdown body of `content/_index.md` is what visitors without JavaScript see.
+- The Markdown body of `content/_index.md` is rendered inside `#root` for visitors without JavaScript
+  and agents that read the HTML; React replaces it when the app mounts.
 
 The manual pages keep the hugo-book layout, restyled with the same palette and fonts in
 `assets/_custom.scss` (light and dark). Inter and JetBrains Mono are self-hosted from the
 `@fontsource-variable` npm packages, mounted under `assets/fonts/` in `config.toml`.
+
+## Agent-readable docs
+
+Besides the HTML, the build writes two outputs for language models and agents (`[outputFormats]`
+in `config.toml`):
+
+- **`index.md` next to every page's `index.html`**, for example `/docs/architecture/index.md`. It is
+  the page source with shortcodes rendered and links made absolute (page links point at the other
+  pages' `index.md`). Each HTML page advertises it with
+  `<link rel="alternate" type="text/markdown">`. The template is `layouts/all.markdown.md`; the
+  hugo-book shortcodes the manual uses (`tabs`, `tab`, `hint`) and fenced code blocks have Markdown
+  variants in `layouts/_shortcodes/*.markdown.md` and `layouts/_markup/render-codeblock.markdown.md`.
+  Give a new hugo-book shortcode a Markdown variant too, or it ends up as HTML in `index.md`.
+- **`/llms.txt`** ([llmstxt.org](https://llmstxt.org)): a Markdown index linking every manual page's
+  `index.md` with its `description`, in sidebar order, plus the design and operations documents from
+  the repository under "Optional". The template is `layouts/home.llms.txt`.
+
+The "Ask Claude / ChatGPT / Perplexity" badges in the root `README.md` send a prompt that points at
+`llms.txt`, so keep its URL stable.
 
 ## Prerequisites
 

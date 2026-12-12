@@ -1,5 +1,6 @@
 ---
 title: Quick start
+description: Start ZooKeeper, three bookies, three nodes and the S3 gateway with Docker Compose, then store and read an object.
 weight: 1
 ---
 
