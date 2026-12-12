@@ -58,22 +58,19 @@ hugo --gc --minify   # output written to docs/public/
 
 ## Analytics
 
-The published site can load Google Tag Manager and Google Analytics (GA4). Neither ID is
-stored in the repository: the Docs workflow reads them from repository variables (Settings →
-Secrets and variables → Actions → Variables) and passes them to Hugo as environment variables.
+The published site loads Google Tag Manager. The container ID is not stored in the
+repository: the Docs workflow reads the `GTM_CONTAINER_ID` repository variable (Settings →
+Secrets and variables → Actions → Variables) and passes it to Hugo as `HUGO_PARAMS_GTMID`,
+which sets `params.gtmID`. The overrides in `layouts/_partials/docs/inject/` then add the GTM
+snippet to every page. If the variable is unset or is not a `GTM-…` ID, no tag is emitted.
 
-| Repository variable | Example | Hugo env var / setting | Rendered by |
-|---|---|---|---|
-| `GTM_CONTAINER_ID` | `GTM-XXXXXXX` | `HUGO_PARAMS_GTMID` → `params.gtmID` | `layouts/_partials/docs/inject/` |
-| `GA_MEASUREMENT_ID` | `G-XXXXXXXXXX` | `HUGO_SERVICES_GOOGLEANALYTICS_ID` → `services.googleAnalytics.ID` | Hugo's built-in GA4 template |
-
-Each is optional; an unset variable emits nothing (and a GTM ID that is not `GTM-…` is
-ignored). If the GTM container already fires a GA4 tag for the measurement ID, leave
-`GA_MEASUREMENT_ID` unset, or page views are counted twice. To check the tags locally:
+Google Analytics (GA4) and any other tags are configured inside the GTM container, so changing
+them needs no site rebuild. Do not also load GA4 directly on the site, or page views are
+counted twice. To check the tag locally:
 
 ```bash
-HUGO_PARAMS_GTMID=GTM-XXXXXXX HUGO_SERVICES_GOOGLEANALYTICS_ID=G-XXXXXXXXXX hugo --gc --minify
+HUGO_PARAMS_GTMID=GTM-XXXXXXX hugo --gc --minify
 grep -o 'googletagmanager.com/[a-z/.]*' public/index.html
 ```
 
-`hugo server` runs in development mode and never emits the tags.
+`hugo server` runs in development mode and never emits the tag.
