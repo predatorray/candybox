@@ -82,6 +82,8 @@ mvn -Prelease,frontend -DskipUpload=true deploy   # Maven Central dry run (needs
 - Full local stack: `docker compose up -d` (ZooKeeper, 3 bookies, 3 nodes, S3 gateway on :9711, and the
   admin/dashboard on :9713/ui/). The S3 compatibility harness is `compat/s3-tests/run.sh`.
 - Docs site: Hugo under `docs/`, with the theme as a git submodule (`git submodule update --init docs/themes/hugo-book`).
+  Run `npm ci` in `docs/` first: the home page is a React + MUI app that Hugo bundles with `js.Build`,
+  and the fonts come from npm. Home page copy lives in the front matter of `docs/content/_index.md`.
 
 ## Architecture
 
