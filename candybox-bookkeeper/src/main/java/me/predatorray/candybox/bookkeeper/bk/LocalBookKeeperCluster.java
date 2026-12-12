@@ -95,9 +95,10 @@ public final class LocalBookKeeperCluster implements AutoCloseable {
      * which ZooKeeper 3.5+ refuses unless allow-listed, so without this every start silently waits
      * out a 30 s timeout. Adds {@code stat} to the JVM-wide allow-list, keeping any configured entries.
      * The system property is process-wide: it applies to every ZooKeeper server started in this JVM
-     * afterwards, and is not restored by {@link #close()}.
+     * afterwards, and is not restored by {@link #close()}. Public so that other in-JVM clusters
+     * built on {@link LocalBookKeeper}, such as the integration tests' embedded cluster, can reuse it.
      */
-    static void allowStatCommand() {
+    public static void allowStatCommand() {
         String current = System.getProperty(FOUR_LETTER_WORDS);
         if (current == null || current.isBlank()) {
             System.setProperty(FOUR_LETTER_WORDS, "srvr,stat");
