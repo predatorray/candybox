@@ -1,5 +1,6 @@
 ---
 title: Reference
+description: Reference material for operators.
 weight: 70
 bookCollapseSection: true
 ---

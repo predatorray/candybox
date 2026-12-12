@@ -1,5 +1,6 @@
 ---
 title: Configuration
+description: Configuration keys a node reads from candybox.properties, and how CANDYBOX_* environment variables override them.
 weight: 1
 ---
 

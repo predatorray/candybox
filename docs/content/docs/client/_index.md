@@ -1,5 +1,6 @@
 ---
 title: Command-line client
+description: 'The candybox command-line client: object operations, sorted range scans, zero-copy copy and rename, range deletes and range GET.'
 weight: 40
 ---
 
