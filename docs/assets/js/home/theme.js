@@ -35,11 +35,14 @@ export const theme = createTheme({
   shape: { borderRadius: 12 },
   typography: {
     fontFamily: fontSans,
-    h1: { fontWeight: 800, letterSpacing: '-0.04em', lineHeight: 1.04 },
-    h2: { fontWeight: 750, letterSpacing: '-0.03em', lineHeight: 1.12 },
-    h3: { fontWeight: 700, letterSpacing: '-0.02em' },
-    h5: { fontWeight: 650, letterSpacing: '-0.01em' },
-    h6: { fontWeight: 650, letterSpacing: '-0.01em' },
+    // Headings on the home page are shown in title case (each word capitalised). This theme is
+    // only used by the home page, so the manual's headings are unaffected.
+    h1: { fontWeight: 800, letterSpacing: '-0.04em', lineHeight: 1.04, textTransform: 'capitalize' },
+    h2: { fontWeight: 750, letterSpacing: '-0.03em', lineHeight: 1.12, textTransform: 'capitalize' },
+    h3: { fontWeight: 700, letterSpacing: '-0.02em', textTransform: 'capitalize' },
+    h4: { textTransform: 'capitalize' },
+    h5: { fontWeight: 650, letterSpacing: '-0.01em', textTransform: 'capitalize' },
+    h6: { fontWeight: 650, letterSpacing: '-0.01em', textTransform: 'capitalize' },
     overline: { fontWeight: 700, letterSpacing: '0.14em', lineHeight: 1.6 },
     button: { textTransform: 'none', fontWeight: 600, letterSpacing: 0 },
   },
