@@ -9,4 +9,5 @@ target/
 docs/public/
 docs/resources/
 docs/node_modules/
+docs/assets/jsconfig.json
 .hugo_build.lock
