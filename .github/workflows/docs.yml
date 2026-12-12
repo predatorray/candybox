@@ -52,6 +52,13 @@ jobs:
       - name: Build
         working-directory: docs
         # baseURL comes from configure-pages so the site works regardless of repo/user-page URL.
+        # Google Tag Manager: docs/layouts/_partials/docs/inject/ renders the GTM snippet
+        # from params.gtmID, which Hugo reads from this env var. Set the GTM_CONTAINER_ID
+        # repository variable (Settings → Secrets and variables → Actions → Variables) to
+        # the container ID (GTM-XXXXXXX). When it is unset no tag is emitted.
+        # GA4 is configured as a Google tag inside the GTM container, not loaded here.
+        env:
+          HUGO_PARAMS_GTMID: ${{ vars.GTM_CONTAINER_ID }}
         run: hugo --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
 
       - name: Upload artifact

@@ -27,6 +27,13 @@ enableGitInfo = true
     startLevel = 2
     endLevel = 3
 
+# Analytics go through Google Tag Manager (params.gtmID); GA4 is a tag inside the container.
+# Disable Hugo's built-in GA4 template so the site never loads GA4 directly as well, which
+# would count page views twice.
+[privacy]
+  [privacy.googleAnalytics]
+    disable = true
+
 [params]
   # hugo-book options — see https://github.com/alex-shpak/hugo-book#configuration
   BookLogo = 'logo.svg'              # sidebar brand logo (served from static/logo.svg)
@@ -44,6 +51,11 @@ enableGitInfo = true
   # {{< param "candyboxRelease" >}}. The Release workflow opens a PR updating it after each
   # release, so keep it as the only literal release version in the docs.
   candyboxRelease = '0.1.1'
+  # Google Tag Manager container ID (GTM-XXXXXXX). Left empty so local builds send nothing;
+  # the Docs workflow sets it from the GTM_CONTAINER_ID repository variable through the
+  # HUGO_PARAMS_GTMID env var. The tag is only emitted in production builds (`hugo`, not
+  # `hugo server`); see layouts/_partials/docs/inject/.
+  gtmID = ''
 
 [menu]
   # A couple of fixed links pinned under the sidebar nav.
