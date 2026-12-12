@@ -17,6 +17,7 @@ package me.predatorray.candybox.it;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import me.predatorray.candybox.bookkeeper.bk.LocalBookKeeperCluster;
 import org.apache.bookkeeper.client.BookKeeper;
 import org.apache.bookkeeper.conf.ClientConfiguration;
 import org.apache.bookkeeper.conf.ServerConfiguration;
@@ -45,6 +46,9 @@ public final class EmbeddedBookKeeper implements AutoCloseable {
      */
     public EmbeddedBookKeeper(int numBookies, int openFileLimit) {
         this.zkPort = freePort();
+        // LocalBookKeeper polls ZooKeeper's `stat` command until the server is up; ZooKeeper rejects
+        // it unless allow-listed, which made every IT class wait out a 30 s timeout.
+        LocalBookKeeperCluster.allowStatCommand();
         try {
             ServerConfiguration serverConf = new ServerConfiguration();
             serverConf.setMetadataServiceUri(metadataServiceUri());
