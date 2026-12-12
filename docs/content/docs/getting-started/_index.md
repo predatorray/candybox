@@ -1,5 +1,6 @@
 ---
 title: Getting started
+description: From nothing to a running Candybox cluster that stores and serves objects.
 weight: 10
 bookCollapseSection: true
 ---

@@ -1,5 +1,6 @@
 ---
 title: Operations
+description: 'Running Candybox: topology, garbage collection, observability, security and Kubernetes.'
 weight: 60
 ---
 

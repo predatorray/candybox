@@ -1,5 +1,6 @@
 ---
 title: Concepts
+description: Vocabulary (Box, Candy, CandyKey, Syrup), the data model, and the durability and consistency guarantees in brief.
 weight: 2
 ---
 

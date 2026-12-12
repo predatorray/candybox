@@ -84,6 +84,7 @@ mvn -Prelease,frontend -DskipUpload=true deploy   # Maven Central dry run (needs
 - Docs site: Hugo under `docs/`, with the theme as a git submodule (`git submodule update --init docs/themes/hugo-book`).
   Run `npm ci` in `docs/` first: the home page is a React + MUI app that Hugo bundles with `js.Build`,
   and the fonts come from npm. Home page copy lives in the front matter of `docs/content/_index.md`.
+  The build also writes `/llms.txt` and an `index.md` Markdown copy of every page for agents; see `docs/README.md`.
 
 ## Architecture
 

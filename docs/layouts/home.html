@@ -2,7 +2,9 @@
   The home page. It does not use the hugo-book layout: it is a React + MUI app bundled by
   Hugo's js.Build (esbuild) from assets/js/home/, with node_modules installed by `npm ci`.
   All copy comes from the `home` front matter of content/_index.md, passed to the app as JSON.
-  The Markdown body of that page is rendered in <noscript> for visitors without JavaScript.
+  The Markdown body of that page is rendered inside #root, so visitors without JavaScript and
+  agents that read the HTML without running it still get the page's text and links. React replaces
+  it when the app mounts; until then the `js` class hides it, so browsers never flash it.
 */ -}}
 {{- $home := partial "home/resolve.html" (dict "value" .Params.home "key" "") -}}
 {{- $data := dict
@@ -36,8 +38,13 @@
   {{ partial "schema.html" . }}
   {{ partial "docs/html-head-favicon" . }}
   <link rel="canonical" href="{{ .Permalink }}">
+  {{- range .AlternativeOutputFormats }}
+  <link rel="{{ .Rel }}" type="{{ .MediaType.Type }}" href="{{ .Permalink }}" title="{{ $.Site.Title }}">
+  {{- end }}
   {{ partial "docs/inject/head" . }}
+  <script>document.documentElement.classList.add('js')</script>
   <style>
+    .js #root>.nojs{display:none}
     html,body{margin:0;background:#07080c;color:#eef0f6;font-family:"Inter Variable",ui-sans-serif,system-ui,sans-serif}
     .nojs{max-width:52rem;margin:0 auto;padding:3rem 1.5rem;line-height:1.6}
     .nojs a{color:#a48cff}.nojs a.anchor{display:none}
@@ -47,8 +54,15 @@
 </head>
 <body>
   {{ partial "docs/inject/body" . }}
-  <div id="root"></div>
-  <noscript><main class="nojs">{{ .Content }}</main></noscript>
+  <div id="root">
+    <main class="nojs">
+      {{ .Content }}
+      {{- with .OutputFormats.Get "markdown" }}
+      <p>This page is also available as <a href="{{ .RelPermalink }}">Markdown</a>.
+        {{- with $.OutputFormats.Get "llms" }} An index of the documentation for language models and agents is at <a href="{{ .RelPermalink }}">llms.txt</a>.{{ end }}</p>
+      {{- end }}
+    </main>
+  </div>
   <script id="home-data" type="application/json">{{ $data | jsonify | safeJS }}</script>
 </body>
 </html>

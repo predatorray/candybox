@@ -50,6 +50,28 @@ enableGitInfo = true
     source = 'node_modules/@fontsource-variable/jetbrains-mono/files'
     target = 'assets/fonts/jetbrains-mono'
 
+# Agent-readable outputs (see README.md, "Agent-readable docs"):
+#   - `markdown` writes index.md next to each page's index.html. hugo-book's head partial
+#     advertises it with <link rel="alternate" type="text/markdown">; layouts/home.html does
+#     the same for the home page.
+#   - `llms` writes /llms.txt (https://llmstxt.org), an index of those Markdown pages.
+[outputFormats]
+  [outputFormats.markdown]
+    mediaType = 'text/markdown'
+    baseName = 'index'
+    isPlainText = true
+    rel = 'alternate'
+  [outputFormats.llms]
+    mediaType = 'text/plain'
+    baseName = 'llms'
+    isPlainText = true
+    notAlternative = true
+
+[outputs]
+  home = ['html', 'rss', 'markdown', 'llms']
+  section = ['html', 'rss', 'markdown']
+  page = ['html', 'markdown']
+
 # Use a clean URL layout (/docs/getting-started/ rather than .../index.html).
 [markup]
   [markup.goldmark.renderer]
