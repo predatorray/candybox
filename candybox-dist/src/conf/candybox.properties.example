@@ -83,6 +83,7 @@ data.dir=./data
 
 # memtable.flush.threshold.bytes=4194304
 # syrup.rollover.bytes=1073741824
+# syrup.dedicated.threshold.bytes=4194304
 # max.frame.size.bytes=16842752
 # bloom.bits.per.key=10
 # ownership.lease.ttl.millis=10000
@@ -132,6 +133,12 @@ balancer.interval.millis=5000
 # multipart.max.parts=10000
 # multipart.upload.ttl.millis=604800000
 # multipart.max.concurrent.uploads.per.box=10000
+
+# Streamed uploads (S3 PUT / part bodies over one frame, forwarded by the gateways): at most this
+# many open on a node (more are refused as BUSY / 503 SlowDown), and one with no request for this
+# long is aborted. Defaults: 256 and 300000 (5 minutes).
+# streamed.uploads.max.open=256
+# streamed.uploads.idle.timeout.millis=300000
 
 # ---------------------------------------------------------------------------
 # BookKeeper quorum per ledger role: "E/Qw/Qa" (ensemble / write quorum / ack quorum).

@@ -51,6 +51,7 @@ import me.predatorray.candybox.common.LocatorType;
 import me.predatorray.candybox.common.Mutation;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Part;
 import me.predatorray.candybox.common.RangeTombstone;
 import me.predatorray.candybox.common.SegmentRef;
@@ -62,6 +63,7 @@ import me.predatorray.candybox.common.exception.BusyException;
 import me.predatorray.candybox.common.exception.CandyNotFoundException;
 import me.predatorray.candybox.common.exception.PreconditionFailedException;
 import me.predatorray.candybox.common.exception.LimitExceededException;
+import me.predatorray.candybox.common.exception.NotOwnerException;
 import me.predatorray.candybox.common.exception.ValidationException;
 import me.predatorray.candybox.common.exception.SourceTooSmallException;
 import me.predatorray.candybox.lsm.iterator.MergingIterator;
@@ -126,6 +128,13 @@ public final class BoxEngine implements AutoCloseable {
     // GC sees them; held for siblings' GC until then (heldSyrups). Guarded by the write lock, which
     // every Syrup write holds.
     private final Set<Long> unflushedSyrups = new LinkedHashSet<>();
+
+    // Open staged writes (streamed uploads, and buffered PUTs / parts above
+    // syrupDedicatedThresholdBytes): their Syrups count as referenced until commit or abort, which
+    // hands them to unflushedSyrups. Guarded by the write lock. closed is written under the write
+    // lock and volatile so staged appends, which run outside the lock, can check it.
+    private final Set<StagedWrite> openStaged = new LinkedHashSet<>();
+    private volatile boolean closed;
 
     // Destination commit decisions survive independently of mutable user keys. Guarded by lock.
     // Reserve most of BookKeeper's default 5 MiB entry for the remaining checkpoint metadata.
@@ -575,16 +584,36 @@ public final class BoxEngine implements AutoCloseable {
                                   Map<String, String> userMetadata, ObjectHeaders headers,
                                   String idempotencyToken, ObjectAcl acl,
                                   CandyPrecondition precondition) {
+        return putCandy(key, data, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /**
+     * Conditional put also storing the standard object headers and the object's tag set
+     * ({@code x-amz-tagging}; locator v4 field 3), validated against the S3 tag limits.
+     */
+    public CandyMetadata putCandy(CandyKey key, InputStream data, String contentType,
+                                  Map<String, String> userMetadata, ObjectHeaders headers,
+                                  ObjectTags tags, String idempotencyToken, ObjectAcl acl,
+                                  CandyPrecondition precondition) {
         Validation.checkCandyKey(key, config.sizeLimits());
         CandyPrecondition condition = CandyPrecondition.orNone(precondition);
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         objectHeaders.validate();
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        objectTags.validate();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
         }
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+        Body body = classify(data);
+        if (body.dedicated()) {
+            return putCandyDedicated(key, body.in(), contentType, metadata, objectHeaders,
+                    objectTags, idempotencyToken, acl, condition);
+        }
+        data = body.in();
 
         lock.writeLock().lock();
         try {
@@ -601,7 +630,8 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
                     config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
                     clock.currentTimeMillis(), written.segments(), acl,
-                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders);
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders,
+                    objectTags);
             Mutation mutation = new Mutation(key, locator);
             wal.append(mutation);
             active.put(mutation);
@@ -615,6 +645,90 @@ public final class BoxEngine implements AutoCloseable {
             return result;
         } finally {
             lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * A PUT body larger than {@link CandyboxConfig#syrupDedicatedThresholdBytes()}: its bytes go to
+     * Syrups of its own through a staged write, outside the write lock, so the chunk appends,
+     * CRC32C and MD5 do not block the partition's other requests. The lock is taken only to commit
+     * (idempotency, stall and precondition re-checks, HLC stamp, WAL append, memtable), exactly as
+     * {@link #commitStagedPut} does for a streamed upload.
+     */
+    private CandyMetadata putCandyDedicated(CandyKey key, InputStream data, String contentType,
+                                            Map<String, String> metadata, ObjectHeaders headers,
+                                            ObjectTags tags, String idempotencyToken,
+                                            ObjectAcl acl, CandyPrecondition condition) {
+        // Fail fast before writing any byte, like the locked path; all three are checked again at
+        // commit, under the write lock, which is what makes the check and the commit atomic.
+        lock.readLock().lock();
+        try {
+            checkNotClosed();
+            rejectIfStalled();
+            checkPreconditionLocked(key, condition);
+        } finally {
+            lock.readLock().unlock();
+        }
+        StagedWrite write = beginStagedWrite();
+        writeStaged(write, data);
+        // The same locator fields as the locked path: every one is passed through explicitly.
+        return commitStagedPut(write, key, contentType, metadata, headers, tags,
+                idempotencyToken, acl, condition);
+    }
+
+    /** A request body, and whether it is large enough for the dedicated (unlocked) write path. */
+    private record Body(InputStream in, boolean dedicated) {
+    }
+
+    /**
+     * Whether {@code data} is longer than the dedicated-write threshold. A
+     * {@link ByteArrayInputStream} (every request the node serves) reports its exact length; any
+     * other stream (only embedded callers pass one) is read up to one byte past the threshold
+     * into a heap buffer (so up to 4 MiB by default), and that prefix is put back in front of the
+     * rest.
+     */
+    private Body classify(InputStream data) {
+        long threshold = config.syrupDedicatedThresholdBytes();
+        if (threshold <= 0) {
+            return new Body(data, false);
+        }
+        try {
+            if (data instanceof ByteArrayInputStream) {
+                return new Body(data, data.available() > threshold);
+            }
+            if (threshold >= Integer.MAX_VALUE - 16) {
+                return new Body(data, false); // too large to probe by buffering
+            }
+            byte[] head = data.readNBytes((int) threshold + 1);
+            if (head.length <= threshold) {
+                return new Body(new ByteArrayInputStream(head), false);
+            }
+            return new Body(new java.io.SequenceInputStream(new ByteArrayInputStream(head), data),
+                    true);
+        } catch (java.io.IOException e) {
+            throw new me.predatorray.candybox.common.exception.StorageException(
+                    "Failed reading Candy content stream", e);
+        }
+    }
+
+    /**
+     * Appends all of {@code data} to {@code write} one chunk at a time, outside the write lock.
+     * The write is aborted if reading or writing fails, or the size limit is exceeded.
+     */
+    private void writeStaged(StagedWrite write, InputStream data) {
+        byte[] buf = new byte[config.sizeLimits().chunkSizeBytes()];
+        try {
+            int n;
+            while ((n = data.readNBytes(buf, 0, buf.length)) > 0) {
+                appendStaged(write, buf, 0, n);
+            }
+        } catch (java.io.IOException e) {
+            abortStaged(write);
+            throw new me.predatorray.candybox.common.exception.StorageException(
+                    "Failed reading Candy content stream", e);
+        } catch (RuntimeException e) {
+            abortStaged(write);
+            throw e;
         }
     }
 
@@ -644,10 +758,23 @@ public final class BoxEngine implements AutoCloseable {
      */
     public String createMultipartUpload(CandyKey key, String contentType,
                                         Map<String, String> userMetadata, ObjectHeaders headers) {
+        return createMultipartUpload(key, contentType, userMetadata, headers, ObjectTags.EMPTY);
+    }
+
+    /**
+     * {@link #createMultipartUpload(CandyKey, String, Map, ObjectHeaders)} also recording the tag
+     * set the completed object is stored with ({@code x-amz-tagging}). An upload with tags is
+     * recorded in a manifest v10 edit.
+     */
+    public String createMultipartUpload(CandyKey key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags) {
         Validation.checkCandyKey(key, config.sizeLimits());
         Validation.checkUserMetadata(userMetadata, config.sizeLimits());
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         objectHeaders.validate();
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        objectTags.validate();
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         lock.writeLock().lock();
         try {
@@ -658,7 +785,8 @@ public final class BoxEngine implements AutoCloseable {
             }
             String uploadId = generateUploadId();
             MultipartUploadState upload = new MultipartUploadState(uploadId, key.value(), contentType,
-                    metadata, objectHeaders, clock.currentTimeMillis(), java.util.Map.of());
+                    metadata, objectHeaders, objectTags, clock.currentTimeMillis(),
+                    java.util.Map.of());
             manifest.apply(ManifestEdit.builder().addUpload(upload).build());
             return uploadId;
         } finally {
@@ -681,6 +809,24 @@ public final class BoxEngine implements AutoCloseable {
             throw new ValidationException("partNumber must be in [1, " + config.multipartMaxParts()
                     + "]");
         }
+        Body body = classify(data);
+        if (body.dedicated()) {
+            // Like a large PUT: write the bytes outside the lock, then commit the part upsert.
+            lock.readLock().lock();
+            try {
+                checkNotClosed();
+                rejectIfStalled();
+                if (!manifest.current().multipartUploads().containsKey(uploadId)) {
+                    throw new CandyNotFoundException(box.value(), uploadId);
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+            StagedWrite write = beginStagedWrite();
+            writeStaged(write, body.in());
+            return commitStagedPart(write, uploadId, partNumber);
+        }
+        data = body.in();
         lock.writeLock().lock();
         try {
             rejectIfStalled();
@@ -725,6 +871,246 @@ public final class BoxEngine implements AutoCloseable {
     /** Convenience: byte[] form of {@link #uploadPart}. */
     public PartUploadResult uploadPart(String uploadId, int partNumber, byte[] data) {
         return uploadPart(uploadId, partNumber, new ByteArrayInputStream(data));
+    }
+
+    // ---- staged (streamed) writes -----------------------------------------------------------
+
+    /**
+     * Opens a staged write: a Candy or part whose bytes arrive over several
+     * {@link #appendStaged} calls, so no single request has to carry (or buffer) all of them.
+     * Appends write the write's own Syrups without taking the partition write lock; nothing is
+     * visible until a commit. See {@link StagedWrite}.
+     */
+    public StagedWrite beginStagedWrite() {
+        lock.writeLock().lock();
+        try {
+            checkNotClosed();
+            StagedWrite write = new StagedWrite(this, syrupManager.newStagedStream());
+            openStaged.add(write);
+            return write;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Writes {@code len} more bytes of a staged write into Syrups. Whole chunks are written now; a
+     * remainder shorter than a chunk waits in memory for the next append or the commit. A write
+     * that would exceed the size limit, or whose Syrup append fails, is aborted.
+     *
+     * <p>Runs outside the partition write lock: the write's Syrups are its own and stay pinned
+     * through {@link #openStaged} while it is open, so neither the flush nor GC needs to wait for
+     * these appends. Calls for one write must not overlap (a caller serializes them).
+     */
+    public void appendStaged(StagedWrite write, byte[] data, int off, int len) {
+        checkStaged(write);
+        if (!config.sizeLimits().isCandySizeAllowed(write.stream.length() + len)) {
+            abortStaged(write);
+            Validation.checkCandySize(write.stream.length() + len, config.sizeLimits());
+        }
+        try {
+            syrupManager.append(write.stream, data, off, len);
+        } catch (RuntimeException failure) {
+            RuntimeException cause = stagedFailure(write, failure);
+            abortStaged(write);
+            throw cause;
+        }
+    }
+
+    /**
+     * Writes a staged write's last chunk and closes its Syrup, outside the write lock, ahead of a
+     * commit. Aborts the write if that fails.
+     */
+    private SyrupWriteResult finishStaged(StagedWrite write) {
+        try {
+            checkStaged(write);
+            return syrupManager.finish(write.stream);
+        } catch (RuntimeException failure) {
+            RuntimeException cause = stagedFailure(write, failure);
+            abortStaged(write);
+            throw cause;
+        }
+    }
+
+    /**
+     * The exception to report for a staged call that failed: a write closed by an engine close
+     * (an ownership change) or by a concurrent abort fails the way a call made afterwards would.
+     */
+    private RuntimeException stagedFailure(StagedWrite write, RuntimeException failure) {
+        if (closed) {
+            return new NotOwnerException("Box " + box + " engine is closed");
+        }
+        if (write.isDone()) {
+            return new ValidationException("The staged write is already committed or aborted");
+        }
+        return failure;
+    }
+
+    /**
+     * Publishes a staged write as the Candy at {@code key}, exactly like
+     * {@link #putCandy(CandyKey, InputStream, String, Map, String, ObjectAcl, CandyPrecondition)}
+     * with the staged bytes: the precondition is evaluated and the HLC stamped under the write lock,
+     * then the locator goes to the WAL and the memtable. The write is closed whatever the outcome.
+     *
+     * @throws PreconditionFailedException if the precondition does not hold (nothing is published)
+     */
+    public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
+                                         Map<String, String> userMetadata, String idempotencyToken,
+                                         ObjectAcl acl, CandyPrecondition precondition) {
+        return commitStagedPut(write, key, contentType, userMetadata, ObjectHeaders.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /** {@link #commitStagedPut} also storing the standard object {@code headers}. */
+    public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers,
+                                         String idempotencyToken, ObjectAcl acl,
+                                         CandyPrecondition precondition) {
+        return commitStagedPut(write, key, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, acl, precondition);
+    }
+
+    /** {@link #commitStagedPut} also storing the object headers and the tag set ({@code tags}). */
+    public CandyMetadata commitStagedPut(StagedWrite write, CandyKey key, String contentType,
+                                         Map<String, String> userMetadata, ObjectHeaders headers,
+                                         ObjectTags tags, String idempotencyToken, ObjectAcl acl,
+                                         CandyPrecondition precondition) {
+        CandyPrecondition condition = CandyPrecondition.orNone(precondition);
+        Map<String, String> metadata;
+        ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        try {
+            Validation.checkCandyKey(key, config.sizeLimits());
+            Validation.checkUserMetadata(userMetadata, config.sizeLimits());
+            objectHeaders.validate();
+            objectTags.validate();
+            metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+        } catch (RuntimeException invalid) {
+            abortStaged(write);
+            throw invalid;
+        }
+        SyrupWriteResult written = finishStaged(write);
+        lock.writeLock().lock();
+        try {
+            checkStaged(write);
+            CandyMetadata replay = idempotentResult(idempotencyToken);
+            if (replay != null) {
+                return replay;
+            }
+            rejectIfStalled();
+            checkPreconditionLocked(key, condition);
+            Validation.checkCandySize(written.contentLength(), config.sizeLimits());
+
+            Hlc stamp = hlc.tick();
+            CandyLocator locator = CandyLocator.singlePart(stamp, written.contentLength(),
+                    config.sizeLimits().chunkSizeBytes(), contentType, metadata, written.crc32c(),
+                    clock.currentTimeMillis(), written.segments(), acl,
+                    ObjectEtag.singlePart(ObjectEtag.fromHex(written.md5Hex())), objectHeaders,
+                    objectTags);
+            Mutation mutation = new Mutation(key, locator);
+            wal.append(mutation);
+            active.put(mutation);
+            maybeFlushLocked();
+
+            CandyMetadata result = CandyMetadata.from(locator);
+            if (idempotencyToken != null) {
+                idempotencyCache.put(idempotencyToken, result);
+            }
+            putCount.incrementAndGet();
+            return result;
+        } finally {
+            abortStagedLocked(write);
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Publishes a staged write as part {@code partNumber} of upload {@code uploadId}, exactly like
+     * {@link #uploadPart(String, int, InputStream)} with the staged bytes. The write is closed
+     * whatever the outcome.
+     */
+    public PartUploadResult commitStagedPart(StagedWrite write, String uploadId, int partNumber) {
+        try {
+            if (uploadId == null || uploadId.isEmpty()) {
+                throw new ValidationException("uploadId is required");
+            }
+            if (partNumber < 1 || partNumber > config.multipartMaxParts()) {
+                throw new ValidationException("partNumber must be in [1, "
+                        + config.multipartMaxParts() + "]");
+            }
+        } catch (RuntimeException invalid) {
+            abortStaged(write);
+            throw invalid;
+        }
+        SyrupWriteResult written = finishStaged(write);
+        lock.writeLock().lock();
+        try {
+            checkStaged(write);
+            rejectIfStalled();
+            if (!manifest.current().multipartUploads().containsKey(uploadId)) {
+                throw new CandyNotFoundException(box.value(), uploadId);
+            }
+            Validation.checkCandySize(written.contentLength(), config.sizeLimits());
+            Part newPart = new Part(written.contentLength(), config.sizeLimits().chunkSizeBytes(),
+                    written.crc32c(), written.segments(), written.md5Hex());
+            manifest.apply(ManifestEdit.builder()
+                    .addPartUpsert(uploadId, partNumber, newPart)
+                    .addedSyrups(syrupIds(newPart))
+                    .build());
+            abortStagedLocked(write);
+            recomputeOrphanSyrupsLocked(clock.currentTimeMillis());
+            return new PartUploadResult(written.crc32c(), written.contentLength(), written.md5Hex());
+        } finally {
+            abortStagedLocked(write);
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Abandons a staged write: its Syrups stop being pinned by it and follow the normal orphan
+     * rules. Idempotent.
+     */
+    public void abortStaged(StagedWrite write) {
+        lock.writeLock().lock();
+        try {
+            abortStagedLocked(write);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /** Open staged writes (for tests and metrics). */
+    public int openStagedWrites() {
+        lock.readLock().lock();
+        try {
+            return openStaged.size();
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    private void abortStagedLocked(StagedWrite write) {
+        write.markDone();
+        if (openStaged.remove(write)) {
+            syrupManager.release(write.stream); // a no-op once finished by a commit
+            // No longer pinned by the open write: the next flush joins its Syrups to the live set,
+            // where whatever the commit (if any) did not reference becomes an orphan for GC.
+            unflushedSyrups.addAll(write.stream.syrupIds());
+        }
+    }
+
+    private void checkStaged(StagedWrite write) {
+        if (write.engine != this) {
+            throw new ValidationException("The staged write belongs to another engine");
+        }
+        checkNotClosed();
+        write.checkOpen();
+    }
+
+    private void checkNotClosed() {
+        if (closed) {
+            throw new NotOwnerException("Box " + box + " engine is closed");
+        }
     }
 
     /**
@@ -901,7 +1287,7 @@ public final class BoxEngine implements AutoCloseable {
             Hlc stamp = hlc.tick();
             CandyLocator locator = new CandyLocator(stamp, LocatorType.PUT, upload.contentType(),
                     upload.userMetadata(), clock.currentTimeMillis(), ordered, acl,
-                    multipartEtag(ordered), upload.headers());
+                    multipartEtag(ordered), upload.headers(), upload.tags());
             Mutation mutation = new Mutation(targetKey, locator);
             // Validate that the assembled locator stays within the configured cap before we write
             // anything irrevocable. (Re-serialized by SSTableWriter later anyway.)
@@ -1158,15 +1544,34 @@ public final class BoxEngine implements AutoCloseable {
                                    CandyPrecondition sourcePrecondition,
                                    String contentType, Map<String, String> userMetadata,
                                    ObjectHeaders headers) {
+        return copyCandy(src, dst, idempotencyToken, dstAcl, authorizeSource, precondition,
+                sourcePrecondition, contentType, userMetadata, headers, null);
+    }
+
+    /**
+     * Copy as above that also replaces the source's tag set with {@code tags} when non-null (S3
+     * {@code x-amz-tagging-directive: REPLACE}, independent of the metadata directive); a null
+     * {@code tags} keeps the source's tags.
+     */
+    public CandyMetadata copyCandy(CandyKey src, CandyKey dst, String idempotencyToken,
+                                   ObjectAcl dstAcl, Consumer<ObjectAcl> authorizeSource,
+                                   CandyPrecondition precondition,
+                                   CandyPrecondition sourcePrecondition,
+                                   String contentType, Map<String, String> userMetadata,
+                                   ObjectHeaders headers, ObjectTags tags) {
         ObjectHeaders newHeaders = null;
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, config.sizeLimits());
             newHeaders = ObjectHeaders.orEmpty(headers);
             newHeaders.validate();
         }
+        if (tags != null) {
+            tags.validate();
+        }
         return copyOrRename(src, dst, idempotencyToken, false, dstAcl, authorizeSource,
                 CandyPrecondition.orNone(precondition), CandyPrecondition.orNone(sourcePrecondition),
-                contentType, userMetadata == null ? null : Map.copyOf(userMetadata), newHeaders);
+                contentType, userMetadata == null ? null : Map.copyOf(userMetadata), newHeaders,
+                tags);
     }
 
     /**
@@ -1186,13 +1591,14 @@ public final class BoxEngine implements AutoCloseable {
                                      Consumer<ObjectAcl> authorizeSource) {
         // A rename is a move: the object keeps its identity, so owner + grants travel with it.
         return copyOrRename(src, dst, idempotencyToken, true, null, authorizeSource,
-                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null, null);
+                CandyPrecondition.NONE, CandyPrecondition.NONE, null, null, null, null);
     }
 
     /**
      * {@code dstAcl == null} ⇒ keep the source's owner/grants (rename); else stamp it (copy).
      * {@code newMetadata == null} ⇒ keep the source's content type, user metadata and object
      * headers; else take {@code newContentType}, {@code newMetadata} and {@code newHeaders}.
+     * {@code newTags == null} ⇒ keep the source's tag set; else store {@code newTags}.
      */
     private CandyMetadata copyOrRename(CandyKey src, CandyKey dst, String idempotencyToken,
                                        boolean tombstoneSource, ObjectAcl dstAcl,
@@ -1200,7 +1606,7 @@ public final class BoxEngine implements AutoCloseable {
                                        CandyPrecondition dstCondition,
                                        CandyPrecondition srcCondition,
                                        String newContentType, Map<String, String> newMetadata,
-                                       ObjectHeaders newHeaders) {
+                                       ObjectHeaders newHeaders, ObjectTags newTags) {
         Validation.checkCandyKey(src, config.sizeLimits());
         Validation.checkCandyKey(dst, config.sizeLimits());
         // A self-copy is meaningful only as a metadata replacement (an in-place update).
@@ -1238,7 +1644,7 @@ public final class BoxEngine implements AutoCloseable {
                     clock.currentTimeMillis(), source.parts(),
                     dstAcl == null ? source.acl() : dstAcl, source.etag(),
                     newMetadata == null ? source.headers() : ObjectHeaders.orEmpty(newHeaders),
-                    source.extensions());
+                    newTags == null ? source.tags() : newTags, source.extensions());
             Mutation dstMutation = new Mutation(dst, dstLocator);
             // Reject oversized locators and serialize the complete batch before any append.
             me.predatorray.candybox.common.serial.CandyLocatorSerializer.serialize(dstLocator,
@@ -1327,7 +1733,8 @@ public final class BoxEngine implements AutoCloseable {
     public CandyMetadata zeroCopyRename(CandyKey dst, CandyLocator source, String token,
             String incarnation, String relayToken, int srcPartition, String srcKey, Runnable beforeCommit) {
         return zeroCopyPut(dst, source.parts(), source.contentType(), source.userMetadata(), 0,
-                source.acl(), source.etag(), source.headers(), source.extensions(), null,
+                source.acl(), source.etag(), source.headers(), source.tags(), source.extensions(),
+                null,
                 result -> new RenameReceipt(token, incarnation, relayToken,
                         srcPartition, srcKey, source.hlc(), dst.value(), result), token, beforeCommit,
                 CandyPrecondition.NONE);
@@ -1345,7 +1752,8 @@ public final class BoxEngine implements AutoCloseable {
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, String idempotencyToken) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
-                ObjectHeaders.EMPTY, List.of(), idempotencyToken, CandyPrecondition.NONE);
+                ObjectHeaders.EMPTY, ObjectTags.EMPTY, List.of(), idempotencyToken,
+                CandyPrecondition.NONE);
     }
 
     /**
@@ -1358,34 +1766,38 @@ public final class BoxEngine implements AutoCloseable {
                                      ObjectAcl acl, String idempotencyToken,
                                      CandyPrecondition precondition) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, null,
-                ObjectHeaders.EMPTY, List.of(), idempotencyToken, precondition);
+                ObjectHeaders.EMPTY, ObjectTags.EMPTY, List.of(), idempotencyToken, precondition);
     }
 
     /**
      * {@link #zeroCopyPut(CandyKey, List, String, Map, long, ObjectAcl, String, CandyPrecondition)}
      * also keeping the source's stored ETag ({@code null} when the source has none) and its
      * preserved extension fields (the bytes are the same), and storing {@code headers} (the
-     * source's on a plain copy, the request's on a replacing one).
+     * source's on a plain copy, the request's on a replacing one) and {@code tags} (the source's
+     * unless the copy replaces them).
      */
     public CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
                                      Map<String, String> userMetadata, long createdAtMillis,
                                      ObjectAcl acl, ObjectEtag etag, ObjectHeaders headers,
-                                     List<LocatorExtension> extensions, String idempotencyToken,
-                                     CandyPrecondition precondition) {
+                                     ObjectTags tags, List<LocatorExtension> extensions,
+                                     String idempotencyToken, CandyPrecondition precondition) {
         return zeroCopyPut(dst, parts, contentType, userMetadata, createdAtMillis, acl, etag,
-                headers, extensions, idempotencyToken, null, null, () -> { },
+                headers, tags, extensions, idempotencyToken, null, null, () -> { },
                 CandyPrecondition.orNone(precondition));
     }
 
     private CandyMetadata zeroCopyPut(CandyKey dst, List<Part> parts, String contentType,
             Map<String, String> userMetadata, long createdAtMillis, ObjectAcl acl, ObjectEtag etag,
-            ObjectHeaders headers, List<LocatorExtension> extensions, String idempotencyToken,
+            ObjectHeaders headers, ObjectTags tags, List<LocatorExtension> extensions,
+            String idempotencyToken,
             java.util.function.Function<CandyLocator, RenameReceipt> receiptFactory,
             String renameToken, Runnable beforeCommit, CandyPrecondition precondition) {
         Validation.checkCandyKey(dst, config.sizeLimits());
         Map<String, String> metadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
         ObjectHeaders objectHeaders = ObjectHeaders.orEmpty(headers);
         objectHeaders.validate();
+        ObjectTags objectTags = ObjectTags.orEmpty(tags);
+        objectTags.validate();
         CandyMetadata cached = idempotentResult(idempotencyToken);
         if (cached != null) {
             return cached;
@@ -1410,7 +1822,7 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator dstLocator = new CandyLocator(stamp, LocatorType.PUT, contentType, metadata,
                     createdAtMillis > 0 ? createdAtMillis : clock.currentTimeMillis(),
                     List.copyOf(parts), acl == null ? ObjectAcl.NONE : acl, etag, objectHeaders,
-                    extensions);
+                    objectTags, extensions);
             Mutation mutation = new Mutation(dst, dstLocator);
             RenameReceipt receipt = receiptFactory == null ? null : receiptFactory.apply(dstLocator);
             if (receipt != null) {
@@ -1551,7 +1963,21 @@ public final class BoxEngine implements AutoCloseable {
         if (openSyrup >= 0) {
             referenced.add(openSyrup);
         }
+        referenced.addAll(stagingSyrupsLocked());
         return referenced;
+    }
+
+    /**
+     * The Syrups of staged writes: the idle lanes kept for the next one, then those of every open
+     * write (in that order, so a lane moving from the pool to a write is seen at least once).
+     * They are pinned like the open write Syrup, and every flush records them in the live set.
+     */
+    private java.util.Set<Long> stagingSyrupsLocked() {
+        java.util.Set<Long> syrups = syrupManager.idleLaneSyrupIds();
+        for (StagedWrite write : openStaged) {
+            syrups.addAll(write.stream.syrupIds());
+        }
+        return syrups;
     }
 
     /**
@@ -1623,6 +2049,37 @@ public final class BoxEngine implements AutoCloseable {
             CandyLocator current = resolveLiveLocked(key)
                     .orElseThrow(() -> new CandyNotFoundException(box.value(), key.value()));
             CandyLocator updated = current.withAcl(hlc.tick(), acl);
+            Mutation mutation = new Mutation(key, updated);
+            wal.append(mutation);
+            active.put(mutation);
+            maybeFlushLocked();
+            putCount.incrementAndGet();
+            return CandyMetadata.from(updated);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Metadata-only rewrite replacing the live Candy's tag set (S3 PutObjectTagging, and
+     * DeleteObjectTagging with {@link ObjectTags#EMPTY}). Like {@link #setCandyAcl} it appends a new
+     * locator with a fresh HLC over the same parts, keeping the ETag, the creation time (S3
+     * {@code Last-Modified}), the ACL, the metadata and every other locator field.
+     *
+     * @throws CandyNotFoundException if there is no live Candy at {@code key}
+     */
+    public CandyMetadata setCandyTags(CandyKey key, ObjectTags tags) {
+        Validation.checkCandyKey(key, config.sizeLimits());
+        ObjectTags newTags = ObjectTags.orEmpty(tags);
+        newTags.validate();
+        lock.writeLock().lock();
+        try {
+            rejectIfStalled();
+            CandyLocator current = resolveLiveLocked(key)
+                    .orElseThrow(() -> new CandyNotFoundException(box.value(), key.value()));
+            CandyLocator updated = current.withTags(hlc.tick(), newTags);
+            me.predatorray.candybox.common.serial.CandyLocatorSerializer.serialize(updated,
+                    config.sizeLimits().maxLocatorBytes());
             Mutation mutation = new Mutation(key, updated);
             wal.append(mutation);
             active.put(mutation);
@@ -2114,6 +2571,11 @@ public final class BoxEngine implements AutoCloseable {
         }
     }
 
+    /** Test hook: this engine's Syrup writer. */
+    SyrupManager syrupManagerForTest() {
+        return syrupManager;
+    }
+
     /** A consistent snapshot of the current LSM state (for compaction picking / inspection). */
     public ManifestState manifestState() {
         return manifest.current();
@@ -2131,6 +2593,15 @@ public final class BoxEngine implements AutoCloseable {
     public void close() {
         lock.writeLock().lock();
         try {
+            closed = true;
+            // Releasing a staged write waits (holding the write lock) for a chunk append that its
+            // writer, running outside the lock, may have in flight: at most one BookKeeper add,
+            // bounded by the add timeout. abortStaged waits the same way.
+            for (StagedWrite write : openStaged) {
+                write.markDone();
+                syrupManager.release(write.stream);
+            }
+            openStaged.clear();
             for (SSTableReader r : readers.values()) {
                 r.close();
             }
@@ -2345,6 +2816,7 @@ public final class BoxEngine implements AutoCloseable {
     private void flushLocked() {
         Memtable flushing = active;
         if (flushing.isEmpty()) {
+            recordSyrupsLocked();
             return;
         }
         L0Table table = writeL0(flushing);
@@ -2373,11 +2845,32 @@ public final class BoxEngine implements AutoCloseable {
     }
 
     /**
+     * A flush with nothing in the memtable still records the Syrups created since the last flush
+     * (including those of open staged writes and idle lanes) in the live set, with one fenced
+     * manifest edit, so a pre-handover flush leaves a successor able to reclaim them even if the
+     * writes holding them never finish.
+     */
+    private void recordSyrupsLocked() {
+        Set<Long> unrecorded = new LinkedHashSet<>(unflushedSyrups);
+        unrecorded.addAll(stagingSyrupsLocked());
+        unrecorded.removeAll(manifest.current().liveSyrups());
+        if (!unrecorded.isEmpty()) {
+            manifest.apply(ManifestEdit.builder().addedSyrups(unrecorded).build());
+            recomputeOrphanSyrupsLocked(clock.currentTimeMillis());
+        }
+        unflushedSyrups.clear();
+    }
+
+    /**
      * Writes {@code flushing} to an L0 SSTable, collecting the Syrups it references (plus those created
      * since the last flush, for live-Syrup tracking / GC) and its max HLC.
      */
     private L0Table writeL0(Memtable flushing) {
         Set<Long> syrups = new LinkedHashSet<>(unflushedSyrups);
+        // Staged writes still open (and idle lanes) join the live set now, not only when they end:
+        // if this owner stops before they do, a successor still knows these Syrups and reclaims
+        // whatever no committed write references. They stay pinned while open.
+        syrups.addAll(stagingSyrupsLocked());
         Hlc maxHlc = Hlc.MIN;
         Iterator<Mutation> scan = flushing.iterator();
         while (scan.hasNext()) {

@@ -72,3 +72,20 @@ teardown() {
   [[ "$output" == *"-Xmx2g"* ]]
   [[ "$output" == *"-XX:+UseZGC"* ]]
 }
+
+@test "candybox-standalone needs no config file and resolves the standalone main class" {
+  rm -f "$CANDYBOX_HOME/conf/candybox.properties"
+  run "$BIN_DIR/candybox-standalone"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"me.predatorray.candybox.standalone.CandyboxStandalone"* ]]
+  [[ "$output" == *"--add-opens java.base/sun.nio.ch=ALL-UNNAMED"* ]]
+  [[ "$output" != *"java.io.tmpdir"* ]]
+}
+
+@test "candybox-standalone puts its throwaway data under CANDYBOX_STANDALONE_DATA_DIR" {
+  export CANDYBOX_STANDALONE_DATA_DIR="$CANDYBOX_HOME/sa-data"
+  run "$BIN_DIR/candybox-standalone"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"-Djava.io.tmpdir=$CANDYBOX_HOME/sa-data"* ]]
+  [ -d "$CANDYBOX_HOME/sa-data" ]
+}

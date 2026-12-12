@@ -33,6 +33,7 @@ import me.predatorray.candybox.common.CandyKey;
 import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 import me.predatorray.candybox.common.Partitioning;
 import me.predatorray.candybox.common.SystemClock;
 import me.predatorray.candybox.common.Validation;
@@ -304,15 +305,29 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                          Map<String, String> userMetadata, ObjectHeaders headers,
                          String idempotencyToken, String owner, List<String> grants,
                          CandyPrecondition precondition) {
+        putCandy(box, key, data, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, owner, grants, precondition);
+    }
+
+    /**
+     * Conditional put also storing the object's tag set ({@code x-amz-tagging}). A put with tags
+     * uses a request body version that nodes predating object tags reject, so it fails rather than
+     * silently dropping them.
+     */
+    public void putCandy(String box, String key, byte[] data, String contentType,
+                         Map<String, String> userMetadata, ObjectHeaders headers, ObjectTags tags,
+                         String idempotencyToken, String owner, List<String> grants,
+                         CandyPrecondition precondition) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
         ObjectHeaders.orEmpty(headers).validate();
+        ObjectTags.orEmpty(tags).validate();
         Validation.checkCandySize(data.length, limits);
         expectOk(callKey(box, key, new Message.PutCandyRequest(BoxName.of(box).value(),
                 candyKey.value(), contentType, userMetadata == null ? Map.of() : userMetadata,
                 idempotencyToken, data, owner, grants == null ? List.of() : grants,
-                precondition, headers)));
+                precondition, headers, tags)));
     }
 
     /** Streaming put (buffers the stream in memory for now — TODO(phase-2): true streaming). */
@@ -446,6 +461,20 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         }
     }
 
+    /**
+     * Replaces one object's tag set (S3 PutObjectTagging; {@link ObjectTags#EMPTY} removes every
+     * tag, DeleteObjectTagging) without changing its bytes, ETag or creation time. A node that
+     * predates object tags does not know the request and drops the connection, so it fails.
+     */
+    public void setCandyTags(String box, String key, ObjectTags tags) {
+        ObjectTags.orEmpty(tags).validate();
+        Message response = callKey(box, key, new Message.SetCandyTagsRequest(
+                BoxName.of(box).value(), CandyKey.of(key).value(), tags));
+        if (!(response instanceof Message.OkResponse)) {
+            throw mapUnexpected(response, box, key);
+        }
+    }
+
     public void deleteCandy(String box, String key) {
         deleteCandy(box, key, CandyPrecondition.NONE);
     }
@@ -476,13 +505,26 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      */
     public String createMultipartUpload(String box, String key, String contentType,
                                         Map<String, String> userMetadata, ObjectHeaders headers) {
+        return createMultipartUpload(box, key, contentType, userMetadata, headers,
+                ObjectTags.EMPTY);
+    }
+
+    /**
+     * Initiates a multipart upload whose completed object is stored with {@code headers} and the
+     * tag set {@code tags}. With tags it uses a request body version that nodes predating object
+     * tags reject.
+     */
+    public String createMultipartUpload(String box, String key, String contentType,
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags) {
         CandyKey candyKey = CandyKey.of(key);
         Validation.checkCandyKey(candyKey, limits);
         Validation.checkUserMetadata(userMetadata, limits);
         ObjectHeaders.orEmpty(headers).validate();
+        ObjectTags.orEmpty(tags).validate();
         Message response = callKey(box, key, new Message.CreateMultipartUploadRequest(
                 BoxName.of(box).value(), candyKey.value(), contentType,
-                userMetadata == null ? Map.of() : userMetadata, headers));
+                userMetadata == null ? Map.of() : userMetadata, headers, tags));
         if (response instanceof Message.CreateMultipartUploadResponse cr) {
             return cr.uploadId();
         }
@@ -504,6 +546,177 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
             return new PartUploadInfo(partNumber, up.crc32c(), up.partLength(), up.md5Hex());
         }
         throw mapUnexpected(response, box, key);
+    }
+
+    // ---- streamed uploads (#248) ---------------------------------------------------------------
+
+    /** Bytes sent per streamed-upload append frame (capped by what fits in one frame). */
+    public static final int STREAM_CHUNK_BYTES = 4 << 20;
+    /**
+     * A streamed upload sends what it has after this long even if the frame is not full, so a slow
+     * source still reaches the node well within its idle timeout.
+     */
+    static final long STREAM_FLUSH_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    private static final String UNKNOWN_STREAM = "UnknownStream";
+
+    /**
+     * Streamed put: sends {@code data} to the key's owner in frames of at most
+     * {@link #STREAM_CHUNK_BYTES} (a stream begin, appends, a commit), so the object may be larger
+     * than one protocol frame and is never held in memory whole. The owner writes each append to
+     * Syrups as it arrives and publishes the Candy, evaluating {@code precondition}, only at the
+     * commit, which follows the end of {@code data}: a {@code RuntimeException} thrown while reading
+     * {@code data} (for example a failed checksum) aborts the upload and publishes nothing.
+     *
+     * <p>Needs nodes that support streamed uploads (0.2+); an older node drops the connection at
+     * the first stream frame, so the upload fails without writing anything. A stream lost to an
+     * ownership change, a node restart or the idle timeout fails with {@link NotOwnerException}
+     * (retriable by restarting the upload).
+     */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition) {
+        putCandyStream(box, key, data, contentType, userMetadata, idempotencyToken, owner, grants,
+                precondition, STREAM_CHUNK_BYTES);
+    }
+
+    /**
+     * {@link #putCandyStream(String, String, InputStream, String, Map, String, String, List,
+     * CandyPrecondition)} sending at most {@code chunkBytes} per frame, which must fit in the
+     * nodes' (and this client's) frame size less {@link Message#INLINE_DATA_OVERHEAD_BYTES}.
+     */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               int chunkBytes) {
+        putCandyStream(box, key, data, contentType, userMetadata, ObjectHeaders.EMPTY,
+                idempotencyToken, owner, grants, precondition, chunkBytes);
+    }
+
+    /** Streamed put also storing the standard object {@code headers} (see {@code putCandy}). */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers,
+                               String idempotencyToken, String owner, List<String> grants,
+                               CandyPrecondition precondition, int chunkBytes) {
+        putCandyStream(box, key, data, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                idempotencyToken, owner, grants, precondition, chunkBytes);
+    }
+
+    /**
+     * Streamed put also storing the object's tag set. With tags the stream's begin request uses a
+     * body version that nodes predating object tags reject.
+     */
+    public void putCandyStream(String box, String key, InputStream data, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers,
+                               ObjectTags tags, String idempotencyToken, String owner,
+                               List<String> grants, CandyPrecondition precondition,
+                               int chunkBytes) {
+        CandyKey candyKey = CandyKey.of(key);
+        Validation.checkCandyKey(candyKey, limits);
+        Validation.checkUserMetadata(userMetadata, limits);
+        ObjectHeaders.orEmpty(headers).validate();
+        ObjectTags.orEmpty(tags).validate();
+        Message response = stream(box, candyKey.value(), Message.StreamBeginRequest.put(
+                BoxName.of(box).value(), candyKey.value(), contentType, userMetadata, headers,
+                tags, idempotencyToken, owner, grants, precondition), data, chunkBytes);
+        expectOk(response);
+    }
+
+    /**
+     * Streamed {@link #uploadPart}: like {@link #putCandyStream}, for one part of a multipart
+     * upload, so a part may be larger than one protocol frame.
+     */
+    public PartUploadInfo uploadPartStream(String box, String key, String uploadId, int partNumber,
+                                           InputStream data) {
+        return uploadPartStream(box, key, uploadId, partNumber, data, STREAM_CHUNK_BYTES);
+    }
+
+    /** {@link #uploadPartStream(String, String, String, int, InputStream)} with a frame budget. */
+    public PartUploadInfo uploadPartStream(String box, String key, String uploadId, int partNumber,
+                                           InputStream data, int chunkBytes) {
+        CandyKey candyKey = CandyKey.of(key);
+        Validation.checkCandyKey(candyKey, limits);
+        Message response = stream(box, candyKey.value(), Message.StreamBeginRequest.part(
+                BoxName.of(box).value(), candyKey.value(), uploadId, partNumber), data, chunkBytes);
+        if (response instanceof Message.UploadPartResponse up) {
+            return new PartUploadInfo(partNumber, up.crc32c(), up.partLength(), up.md5Hex());
+        }
+        throw mapUnexpected(response, box, key);
+    }
+
+    /** Begins, appends and commits one stream; aborts it (best effort) on any failure. */
+    private Message stream(String box, String key, Message.StreamBeginRequest begin,
+                           InputStream data, int chunkBytes) {
+        if (chunkBytes < 1) {
+            throw new IllegalArgumentException("chunkBytes must be positive");
+        }
+        String boxName = begin.box();
+        int partition = partitionFor(box, key);
+        Message opened = callPartition(box, partition, begin);
+        if (!(opened instanceof Message.StreamBeginResponse started)) {
+            throw mapUnexpected(opened, box, key);
+        }
+        String streamId = started.streamId();
+        boolean committed = false;
+        try {
+            long offset = 0;
+            byte[] chunk;
+            while ((chunk = readChunk(data, chunkBytes, STREAM_FLUSH_NANOS)) != null) {
+                Message appended = callPartition(box, partition,
+                        new Message.StreamAppendRequest(boxName, key, streamId, offset, chunk));
+                if (!(appended instanceof Message.OkResponse)) {
+                    throw mapStreamFailure(appended, box, key);
+                }
+                offset += chunk.length;
+            }
+            committed = true; // a failed commit has already ended the stream on the node
+            Message done = callPartition(box, partition,
+                    new Message.StreamCommitRequest(boxName, key, streamId, offset));
+            if (done instanceof Message.ErrorResponse) {
+                throw mapStreamFailure(done, box, key);
+            }
+            return done;
+        } finally {
+            if (!committed) {
+                try {
+                    callPartition(box, partition,
+                            new Message.StreamAbortRequest(boxName, key, streamId));
+                } catch (RuntimeException ignored) {
+                    // The node also aborts streams that go idle.
+                }
+            }
+        }
+    }
+
+    private CandyboxException mapStreamFailure(Message response, String box, String key) {
+        if (response instanceof Message.ErrorResponse err && UNKNOWN_STREAM.equals(err.errorType())) {
+            return new NotOwnerException(err.message());
+        }
+        return mapUnexpected(response, box, key);
+    }
+
+    /**
+     * The next up to {@code max} bytes of {@code in}, or null at EOF; fewer once {@code flushNanos}
+     * have passed with some bytes read (a slow source).
+     */
+    static byte[] readChunk(InputStream in, int max, long flushNanos) {
+        byte[] buf = new byte[max];
+        int off = 0;
+        long deadline = System.nanoTime() + flushNanos;
+        try {
+            while (off < max && (off == 0 || System.nanoTime() - deadline < 0)) {
+                int r = in.read(buf, off, max - off);
+                if (r < 0) {
+                    break;
+                }
+                off += r;
+            }
+        } catch (IOException e) {
+            throw new StorageException("Failed reading the upload stream", e);
+        }
+        if (off == 0) {
+            return null;
+        }
+        return off == max ? buf : java.util.Arrays.copyOf(buf, off);
     }
 
     /**
@@ -726,17 +939,35 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                                String owner, List<String> grants, CandyPrecondition precondition,
                                CandyPrecondition sourcePrecondition, String contentType,
                                Map<String, String> userMetadata, ObjectHeaders headers) {
+        return copyCandy(box, srcKey, dstKey, idempotencyToken, owner, grants, precondition,
+                sourcePrecondition, contentType, userMetadata, headers, null);
+    }
+
+    /**
+     * Copy as above that also replaces the source's tag set with {@code tags} when non-null (S3
+     * {@code x-amz-tagging-directive: REPLACE}, independent of the metadata replacement); a null
+     * {@code tags} keeps the source's tags. A tag-replacing copy uses a request body version that
+     * nodes predating object tags reject, since such a node would keep the source's tags.
+     */
+    public CandyInfo copyCandy(String box, String srcKey, String dstKey, String idempotencyToken,
+                               String owner, List<String> grants, CandyPrecondition precondition,
+                               CandyPrecondition sourcePrecondition, String contentType,
+                               Map<String, String> userMetadata, ObjectHeaders headers,
+                               ObjectTags tags) {
         List<String> g = grants == null ? List.of() : grants;
         if (userMetadata != null) {
             Validation.checkUserMetadata(userMetadata, limits);
             ObjectHeaders.orEmpty(headers).validate();
+        }
+        if (tags != null) {
+            tags.validate();
         }
         Message.MetadataReplacement replacement = userMetadata == null ? null
                 : new Message.MetadataReplacement(contentType, userMetadata, headers);
         if (partitionFor(box, srcKey) == partitionFor(box, dstKey)) {
             return copyOrRename(box, srcKey, new Message.CopyCandyRequest(BoxName.of(box).value(),
                     CandyKey.of(srcKey).value(), CandyKey.of(dstKey).value(), idempotencyToken,
-                    owner, g, precondition, sourcePrecondition, replacement));
+                    owner, g, precondition, sourcePrecondition, replacement, tags));
         }
         // Cross-partition zero-copy: the source owner stashes its locator, the destination owner
         // points the new key at the same segments.
@@ -745,7 +976,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
                         CandyKey.of(srcKey).value(), sourcePrecondition));
         return zeroCopyPut(box, dstKey, new Message.ZeroCopyPutRequest(BoxName.of(box).value(),
                 CandyKey.of(dstKey).value(), partitionFor(box, srcKey), loc.relayToken(), owner, g,
-                idempotencyToken, precondition, replacement));
+                idempotencyToken, precondition, replacement, tags));
     }
 
     /**
@@ -973,13 +1204,22 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
      * ({@code > 1} only for a multipart Candy or a zero-copy copy/rename of one). {@code etag} is
      * the stored S3 ETag, or {@code null} for a Candy written before ETags were stored (or served
      * by a node that predates them). {@code headers} are the stored standard object headers (none
-     * from a node that predates them).
+     * from a node that predates them), and {@code tags} its tag set (none from such a node).
      */
     public record CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
                             int crc32c, long createdAtMillis, int partCount, ObjectEtag etag,
-                            ObjectHeaders headers) {
+                            ObjectHeaders headers, ObjectTags tags) {
         public CandyInfo {
             headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
+        }
+
+        /** Metadata without object tags. */
+        public CandyInfo(long contentLength, String contentType, Map<String, String> userMetadata,
+                         int crc32c, long createdAtMillis, int partCount, ObjectEtag etag,
+                         ObjectHeaders headers) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, etag,
+                    headers, ObjectTags.EMPTY);
         }
 
         /** Metadata without stored object headers. */
@@ -992,7 +1232,7 @@ public final class CandyboxClient implements BoxClient, AutoCloseable {
         static CandyInfo of(Message.HeadCandyResponse head) {
             return new CandyInfo(head.contentLength(), head.contentType(), head.userMetadata(),
                     head.crc32c(), head.createdAtMillis(), head.partCount(), head.etag(),
-                    head.headers());
+                    head.headers(), head.tags());
         }
 
         /** Single-part metadata (part count {@code 1}). */

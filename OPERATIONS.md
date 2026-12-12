@@ -43,7 +43,8 @@ All knobs are configurable; pick defaults unless a workload demands otherwise.
 | `bloomBitsPerKey` | 10 | SSTable bloom filter sizing (~1% FPR). |
 | `memtableFlushThresholdBytes` | 4 MiB | Memtable size that triggers a flush to an L0 SSTable. |
 | `syrupRolloverBytes` | 1 GiB | Open Syrup size before rolling to a fresh one. |
-| `maxFrameSizeBytes` | 16 MiB + 64 KiB | Protocol frame cap; oversized/malformed frames are rejected pre-allocation. 64 KiB is reserved for metadata, so the largest single PUT / part / GET frame carries 16 MiB of data. |
+| `syrupDedicatedThresholdBytes` (`syrup.dedicated.threshold.bytes`) | 4 MiB | A buffered (single-frame) PUT or part body larger than this is written outside the partition write lock: its BookKeeper appends, CRC32C and MD5 no longer block the partition's other requests, and the lock is held only for the commit. Such writes go to *lane* Syrups that each write holds exclusively and that are then reused (at most 4 idle lanes per partition, each rolled at `syrupRolloverBytes`), so the ledger count still grows with bytes written, not with object count: per partition, expect one open shared Syrup, up to 4 idle lanes, and one lane per large write in flight. Smaller bodies keep sharing the open Syrup under the lock. `0` (or negative) disables the dedicated path. Env `CANDYBOX_SYRUP_DEDICATED_THRESHOLD_BYTES`. |
+| `maxFrameSizeBytes` | 16 MiB + 64 KiB | Protocol frame cap; oversized/malformed frames are rejected pre-allocation. 64 KiB is reserved for metadata, so the largest single-frame PUT / part / GET carries 16 MiB of data. Larger S3 PUT and part bodies are streamed across frames. |
 | `ownershipLeaseTtlMillis` | 10 s | Partition ownership lease TTL; must be renewed within it. |
 | `leaseRenewIntervalMillis` | 3 s | Lease heartbeat interval; `0` disables the background heartbeat. |
 | `routerCacheTtlMillis` | 5 s | Client partition→owner routing-cache TTL. |
@@ -158,11 +159,19 @@ SDK v1 `getObject`, ETag-comparing sync tools) still fails for them. CopyObject,
 key with `x-amz-metadata-directive: REPLACE`, keeps that ETag because it does not reread the bytes;
 rewrite such an object with a PUT (or a multipart upload) to give it an MD5 ETag.
 
-Computing the MD5 costs CPU on the partition owner while it writes object bytes, inside the
-partition's write lock: roughly 600 MiB/s per core (measured with the JDK `MessageDigest` on a 16 MiB
-buffer), so about 27 ms for a 16 MiB PUT, on top of the BookKeeper appends. The S3 gateway also
-hashes a single PUT once for its ETag, reusing the `Content-MD5` check's digest when the client sent
-one. There is no switch to disable MD5 ETags.
+Computing the MD5 costs CPU on the partition owner while it writes object bytes: roughly
+600 MiB/s per core (measured with the JDK `MessageDigest` on a 16 MiB buffer), so about 27 ms for a
+16 MiB PUT, on top of the BookKeeper appends. For a PUT or part body larger than
+`syrup.dedicated.threshold.bytes` (4 MiB by default) and for every streamed upload, that work runs
+outside the partition write lock, so it delays only the request itself; the lock is held just for
+the commit (precondition check, HLC stamp, WAL append or manifest edit). Smaller bodies are still
+hashed under the lock, which costs at most a few milliseconds each. The S3 gateway also hashes a
+single PUT once for its ETag, reusing the `Content-MD5` check's digest when the client sent one.
+There is no switch to disable MD5 ETags.
+
+`PutLockHoldBenchmark` (in `candybox-lsm` tests; run it with `-Dcandybox.bench=true`, see its
+Javadoc) measures how long a small PUT waits behind 16 MiB PUTs or parts on the same partition,
+with the dedicated path on and off.
 
 S3 CopyObject with `x-amz-metadata-directive: REPLACE` sends copy requests with body version 4,
 which older nodes reject. Upgrade every node before the gateways (or native clients) that issue
@@ -193,8 +202,23 @@ version: 9" (no data is lost, and an upgraded node recovers the partition). To r
    again. Partitions that never logged a v9 edit can skip this step.
 4. Roll the nodes back.
 
-Manifest records use format v8 (v9 only for edits adding a multipart upload with object headers);
-upgraded readers still accept v2–v8. Binaries older than the
+S3 object tags (#250: Get/Put/DeleteObjectTagging, `x-amz-tagging` on PutObject,
+CreateMultipartUpload and CopyObject with `x-amz-tagging-directive`) are stored the same way, in
+another non-critical `CandyLocator` v4 field, so they need no stopped-cluster upgrade either: an
+older node keeps the tags unchanged on every rewrite and serves the object without them. Upgrade
+every node before the gateways. An upgraded gateway sends PUTs (buffered or streamed) and
+CreateMultipartUploads carrying tags, and CopyObjects with `x-amz-tagging-directive: REPLACE`, with request body version 6, and
+Put/DeleteObjectTagging as a new request type; an older node rejects the former with an error and
+drops the connection on the latter, so tags are never silently lost. Against an older node,
+GetObjectTagging answers an empty tag set and GET/HEAD omit `x-amz-tagging-count`. Tag limits
+are S3's and fixed: 10 tags per object, keys of 1–128 and values of up to 256 characters (the
+gateway answers `400 InvalidTag`). A multipart upload created with tags is recorded in manifest
+format v10, which binaries that predate tags cannot recover ("Unsupported ManifestEdit version:
+10"); roll back with the steps above, completing or aborting uploads created with tags (or
+headers) in step 2.
+
+Manifest records use format v8 (v9 for edits adding a multipart upload with object headers, v10
+with object tags); upgraded readers still accept v2–v10. Binaries older than the
 receipt release cannot recover v7 or v8 records, and binaries older than MD5 ETags cannot recover v8
 records; neither can roll back a partition after an upgraded writer has owned it. Follow the
 coordinated upgrade below rather than assigning new-format partitions to older readers.
@@ -366,6 +390,49 @@ tls.ca.path=/etc/candybox/tls/ca.crt
 The CLI takes the same via `--user/--password-file/--mechanism/--tls/--tls-ca` or
 `CANDYBOX_AUTH_*`/`CANDYBOX_TLS*` env vars.
 
+### S3 clients → gateway (SigV4 region)
+
+With `s3.auth.enabled=true` the gateway verifies AWS Signature Version 4, and by default (like AWS)
+it rejects a request whose credential scope names a region other than `s3.region` (default
+`us-east-1`) with `400 AuthorizationHeaderMalformed`. S3-compatible servers such as MinIO,
+SeaweedFS and RustFS accept any region, and some clients and test fixtures rely on that, sometimes
+signing with several regions against one endpoint. For those deployments set
+`s3.auth.any-region=true` (env `CANDYBOX_S3_AUTH_ANY_REGION=true`; default `false`):
+
+```properties
+s3.auth.enabled=true
+s3.auth.any-region=true   # accept SigV4 scopes for any region; s3.region stays the ?location answer
+```
+
+The option only removes the region equality check, and it applies to every SigV4 scope the
+gateway verifies: S3 requests, requests made with STS temporary credentials
+(`x-amz-security-token`), and the STS endpoint itself (see S3 temporary credentials below).
+Header-signed, presigned and `aws-chunked` signed-streaming requests (including uploads streamed
+beyond one frame) are still verified with a signing key derived from the region in the request's own
+credential scope, so a signature made for a different region or with a wrong secret still fails with
+`403 SignatureDoesNotMatch`, and the scope's service must still match the endpoint (`s3`, or `sts` on
+the STS endpoint). `GetBucketLocation` keeps returning `s3.region`. Keep the strict default
+for AWS-faithful deployments; the option is meant for development, testing and S3-compatible setups.
+An empty scope region is always rejected with `400 AuthorizationHeaderMalformed`.
+
+Set the flag identically on every gateway behind one endpoint: during a rolling change, or with mixed
+values, a client signing for another region gets `400 AuthorizationHeaderMalformed` only from the
+strict instances. Gateways are stateless and the flag persists nothing, so rolling back is just
+unsetting it (or setting `false`) and restarting each gateway, which restores the strict AWS
+behavior with no data impact. With `s3.auth.enabled=false` the flag has no effect (logged at INFO).
+
+**Credential-scope date.** Whatever `s3.auth.any-region` is set to, the date in the credential
+scope (`yyyyMMdd`) must equal the date of the request timestamp, as on AWS. The timestamp is
+`x-amz-date` (or, when that header is absent, `Date`) on header-signed requests and `X-Amz-Date` on
+presigned URLs, and must be ISO-8601 basic UTC (`yyyyMMdd'T'HHmmss'Z'`): an RFC 1123 `Date` or an
+out-of-range value such as `T240000Z` is rejected with `400 InvalidRequest`. A mismatched scope date
+is rejected before the signature is checked: header-signed requests (and so signed-streaming
+uploads) get `400 AuthorizationHeaderMalformed`, presigned URLs get
+`400 AuthorizationQueryParametersError`, both with "Invalid credential date. Date is not the same as
+X-Amz-Date.", and the STS endpoint answers `SignatureDoesNotMatch` (with HTTP 400, like its
+scope-region error). Session-token requests are checked the same way. Correct SigV4 signers always
+sign with the request's own date, so only a client clock or signing bug triggers it.
+
 ### Authorization (ACLs)
 
 Data and ACL requests are authorized against the caller's principal (`User:alice`, `Gateway:s3-gw`, ...).
@@ -420,6 +487,86 @@ Changing grants and deleting then re-creating a bucket are both subject to these
 avoids them. Deleting and re-creating has one extra effect: the previous owner's access can
 briefly extend to the new bucket of the same name.
 
+### S3 temporary credentials (STS)
+
+With SigV4 enabled (`s3.auth.enabled=true`, access keys as `s3.key.<id>.secret` /
+`s3.key.<id>.principal` in `auth.credentials.file`), the gateway can also issue and accept
+temporary credentials, the way MinIO serves STS on its S3 port:
+
+```properties
+# gateway properties
+s3.sts.enabled=true                    # default false; requires s3.auth.enabled=true
+s3.sts.max-duration-seconds=43200      # DurationSeconds cap, 900..129600 (default 12 h)
+
+# credentials file (the same file on every gateway replica)
+s3.sts.key.k1=<base64 of >= 32 random bytes, e.g. `openssl rand -base64 32`>
+s3.sts.active-key=k1                   # set it explicitly; required once several keys exist
+```
+
+Env overrides follow the usual rule (`CANDYBOX_S3_STS_ENABLED`, `CANDYBOX_S3_STS_MAX_DURATION_SECONDS`).
+The gateway refuses to start with `s3.sts.enabled=true` unless authentication is on and an active
+key is configured. The `s3.sts.*` entries are validated separately from the rest of the file. An
+invalid section is logged at WARN and counted in `candybox_s3_gateway_credential_load_errors_total`
+on the gateway's `/metrics`. Examples are bad base64, a key shorter than 32 bytes, an undefined
+`s3.sts.active-key`, or several keys with no active key. The gateway then keeps the session-token
+keys it last loaded (none at startup), while SASL users and `s3.key.*` changes in the same file
+still apply. A failed reload of the whole file increments the same counter.
+
+- **Endpoint.** `POST /` with a form body, SigV4-signed with credential scope service `sts`
+  (what the AWS SDK STS clients send) and the region `s3.region`, or any region with
+  `s3.auth.any-region=true` (see above). `AssumeRole` and `GetSessionToken` are supported; they return
+  `AccessKeyId` (`ASIA…`), `SecretAccessKey`, `SessionToken` and `Expiration`. `DurationSeconds`
+  must be between 900 and `s3.sts.max-duration-seconds` (default 3600).
+  `AssumeRoleWithWebIdentity`, `AssumeRoleWithSAML`, `GetCallerIdentity` and the other actions
+  return `InvalidAction`.
+- **Identity.** A session acts as exactly the principal of the long-term key that requested it.
+  `RoleArn` and `RoleSessionName` are validated and echoed but grant nothing (there are no role
+  mappings). Session policies (`Policy`, `PolicyArns`) and MFA parameters are rejected with
+  `InvalidParameterValue` rather than ignored. Session credentials cannot call STS themselves, so a
+  session cannot extend itself.
+- **Use.** Clients send the token as `x-amz-security-token` (header-signed requests, including
+  streamed uploads) or `X-Amz-Security-Token` (presigned URLs). A token sent as a header must be
+  listed in `SignedHeaders`, which the AWS SDKs always do; otherwise the request is `403 AccessDenied`. A token that is malformed, altered,
+  sealed under an unknown key, or paired with another access key is `400 InvalidToken`; an expired
+  one is `400 ExpiredToken`.
+- **No shared state.** The token is the credential itself, encrypted and authenticated with
+  AES-256-GCM under the active key; any replica with the same credentials file verifies it, and
+  nothing is stored in ZooKeeper or BookKeeper.
+- **Revocation.** Sessions end at their expiration. The following revoke every session derived
+  from a parent `s3.key.<id>` as soon as the credentials file reloads (about a second):
+  - deleting the parent key;
+  - changing its principal;
+  - rotating its secret in place (same access key id, new `secret`). The token seals a keyed
+    fingerprint of the parent secret, compared in constant time.
+
+  Restoring the exact previous entry restores the parent's unexpired sessions. Removing an
+  `s3.sts.key.<id>` revokes every session sealed under it. There is no per-session revocation list.
+  If a long-term secret leaks, rotate or delete it: either one ends every session minted with it.
+- **Key rotation.**
+  1. Pin the current key explicitly (`s3.sts.active-key=k1`) on every replica.
+  2. Add `s3.sts.key.k2` everywhere.
+  3. Set `s3.sts.active-key=k2` everywhere.
+  4. Remove `k1` once `s3.sts.max-duration-seconds` has passed.
+
+  When a key is added without `s3.sts.active-key`, the previously active key stays active, so
+  issuance does not stop mid-rotation. Each token uses a random 96-bit AES-GCM nonce, so a single
+  key must seal far fewer than 2^32 tokens. Rotate the active key periodically, for example
+  monthly, which keeps every key well inside that bound. Keep the credentials file as protected as
+  the S3 secrets in it.
+- **Transport.** The STS response carries a secret key, so serve the gateway over TLS
+  (`tls.enabled=true`) or behind a TLS-terminating load balancer.
+- **Upgrade order.**
+  - Upgrade every gateway replica before enabling STS. An older gateway does not understand session
+    tokens and answers `InvalidAccessKeyId`.
+  - Enable STS, with the same keys, on every replica before handing out tokens. A replica with STS
+    off answers `400 InvalidToken` for any session token.
+  - Behaviour change, even with STS off (the default): a request signed with a long-term key that
+    also carries `x-amz-security-token` now fails with `400 InvalidToken`. Older gateways ignored
+    the header. Clients that leave a stale `AWS_SESSION_TOKEN` in their environment must drop it.
+  - Turning STS off, or rolling back, invalidates all outstanding sessions.
+- Session tokens, secrets and key material are never logged; the gateway logs only the issued
+  access key id, principal, parent key id and expiration.
+
 ### Candybox → ZooKeeper
 
 ```properties
@@ -472,15 +619,100 @@ Kubernetes probes them directly.
 shared secret among the candybox nodes — keep it secret, but do not mistake it for user
 authentication.
 
+## Standalone dev/test mode
+
+**For development and CI only; never use it for data you need.** `candybox-standalone`
+(`bin/candybox-standalone` in the distribution, and the default command of the
+`zetaplusae/candybox:<tag>-standalone` image) runs a whole cluster in one JVM, like `minio server`:
+an embedded ZooKeeper, in-process BookKeeper bookies (`LocalBookKeeperCluster`), one storage node
+and the SigV4 S3 gateway. It is meant as a drop-in S3 endpoint for test suites (Testcontainers,
+GitHub Actions `services:`, a pytest fixture that spawns a binary).
+
+- **Throwaway data.** Bookie and ZooKeeper data go to fresh directories under
+  `CANDYBOX_STANDALONE_DATA_DIR` (the JVM temp directory when unset; `/opt/candybox/data` in the
+  image), are not fsynced (`journalSyncData=false`), and are deleted on a clean shutdown. Every start
+  is an empty cluster; there is no persistence across restarts. Mount a tmpfs there to keep the
+  data in memory (`--tmpfs /opt/candybox/data:uid=10001,gid=10001`).
+- **No redundancy.** One bookie by default, so every ledger uses quorum 1/1/1; with
+  `CANDYBOX_STANDALONE_BOOKIES=N` ledgers use `N/N/majority`, all in the same process. One node, no
+  failover.
+- **Startup order.** BookKeeper/ZooKeeper, the node, the initial buckets, then the gateway, so
+  `GET :9712/readyz` answering 200 means the initial buckets exist. The image's `HEALTHCHECK` probes
+  `/readyz`. Startup takes a few seconds (well under Testcontainers' 60 s default).
+- **Ports and exposure.** S3 on `9711` and gateway health/metrics on `9712` (the only ones the
+  image exposes). The binary binds S3 to `127.0.0.1` by default; the image sets
+  `CANDYBOX_S3_BIND=0.0.0.0:9711`. The node (`9709`) listens on loopback only, but its health
+  server (`9710`), the embedded **ZooKeeper (`2181`) and the bookies (free ports) listen on all
+  interfaces without authentication**. Inside a container that is contained; when you run the
+  binary on a shared host, firewall those ports and move them if they clash. The launcher logs a
+  warning while the well-known default secret is in use.
+- **Stale data after a kill.** Data is deleted only on a clean shutdown (SIGTERM, Ctrl-C). A
+  `kill -9` leaves its `zookeeper*`, `bookie*` and `localbookkeeper*` directories behind under the
+  data directory; give each run its own `CANDYBOX_STANDALONE_DATA_DIR` and delete it afterwards.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CANDYBOX_S3_ACCESS_KEY` / `CANDYBOX_S3_SECRET_KEY` | `candybox` / `candyboxsecret` | The S3 credentials; the key maps to principal `User:<access key>`. |
+| `CANDYBOX_S3_INITIAL_BUCKETS` | _(none)_ | Comma-separated buckets created before readiness, owned by the access key's principal (like SeaweedFS's `-bucket`). |
+| `CANDYBOX_S3_REGION` | `us-east-1` | The region the gateway reports (for example for `?location`). |
+| `CANDYBOX_S3_AUTH_ANY_REGION` | `true` | Accept SigV4 requests signed for any region, as test fixtures often sign with their own default. Set `false` to require `CANDYBOX_S3_REGION`. (The gateway's own default is `false`.) |
+| `CANDYBOX_S3_AUTH_ENABLED` | `true` | Set `false` for an unauthenticated gateway. |
+| `CANDYBOX_AUTH_CREDENTIALS_FILE` | _(generated)_ | Use your own credentials file (several `s3.key.*` accounts) instead of the generated one. `CANDYBOX_S3_ACCESS_KEY` then only names the owner of the initial buckets and must be in the file. |
+| `CANDYBOX_S3_BIND` | `127.0.0.1:9711` (`0.0.0.0:9711` in the image) | The S3 listener. |
+| `CANDYBOX_STANDALONE_DATA_DIR` | JVM temp dir | Where the throwaway data lives (`/opt/candybox/data` in the image). |
+| `CANDYBOX_STANDALONE_BOOKIES` | `1` | In-process bookies. |
+| `CANDYBOX_STANDALONE_ZK_PORT` / `_NODE_PORT` / `_NODE_HEALTH_PORT` / `_S3_HEALTH_PORT` | `2181` / `9709` / `9710` / `9712` | Internal ports. |
+| `CANDYBOX_HEAP_OPTS` | `-Xms128m -Xmx512m` in the image | JVM heap for the single process. |
+
+Other gateway and node keys keep their usual `CANDYBOX_*` overrides (for example
+`CANDYBOX_PARTITIONS_PER_BOX_DEFAULT` or `CANDYBOX_MULTIPART_MIN_PART_BYTES`), except the addresses, ports
+and ZooKeeper/BookKeeper locations, which the launcher always wires itself. Unlike a regular gateway,
+the standalone launcher enables `s3.auth.any-region` by default (the signature itself is still
+verified); set `CANDYBOX_S3_AUTH_ANY_REGION=false` to get the production behaviour. The
+streamed-upload limits keep their defaults (`CANDYBOX_S3_STREAMED_UPLOADS_MAX=64` on the gateway,
+`CANDYBOX_STREAMED_UPLOADS_MAX_OPEN=256` on the node); each running streamed upload (a body over
+16 MiB) holds about 5 MiB of gateway heap, so with the image's 512 MiB heap lower
+`CANDYBOX_S3_STREAMED_UPLOADS_MAX` if a test runs many large uploads at once.
+
 ## Known limitations / deferred work
 
-- **Streaming on the wire (Phase 2.5):** a protocol PUT or GET carries the whole object in one
-  frame (≤ `max.frame.size.bytes`); a larger GET is refused unread with `LimitExceededException`.
-  The S3 gateway serves larger objects (created by multipart upload) by streaming frame-sized range
-  reads, and rejects single PUTs / parts over the frame with `EntityTooLarge`. With the default
-  frame a part may be at most 16 MiB: minio-go / `mc` defaults fit, but clients with larger parts
-  must lower them (e.g. Hadoop S3A `fs.s3a.multipart.size=16M`) or raise `max.frame.size.bytes`
-  on nodes and gateway alike.
+- **Streaming on the wire:** a native protocol GET carries the whole object in one frame
+  (≤ `max.frame.size.bytes`); a larger GET is refused unread with `LimitExceededException`, and the
+  S3 gateway serves larger objects by streaming frame-sized range reads. Uploads are streamed
+  (#248): an S3 PutObject or UploadPart body up to `s3.max-object-bytes` (default 5 GiB) is accepted,
+  and one larger than a frame is forwarded to the key's owner in 4 MiB appends while it is
+  verified, instead of being held in memory. Each such upload holds about 1 MiB of socket buffer
+  plus one 4 MiB append on the gateway, and one 1 MiB chunk on the node; a node keeps at most
+  `streamed.uploads.max.open` (default 256, env `CANDYBOX_STREAMED_UPLOADS_MAX_OPEN`) open streams
+  (more get `503 SlowDown`) and aborts one idle for `streamed.uploads.idle.timeout.millis`
+  (default 300000, 5 minutes; env `CANDYBOX_STREAMED_UPLOADS_IDLE_TIMEOUT_MILLIS`). Keep the
+  node's idle timeout above the gateway's body idle timeout (a gateway logs a WARN at startup when
+  its timeout is not below the nodes' 300 s default). The node's `/metrics` exports `candybox_upload_streams_open`,
+  `candybox_upload_streams_opened_total`, `candybox_upload_streams_expired_total` and
+  `candybox_upload_streams_refused_total`. Each streamed write uses a Syrup ledger of its own, so a
+  multipart upload of large parts creates about one ledger per part (as many as its Syrup
+  rollovers). **Gateway threads (#276):** a streamed upload reads its body at the client's pace,
+  so each runs on a thread of its own rather than on the `s3.worker-threads` pool; slow or stalled
+  uploads therefore never delay other connections' GETs, HEADs or small PUTs. A gateway runs at
+  most `s3.streamed-uploads.max` (default 64, env `CANDYBOX_S3_STREAMED_UPLOADS_MAX`) at once;
+  one more gets `503 SlowDown` (with `Retry-After: 1`) before its body is read, and the connection
+  closes after draining at most 4 MiB of it. Size the cap so that cap × gateways stays below the
+  nodes' `streamed.uploads.max.open`, and so that about 5 MiB of memory per upload fits the
+  gateway's heap. The gateway's `/metrics` exports `candybox_s3_streamed_uploads_active`,
+  `candybox_s3_streamed_uploads_max`, `candybox_s3_streamed_uploads_started_total` and
+  `candybox_s3_streamed_uploads_rejected_total`; a rising rejected count means the cap (or the
+  client concurrency) needs attention. A client that sends no body bytes for
+  `s3.streamed-uploads.idle-timeout-ms` (default 120000, env
+  `CANDYBOX_S3_STREAMED_UPLOADS_IDLE_TIMEOUT_MS`) gets `400 RequestTimeout`; there is no
+  minimum-throughput limit, so a client trickling bytes holds its upload slot until it finishes.
+  A malformed chunked body gets `400 InvalidRequest` and the connection closes. An upload in flight during a partition handover
+  or node restart fails with `503 ServiceUnavailable`, and the client retries it. A signed upload
+  over one frame must send `x-amz-content-sha256` (the AWS SDKs do), and a checksum trailer must
+  be declared in `x-amz-trailer`. **Upgrade order:** upgrade every node before any gateway. An
+  older node drops the connection on the streaming opcodes, so a large upload through a new
+  gateway fails with a retriable `503 ServiceUnavailable` (nothing is published) until the key's
+  owner is upgraded; uploads that
+  fit in one frame are unaffected. Rolling the gateway back restores the one-frame limit.
 - **No server-side encryption (S3 gateway):** data is stored unencrypted, and the gateway rejects
   SSE requests instead of ignoring them. SSE-S3 / SSE-KMS headers on PutObject, CopyObject and
   CreateMultipartUpload return `501 NotImplemented`. SSE-C headers, an unknown algorithm, or KMS

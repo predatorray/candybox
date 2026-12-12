@@ -28,8 +28,17 @@ enum S3ErrorCode {
             "The request signature we calculated does not match the signature you provided."),
     REQUEST_TIME_TOO_SKEWED(403, "RequestTimeTooSkewed",
             "The difference between the request time and the server's time is too large."),
+    INVALID_TOKEN(400, "InvalidToken", "The provided token is malformed or otherwise invalid."),
+    EXPIRED_TOKEN(400, "ExpiredToken", "The provided token has expired."),
     AUTHORIZATION_REGION_MISMATCH(400, "AuthorizationHeaderMalformed",
             "The authorization header is malformed; the region is wrong."),
+    /** Header-signed request whose credential-scope date is not the date of x-amz-date. */
+    AUTHORIZATION_DATE_MISMATCH(400, "AuthorizationHeaderMalformed",
+            "The authorization header is malformed; Invalid credential date. "
+                    + "Date is not the same as X-Amz-Date."),
+    /** Presigned request whose credential-scope date is not the date of X-Amz-Date. */
+    PRESIGNED_DATE_MISMATCH(400, "AuthorizationQueryParametersError",
+            "Invalid credential date. Date is not the same as X-Amz-Date."),
     X_AMZ_CONTENT_SHA256_MISMATCH(400, "XAmzContentSHA256Mismatch",
             "The provided 'x-amz-content-sha256' header does not match what was computed."),
     NO_SUCH_KEY(404, "NoSuchKey", "The specified key does not exist."),
@@ -42,6 +51,10 @@ enum S3ErrorCode {
     INVALID_PART(400, "InvalidPart",
             "One or more of the specified parts could not be found or the ETag did not match."),
     INVALID_REQUEST(400, "InvalidRequest", "Invalid Request."),
+    INCOMPLETE_BODY(400, "IncompleteBody",
+            "You did not provide the number of bytes specified by the Content-Length HTTP header."),
+    REQUEST_TIMEOUT(400, "RequestTimeout", "Your socket connection to the server was not read "
+            + "from or written to within the timeout period."),
     BAD_DIGEST(400, "BadDigest", "The Content-MD5 or checksum value you specified did not match what we received."),
     INVALID_DIGEST(400, "InvalidDigest", "The Content-MD5 you specified was invalid."),
     KEY_TOO_LONG(400, "KeyTooLongError", "Your key is too long."),
@@ -51,6 +64,7 @@ enum S3ErrorCode {
     PRECONDITION_FAILED(412, "PreconditionFailed",
             "At least one of the pre-conditions you specified did not hold"),
     INVALID_RANGE(416, "InvalidRange", "The requested range is not satisfiable."),
+    INVALID_TAG(400, "InvalidTag", "The tag provided was not a valid tag."),
     MALFORMED_XML(400, "MalformedXML", "The XML you provided was not well-formed or did not validate."),
     METHOD_NOT_ALLOWED(405, "MethodNotAllowed", "The specified method is not allowed against this resource."),
     NOT_IMPLEMENTED(501, "NotImplemented", "A header or operation you provided is not implemented."),

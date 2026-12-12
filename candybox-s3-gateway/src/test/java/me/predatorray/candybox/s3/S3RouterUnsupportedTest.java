@@ -94,7 +94,9 @@ class S3RouterUnsupportedTest {
             "PUT acl", S3Action.PUT_OBJECT_ACL, "GET acl", S3Action.GET_OBJECT_ACL,
             "GET uploadid", S3Action.LIST_PARTS, "DELETE uploadid", S3Action.ABORT_MULTIPART_UPLOAD,
             "POST uploads", S3Action.CREATE_MULTIPART_UPLOAD,
-            "POST uploadid", S3Action.COMPLETE_MULTIPART_UPLOAD);
+            "POST uploadid", S3Action.COMPLETE_MULTIPART_UPLOAD,
+            "GET tagging", S3Action.GET_OBJECT_TAGGING, "PUT tagging", S3Action.PUT_OBJECT_TAGGING,
+            "DELETE tagging", S3Action.DELETE_OBJECT_TAGGING);
 
     static Stream<Arguments> everySubresourceAndMethod() {
         List<Arguments> args = new ArrayList<>();
@@ -139,6 +141,22 @@ class S3RouterUnsupportedTest {
         assertThat(S3Router.route("PUT", "photos", "k", Set.of("partnumber", "uploadid", "tagging")))
                 .isEqualTo(S3Action.UNSUPPORTED);
         assertThat(S3Router.route("GET", "photos", "k", Set.of("partnumber", "uploadid")))
+                .isEqualTo(S3Action.UNSUPPORTED);
+    }
+
+    @Test
+    void objectTaggingRoutesOnlyTheExactSubresource() {
+        // Bucket tagging stays unsupported, and tagging combined with another subresource (a
+        // versioned tagging request) never reaches the current version's tags.
+        assertThat(S3Router.route("PUT", "photos", null, Set.of("tagging")))
+                .isEqualTo(S3Action.UNSUPPORTED);
+        assertThat(S3Router.route("GET", "photos", "k", Set.of("tagging", "versionid")))
+                .isEqualTo(S3Action.UNSUPPORTED);
+        assertThat(S3Router.route("DELETE", "photos", "k", Set.of("tagging", "versionid")))
+                .isEqualTo(S3Action.UNSUPPORTED);
+        assertThat(S3Router.route("HEAD", "photos", "k", Set.of("tagging")))
+                .isEqualTo(S3Action.UNSUPPORTED);
+        assertThat(S3Router.route("POST", "photos", "k", Set.of("tagging")))
                 .isEqualTo(S3Action.UNSUPPORTED);
     }
 

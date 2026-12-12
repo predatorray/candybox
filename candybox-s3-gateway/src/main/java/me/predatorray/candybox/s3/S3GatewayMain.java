@@ -89,12 +89,23 @@ public final class S3GatewayMain {
         LOG.info("Candybox S3 gateway stopped");
     }
 
-    /** Starts the gateway without a shutdown hook or blocking the caller. */
-    static RunningServer start(S3GatewayConfig config) {
+    /**
+     * Starts the gateway without a shutdown hook or blocking the caller.
+     *
+     * <p><b>Internal API:</b> public only for the {@code candybox-standalone} launcher. No
+     * compatibility is promised across releases.
+     */
+    public static RunningServer start(S3GatewayConfig config) {
         SecurityConfig security = config.security();
         LOG.info("Starting Candybox S3 gateway (bind={}:{}, zk={}, region={}, node-tls={}, node-auth={})",
                 config.bindHost(), config.bindPort(), config.zookeeperConnect(), config.region(),
                 security.tlsEnabled(), security.clientUsername() != null);
+        if (config.s3AuthEnabled() && config.s3AuthAnyRegion()) {
+            LOG.warn("s3.auth.any-region=true: accepting SigV4 requests signed for any region "
+                    + "(not only {})", config.region());
+        } else if (config.s3AuthAnyRegion()) {
+            LOG.info("s3.auth.any-region ignored: s3.auth.enabled=false");
+        }
 
         Transport tcp = new TcpTransport(new FrameCodec(config.maxFrameSizeBytes()),
                 security.clientSslContext(),
@@ -124,7 +135,8 @@ public final class S3GatewayMain {
         GatewayReadiness cluster = new GatewayReadiness(coordination, SystemClock.INSTANCE,
                 GatewayReadiness.DEFAULT_TTL_MILLIS);
         GatewayHealthServer health = new GatewayHealthServer(config.healthPort(),
-                () -> ready.get() && cluster.getAsBoolean(), security.metricsAuthToken());
+                () -> ready.get() && cluster.getAsBoolean(), security.metricsAuthToken(),
+                gateway::credentialLoadErrors, gateway::streamedUploadMetrics);
         health.start();
 
         LOG.info("Candybox S3 gateway is up: S3 on {}, health on {}", gateway.port(), health.port());
@@ -132,8 +144,13 @@ public final class S3GatewayMain {
         return new RunningServer(ready, health, cluster, gateway, client, coordination, transport);
     }
 
-    /** A running gateway; close drains in reverse startup order and is idempotent. */
-    static final class RunningServer implements AutoCloseable {
+    /**
+     * A running gateway; close drains in reverse startup order and is idempotent.
+     *
+     * <p><b>Internal API:</b> public only so the {@code candybox-standalone} launcher can compose a
+     * gateway in-process. No compatibility is promised across releases.
+     */
+    public static final class RunningServer implements AutoCloseable {
         private final AtomicBoolean ready;
         private final GatewayHealthServer health;
         private final GatewayReadiness cluster;
@@ -155,11 +172,11 @@ public final class S3GatewayMain {
             this.transport = transport;
         }
 
-        int s3Port() {
+        public int s3Port() {
             return gateway.port();
         }
 
-        int healthPort() {
+        public int healthPort() {
             return health.port();
         }
 

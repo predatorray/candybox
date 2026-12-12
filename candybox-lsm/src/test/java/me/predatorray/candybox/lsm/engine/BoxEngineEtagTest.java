@@ -128,7 +128,7 @@ class BoxEngineEtagTest {
         assertThat(engine.setCandyAcl(CandyKey.of("moved"), new ObjectAcl("User:alice", List.of()))
                 .etag()).isEqualTo(expected);
         assertThat(engine.zeroCopyPut(CandyKey.of("relayed"), engine.resolveLocator(CandyKey.of("mp"))
-                .parts(), null, Map.of(), 0, ObjectAcl.NONE, expected, null, List.of(), null, null).etag())
+                .parts(), null, Map.of(), 0, ObjectAcl.NONE, expected, null, null, List.of(), null, null).etag())
                 .isEqualTo(expected);
         engine.flush();
         assertThat(engine.headCandy(CandyKey.of("moved")).etag()).isEqualTo(expected);
@@ -193,7 +193,7 @@ class BoxEngineEtagTest {
         LocatorExtension unknown = new LocatorExtension(9, new byte[] {7});
         CandyLocator put = engine.resolveLocator(CandyKey.of("src"));
         engine.zeroCopyPut(CandyKey.of("a"), put.parts(), null, Map.of(), 0, ObjectAcl.NONE,
-                put.etag(), null, List.of(unknown), null, null);
+                put.etag(), null, null, List.of(unknown), null, null);
         engine.copyCandy(CandyKey.of("a"), CandyKey.of("b"), null);
         engine.renameCandy(CandyKey.of("b"), CandyKey.of("c"), null);
         engine.setCandyAcl(CandyKey.of("c"), new ObjectAcl("User:alice", List.of()));
@@ -210,7 +210,7 @@ class BoxEngineEtagTest {
         LocatorExtension unknown = new LocatorExtension(9, new byte[] {7});
         CandyLocator put = engine.resolveLocator(CandyKey.of("src"));
         engine.zeroCopyPut(CandyKey.of("k"), put.parts(), "text/plain", Map.of("a", "1"), 0,
-                ObjectAcl.NONE, put.etag(), null, List.of(unknown), null, null);
+                ObjectAcl.NONE, put.etag(), null, null, List.of(unknown), null, null);
 
         // In place, then to another key: the content is unchanged, so are the ETag and extensions.
         engine.copyCandy(CandyKey.of("k"), CandyKey.of("k"), null, ObjectAcl.NONE, acl -> { },

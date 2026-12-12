@@ -29,6 +29,16 @@ s3.region=us-east-1
 # Size of the blocking worker pool that issues Candybox client calls. Default: 2 x CPU cores (min 4).
 # s3.worker-threads=8
 
+# Most PUT / UploadPart bodies larger than one frame streamed at once. Each runs on a thread of
+# its own (not the worker pool), so slow uploads cannot stall other requests; one more is refused
+# with 503 SlowDown. Keep (this x gateways) below the nodes' streamed.uploads.max.open.
+# Default: 64.
+# s3.streamed-uploads.max=64
+
+# A streamed upload body that sends nothing for this long fails with 400 RequestTimeout (ms).
+# Default: 120000.
+# s3.streamed-uploads.idle-timeout-ms=120000
+
 # Box->owner resolution cache TTL (ms). Default: 5000.
 # s3.router-cache-ttl-ms=5000
 
@@ -72,4 +82,8 @@ s3.region=us-east-1
 
 # s3.auth.enabled=true
 # s3.auth.allow-anonymous=true
+# Accept SigV4 requests whose credential scope names any region, not only s3.region (as MinIO,
+# SeaweedFS and RustFS do). Signatures are still verified with the scope's own region. Default false
+# (AWS behavior: 400 AuthorizationHeaderMalformed for another region).
+# s3.auth.any-region=false
 # auth.credentials.file=/etc/candybox/credentials.properties

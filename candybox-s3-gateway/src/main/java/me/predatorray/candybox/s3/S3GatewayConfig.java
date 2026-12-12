@@ -43,6 +43,14 @@ public final class S3GatewayConfig {
     /** Default single-PUT / part ceiling: 5 GiB, further capped by what fits in one node frame. */
     public static final long DEFAULT_MAX_OBJECT_BYTES = 5L * 1024 * 1024 * 1024;
 
+    /** Default cap on STS session lifetime: 12 hours, AWS's AssumeRole maximum. */
+    public static final int DEFAULT_STS_MAX_DURATION_SECONDS = 43_200;
+
+    /** Default cap on concurrent streamed uploads per gateway (#276). */
+    public static final int DEFAULT_MAX_STREAMED_UPLOADS = 64;
+    /** Default time a streamed upload body may send nothing before it fails with RequestTimeout. */
+    public static final long DEFAULT_STREAMED_UPLOAD_IDLE_TIMEOUT_MILLIS = 120_000L;
+
     private static final String ENV_PREFIX = "CANDYBOX_";
 
     private final String bindHost;
@@ -53,6 +61,8 @@ public final class S3GatewayConfig {
     private final long maxObjectBytes;
     private final int maxFrameSizeBytes;
     private final int workerThreads;
+    private final int maxStreamedUploads;
+    private final long streamedUploadIdleTimeoutMillis;
     private final long routerCacheTtlMillis;
     private final int clientConnectionsPerNode;
     private final int clientMaxConcurrentRequests;
@@ -64,6 +74,9 @@ public final class S3GatewayConfig {
     private final SecurityConfig security;
     private final boolean s3AuthEnabled;
     private final boolean s3AllowAnonymous;
+    private final boolean s3StsEnabled;
+    private final int s3StsMaxDurationSeconds;
+    private final boolean s3AuthAnyRegion;
 
     private S3GatewayConfig(Builder b) {
         this.bindHost = b.bindHost;
@@ -74,6 +87,8 @@ public final class S3GatewayConfig {
         this.maxObjectBytes = b.maxObjectBytes;
         this.maxFrameSizeBytes = b.maxFrameSizeBytes;
         this.workerThreads = b.workerThreads;
+        this.maxStreamedUploads = b.maxStreamedUploads;
+        this.streamedUploadIdleTimeoutMillis = b.streamedUploadIdleTimeoutMillis;
         this.routerCacheTtlMillis = b.routerCacheTtlMillis;
         this.clientConnectionsPerNode = b.clientConnectionsPerNode;
         this.clientMaxConcurrentRequests = b.clientMaxConcurrentRequests;
@@ -85,6 +100,9 @@ public final class S3GatewayConfig {
         this.security = b.security;
         this.s3AuthEnabled = b.s3AuthEnabled;
         this.s3AllowAnonymous = b.s3AllowAnonymous;
+        this.s3StsEnabled = b.s3StsEnabled;
+        this.s3StsMaxDurationSeconds = b.s3StsMaxDurationSeconds;
+        this.s3AuthAnyRegion = b.s3AuthAnyRegion;
     }
 
     public static S3GatewayConfig load(Path propertiesFile) {
@@ -111,6 +129,10 @@ public final class S3GatewayConfig {
                         .orElse(FrameCodec.DEFAULT_MAX_FRAME_BYTES))
                 .workerThreads(r.getInt("s3.worker-threads")
                         .orElse(Math.max(4, Runtime.getRuntime().availableProcessors() * 2)))
+                .maxStreamedUploads(r.getInt("s3.streamed-uploads.max")
+                        .orElse(DEFAULT_MAX_STREAMED_UPLOADS))
+                .streamedUploadIdleTimeoutMillis(r.getLong("s3.streamed-uploads.idle-timeout-ms")
+                        .orElse(DEFAULT_STREAMED_UPLOAD_IDLE_TIMEOUT_MILLIS))
                 .routerCacheTtlMillis(r.getLong("s3.router-cache-ttl-ms").orElse(5_000L))
                 .clientConnectionsPerNode(r.getInt("client.connections.per.node").orElse(4))
                 .clientMaxConcurrentRequests(r.getInt("client.max.concurrent.requests").orElse(64))
@@ -125,6 +147,11 @@ public final class S3GatewayConfig {
                 .s3AuthEnabled(r.get("s3.auth.enabled").map(Boolean::parseBoolean).orElse(false))
                 .s3AllowAnonymous(r.get("s3.auth.allow-anonymous").map(Boolean::parseBoolean)
                         .orElse(true))
+                .s3StsEnabled(r.get("s3.sts.enabled").map(Boolean::parseBoolean).orElse(false))
+                .s3StsMaxDurationSeconds(r.getInt("s3.sts.max-duration-seconds")
+                        .orElse(DEFAULT_STS_MAX_DURATION_SECONDS))
+                .s3AuthAnyRegion(r.get("s3.auth.any-region").map(Boolean::parseBoolean)
+                        .orElse(false))
                 .build();
     }
 
@@ -158,15 +185,49 @@ public final class S3GatewayConfig {
     }
 
     /**
-     * The largest PUT / UploadPart body accepted: {@code s3.max-object-bytes}, capped by what fits
-     * in a single node frame. Larger objects need multipart upload.
+     * The largest request body aggregated in memory and sent to a node in one frame:
+     * {@code s3.max-object-bytes}, capped by what fits in a single node frame. A larger PUT /
+     * UploadPart body is streamed instead (up to {@link #maxUploadBodyBytes()}); any other request
+     * body must fit this.
      */
     public long maxRequestBodyBytes() {
         return Math.min(maxObjectBytes, Message.maxInlineDataBytes(maxFrameSizeBytes));
     }
 
+    /**
+     * The largest PUT / UploadPart body accepted (#248): {@code s3.max-object-bytes}. Bodies over
+     * {@link #maxRequestBodyBytes()} are streamed to the node in frames of
+     * {@link #streamChunkBytes()} instead of being aggregated.
+     */
+    public long maxUploadBodyBytes() {
+        return maxObjectBytes;
+    }
+
+    /** Object bytes per streamed-upload frame: the client default, capped to fit one frame. */
+    public int streamChunkBytes() {
+        return Math.min(me.predatorray.candybox.client.CandyboxClient.STREAM_CHUNK_BYTES,
+                Message.maxInlineDataBytes(maxFrameSizeBytes));
+    }
+
     public int workerThreads() {
         return workerThreads;
+    }
+
+    /**
+     * {@code s3.streamed-uploads.max}: the most PUT / UploadPart bodies larger than one frame that
+     * this gateway streams at once. Each runs on a thread of its own, outside the
+     * {@code s3.worker-threads} pool; one more is refused with {@code 503 SlowDown} (#276).
+     */
+    public int maxStreamedUploads() {
+        return maxStreamedUploads;
+    }
+
+    /**
+     * {@code s3.streamed-uploads.idle-timeout-ms}: a streamed upload body that sends nothing for
+     * this long fails with {@code 400 RequestTimeout}.
+     */
+    public long streamedUploadIdleTimeoutMillis() {
+        return streamedUploadIdleTimeoutMillis;
     }
 
     public long routerCacheTtlMillis() {
@@ -209,6 +270,25 @@ public final class S3GatewayConfig {
      * requests regardless of ACL grants. */
     public boolean s3AllowAnonymous() {
         return s3AllowAnonymous;
+    }
+
+    /** Temporary credentials: the STS endpoint on {@code POST /} and session-token verification. */
+    public boolean s3StsEnabled() {
+        return s3StsEnabled;
+    }
+
+    /** The longest {@code DurationSeconds} an STS call may request (and the session lifetime cap). */
+    public int s3StsMaxDurationSeconds() {
+        return s3StsMaxDurationSeconds;
+    }
+
+    /**
+     * {@code true} accepts SigV4 requests whose credential scope names any region, as MinIO and
+     * other S3-compatible servers do; {@code false} (the default, like AWS) requires
+     * {@link #region()}. Either way the signature is checked with the scope's own region.
+     */
+    public boolean s3AuthAnyRegion() {
+        return s3AuthAnyRegion;
     }
 
     private record HostPort(String host, int port) {
@@ -267,7 +347,12 @@ public final class S3GatewayConfig {
         private SecurityConfig security = SecurityConfig.disabled();
         private boolean s3AuthEnabled = false;
         private boolean s3AllowAnonymous = true;
+        private boolean s3StsEnabled = false;
+        private int s3StsMaxDurationSeconds = DEFAULT_STS_MAX_DURATION_SECONDS;
+        private boolean s3AuthAnyRegion = false;
         private int workerThreads = 8;
+        private int maxStreamedUploads = DEFAULT_MAX_STREAMED_UPLOADS;
+        private long streamedUploadIdleTimeoutMillis = DEFAULT_STREAMED_UPLOAD_IDLE_TIMEOUT_MILLIS;
         private long routerCacheTtlMillis = 5_000L;
         private int clientConnectionsPerNode = 4;
         private int clientMaxConcurrentRequests = 64;
@@ -314,6 +399,23 @@ public final class S3GatewayConfig {
 
         Builder workerThreads(int v) {
             this.workerThreads = v;
+            return this;
+        }
+
+        Builder maxStreamedUploads(int v) {
+            if (v < 1) {
+                throw new IllegalArgumentException("s3.streamed-uploads.max must be positive");
+            }
+            this.maxStreamedUploads = v;
+            return this;
+        }
+
+        Builder streamedUploadIdleTimeoutMillis(long v) {
+            if (v < 1) {
+                throw new IllegalArgumentException(
+                        "s3.streamed-uploads.idle-timeout-ms must be positive");
+            }
+            this.streamedUploadIdleTimeoutMillis = v;
             return this;
         }
 
@@ -373,6 +475,25 @@ public final class S3GatewayConfig {
 
         Builder s3AllowAnonymous(boolean v) {
             this.s3AllowAnonymous = v;
+            return this;
+        }
+
+        Builder s3StsEnabled(boolean v) {
+            this.s3StsEnabled = v;
+            return this;
+        }
+
+        Builder s3StsMaxDurationSeconds(int v) {
+            if (v < 900 || v > 129_600) {
+                throw new IllegalArgumentException(
+                        "s3.sts.max-duration-seconds must be between 900 and 129600");
+            }
+            this.s3StsMaxDurationSeconds = v;
+            return this;
+        }
+
+        Builder s3AuthAnyRegion(boolean v) {
+            this.s3AuthAnyRegion = v;
             return this;
         }
 

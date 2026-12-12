@@ -22,15 +22,17 @@ The gateway supports path-style addressing only.
 |---|---|
 | Bucket create / head / delete, ownership-scoped ListBuckets | Object versioning |
 | ListObjects v1/v2 with prefix, delimiter, pagination and start-after (v2) | Bucket policy / public-access block |
-| Object PUT / GET / HEAD / DELETE, multi-object delete | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
+| Object PUT / GET / HEAD / DELETE, multi-object delete; single PUT and upload part bodies up to `s3.max-object-bytes` (5 GiB), streamed when larger than one node frame (see below) | Conditional delete by `LastModifiedTime` / `Size` (directory buckets) |
 | Conditional GET / HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) | |
 | Conditional writes: `If-Match` / `If-None-Match` on PutObject, CompleteMultipartUpload, CopyObject (destination) and DeleteObject; per-object `<ETag>` in DeleteObjects; `x-amz-copy-source-if-*` on CopyObject and UploadPartCopy | |
-| Single-range GET, including open-ended and suffix ranges | Object and bucket tagging, lifecycle, CORS, server-side encryption |
+| Single-range GET, including open-ended and suffix ranges | Bucket tagging, lifecycle, CORS, server-side encryption |
+| Object tagging: Get/Put/DeleteObjectTagging; `x-amz-tagging` on PutObject and CreateMultipartUpload; `x-amz-tagging-directive` on CopyObject; `x-amz-tagging-count` on GET / HEAD (see below) | Tag conditions in bucket policies, versioned tagging (`?tagging&versionId=`) |
 | Multipart create / upload part / complete / abort / list uploads / list parts | POST object (browser form upload) |
 | Same-bucket CopyObject and UploadPartCopy (including source ranges) | Cross-bucket CopyObject / UploadPartCopy |
 | `x-amz-meta-*` user metadata; stored `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`; GET/HEAD `response-*` overrides; MD5-based ETags (see below) | GetObjectAttributes, `x-amz-website-redirect-location` |
 | Upload integrity: `Content-MD5` verified on every request body; `x-amz-checksum-{crc32,crc32c,crc64nvme,sha1,sha256}` verified and echoed on PutObject / UploadPart | Stored checksums on GET / HEAD (`x-amz-checksum-mode`), multipart `Checksum*` fields (see below) |
 | SigV4 header/presigned authentication, canned/grant ACLs and cross-account access | Object Lock / retention / legal hold, inventory / replication |
+| Temporary credentials (opt-in `s3.sts.enabled`): STS `AssumeRole` / `GetSessionToken` on `POST /`, `x-amz-security-token` on header-signed, streamed and presigned requests | STS session policies, role mappings, `AssumeRoleWithWebIdentity` / SAML, `GetCallerIdentity` |
 
 SigV4 verification canonicalizes the request path and query from their decoded
 values (AWS `UriEncode`), so a client that sends a less-encoded wire form, such as
@@ -46,11 +48,74 @@ request's path. As on AWS, a client that signs the path without `UriEncode`-ing 
 which already sends fully encoded URIs, so the allowlist does not exercise these
 wire forms; the gateway unit tests do.
 
+Temporary credentials are off in the CI stack and are not exercised by ceph/s3-tests
+(its STS tests need IAM roles and policies and are not in the allowlist). They are covered by the gateway unit tests
+(`S3StsTest`, `S3StsServerTest`, `S3SessionTokensTest`) and by `AwsSdkV1StsIT`, which runs the
+Apache Paimon MinIO fixture's flow: the AWS SDK v1 STS client calls `AssumeRole` on the S3
+endpoint, then an S3 client signs header and presigned requests with the session credentials. A
+session acts as its caller's own principal; session policies (`Policy`, `PolicyArns`) are
+rejected rather than ignored. STS requests, like S3 requests, must be signed for the gateway's
+region (`s3.region`) unless `s3.auth.any-region` is set (see below). See
+[OPERATIONS.md](../../OPERATIONS.md#s3-temporary-credentials-sts) for configuration, revocation and
+key rotation.
+
+By default, as on AWS, a signed request whose credential scope names a region
+other than `s3.region` gets 400 `AuthorizationHeaderMalformed`. Setting
+`s3.auth.any-region=true` (env `CANDYBOX_S3_AUTH_ANY_REGION`) accepts any scope
+region, as MinIO, SeaweedFS and RustFS do. Header, presigned and signed-streaming
+requests, and STS requests, are still verified with the scope's own region and
+service (`s3`, or `sts` on the STS endpoint). The CI
+stack keeps the strict default, so the suite does not exercise this option; the
+gateway unit tests do.
+
+In every mode, as on AWS, the credential-scope date must be the UTC date of
+`x-amz-date` / `X-Amz-Date`: a mismatch gets 400 `AuthorizationHeaderMalformed`
+(header-signed and signed-streaming requests), 400
+`AuthorizationQueryParametersError` (presigned URLs) or `SignatureDoesNotMatch`
+(STS endpoint). The timestamp must be ISO-8601 basic UTC with in-range fields;
+anything else (an RFC 1123 `Date`, `T240000Z`) gets 400 `InvalidRequest`. The
+suite's clients always sign consistently, so these checks are covered by the
+gateway unit tests rather than the suite.
+
+A PutObject or UploadPart body larger than one node frame (16 MiB by default) is
+streamed to the key's owner in 4 MiB appends while the gateway verifies it, and the
+object or part is published only after the whole body passed every check, so the
+size limit for a single PUT or part is `s3.max-object-bytes` (default 5 GiB), as on
+AWS. Two restrictions apply only to such large bodies: a signed request must send
+`x-amz-content-sha256` (`400 InvalidRequest` otherwise; the AWS SDKs always send
+it), and an `aws-chunked` checksum trailer must be declared in `x-amz-trailer`. An
+upload in flight when its partition changes owner fails with `503`, and nodes must
+be upgraded before the gateway (an older node refuses streamed uploads, which the
+gateway reports as `503`). A gateway streams at most `s3.streamed-uploads.max`
+(default 64) such bodies at once, each on its own thread; one more gets
+`503 SlowDown` before its body is read. The
+suite's objects and parts fit in one frame, so streaming is covered by the gateway
+unit tests and the `S3StreamedUploadIT` integration test (a 100 MiB PUT and a
+64 MiB part), not by the allowlist.
+
 Same-bucket UploadPartCopy buffers and rewrites bytes; it does not have the
 zero-copy guarantee of CopyObject. Both decode `x-amz-copy-source` exactly once,
 so source keys containing `%`, `+`, spaces or non-ASCII characters resolve to the
 stored key. Objects are not versioned, so a source `?versionId=null` names the
 live object and any other source `?versionId=` returns `501 NotImplemented`.
+
+Object tags follow S3's limits: at most 10 tags, unique keys of 1–128 and values
+of up to 256 characters. Any violation, including more than 10 tags, is
+`400 InvalidTag` (as on Ceph RGW and in ceph/s3-tests; AWS documents
+`BadRequest` for too many tags), and a malformed PutObjectTagging body is
+`400 MalformedXML`. Tags are returned sorted by key. PutObjectTagging replaces
+the whole set and DeleteObjectTagging (204) removes it; neither changes the
+object's ETag or `Last-Modified`. An overwrite drops the tags unless it carries
+its own `x-amz-tagging`. GetObjectTagging needs bucket `READ`, or the object's
+ownership or an object `READ_ACP` grant. As in AWS's ACL mapping, an object
+`READ` grant (for example `public-read`) opens GetObject but not the tags; Put/DeleteObjectTagging need bucket `WRITE`, like
+PutObject. CopyObject keeps the source's tags by default
+(`x-amz-tagging-directive: COPY`, independent of the metadata directive); with
+`REPLACE` the copy takes the request's `x-amz-tagging` (none clears them).
+Replacing only the tags does not make a copy onto its own source legal. A
+multipart upload's tags are given on CreateMultipartUpload and applied at
+completion. Bucket tagging (`/bucket?tagging`) and tagging a specific version
+remain `501 NotImplemented`.
 
 CopyObject keeps the source's `Content-Type` and `x-amz-meta-*` by default
 (`x-amz-metadata-directive: COPY`). With `REPLACE`, the copy takes the request's
@@ -155,7 +220,7 @@ it. These claims rest on gateway, node and integration tests, and on the
 conditional-write tests in the recorded calibration below.
 
 A request carrying an S3 subresource query parameter that the gateway does not
-implement (for example `?tagging`, `?retention`, `?legal-hold`, `?policy`,
+implement (for example bucket `?tagging`, `?retention`, `?legal-hold`, `?policy`,
 `?lifecycle`, `?cors`, a `?versionId` other than `null`, or a `?partNumber`
 other than 1 without `?uploadId` on GET/HEAD) returns `501 NotImplemented`. It never falls
 through to the plain object or bucket operation. The only compatibility stubs
@@ -235,6 +300,7 @@ also needs Docker Compose and the AWS CLI for the signed readiness probe.
 |---|---|---|
 | [`docker-compose.yml`](../../docker-compose.yml) | ZooKeeper, 3 bookies, 3 nodes, gateway and admin API/dashboard from `zetaplusae/candybox:latest` | Demo stack; S3 auth is disabled by default, so it does not reproduce the authenticated gate |
 | [`docker-compose.ci.yml`](docker-compose.ci.yml) | ZooKeeper, 3 bookies, 1 node and an authenticated gateway built from local source | Compatibility gate and recommended local setup |
+| Standalone image (`docker build --target standalone`) | ZooKeeper, 1 in-process bookie, 1 node and an authenticated gateway in one container | Optional quick target; see [below](#against-the-standalone-image). Not the gate |
 
 Both expose S3 on port 9711, so run only one at a time. The image publishing
 workflow now builds both `linux/amd64` and `linux/arm64`; published Candybox images
@@ -270,6 +336,27 @@ docker compose -f compat/s3-tests/docker-compose.ci.yml up -d
 # Tear down (-v also removes any attached non-external volumes).
 docker compose -f compat/s3-tests/docker-compose.ci.yml down -v
 ```
+
+### Against the standalone image
+
+The single-container dev/test image (see `OPERATIONS.md`, "Standalone dev/test
+mode") can also be the target. Mount this directory's credentials file so the
+suite's accounts exist, and wait for the container's health check:
+
+```bash
+docker build --target standalone -t candybox:standalone .
+docker run -d --name candybox-s3tests -p 9711:9711 \
+  -v "$PWD/compat/s3-tests/gateway-credentials.properties:/etc/candybox/creds.properties:ro" \
+  -e CANDYBOX_AUTH_CREDENTIALS_FILE=/etc/candybox/creds.properties \
+  candybox:standalone
+until [ "$(docker inspect -f '{{.State.Health.Status}}' candybox-s3tests)" = healthy ]; do sleep 1; done
+compat/s3-tests/run.sh
+docker rm -f candybox-s3tests
+```
+
+The gate and the recorded calibration use only `docker-compose.ci.yml`. The
+standalone image uses one bookie (ledger quorum 1/1/1) and throwaway storage, so
+its results are not calibration evidence, and CI does not run the suite against it.
 
 The checked-in allowlist is already calibrated: a normal first run should run
 the gate, not overwrite it. To investigate the full suite or deliberately
@@ -318,14 +405,29 @@ git diff -- compat/s3-tests/allowlist.txt compat/s3-tests/badge.json
 
 ### Recorded calibration
 
-The checked-in header records **2026-12-05T02:18:02Z**, suite ref
-`5522d1c`, and endpoint `http://127.0.0.1:19244` (the CI Compose stack with
+The checked-in header records **2026-12-08T00:56:03Z**, suite ref
+`5522d1c`, and endpoint `http://127.0.0.1:19250` (the CI Compose stack with
 SigV4 and ACLs enabled, its S3 port remapped). That full run collected 838 tests:
-213 passed, 531 failed, 94 skipped, with no collection or fixture errors. There
-are **213** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
-**25% (213/838)** (integer percentage rounded down).
+224 passed, 520 failed, 94 skipped, with no collection or fixture errors. There
+are **224** test node IDs in `allowlist.txt`; [badge.json](badge.json) records
+**26% (224/838)** (integer percentage rounded down).
 
-**Changes from the 2026-12-02T17:14:38Z calibration (same suite revision).**
+**Changes from the 2026-12-05T02:18:02Z calibration (same suite revision).**
+Nothing was removed. Eleven object tagging tests were added; they pass because
+Get/Put/DeleteObjectTagging, `x-amz-tagging` on PutObject and
+CreateMultipartUpload, and `x-amz-tagging-count` are implemented (#250):
+- `test_get_obj_tagging`, `test_get_obj_head_tagging`
+- `test_put_max_tags`, `test_put_excess_tags`, `test_put_max_kvsize_tags`,
+  `test_put_excess_key_tags`, `test_put_excess_val_tags`
+- `test_put_modify_tags`, `test_put_delete_tags`
+- `test_put_obj_with_tags`, `test_set_multipart_tagging`
+
+The remaining tagging tests still fail for unrelated missing features: bucket
+tagging (`test_set_bucket_tagging`), bucket policies (`test_*_tags_*_public`,
+`test_bucket_policy_*_tag*`), POST object and lifecycle.
+
+**Changes in the 2026-12-05T02:18:02Z calibration, compared with the
+2026-12-02T17:14:38Z one (same suite revision).**
 Nothing was removed. Four tests were added; they pass because the standard
 object headers are stored and returned and GetObject honours `response-*`
 overrides (#244):
@@ -423,3 +525,7 @@ SHA in the allowlist header.
   The workflow currently uploads **only the allowlist**, not `badge.json`; obtain
   the matching badge from a local calibration or reconstruct its payload from
   that same run's passed/collected counts using the calculation in `run.sh`.
+
+The separate [`standalone-image.yml`](../../.github/workflows/standalone-image.yml)
+workflow only smoke-tests the single-container image (health check, unprivileged
+user, signed bucket and object calls). It does not run this suite.

@@ -304,6 +304,7 @@ public final class ServerConfig {
                     .compactionIntervalMillis(DEFAULT_MAINTENANCE_INTERVAL_MILLIS);
             applyLong("memtable.flush.threshold.bytes", b::memtableFlushThresholdBytes);
             applyLong("syrup.rollover.bytes", b::syrupRolloverBytes);
+            applyLong("syrup.dedicated.threshold.bytes", b::syrupDedicatedThresholdBytes);
             applyLong("ownership.lease.ttl.millis", b::ownershipLeaseTtlMillis);
             applyLong("lease.renew.interval.millis", b::leaseRenewIntervalMillis);
             applyLong("router.cache.ttl.millis", b::routerCacheTtlMillis);
@@ -323,6 +324,8 @@ public final class ServerConfig {
             applyLong("multipart.upload.ttl.millis", b::multipartUploadTtlMillis);
             applyInt("multipart.max.concurrent.uploads.per.box",
                     b::multipartMaxConcurrentUploadsPerBox);
+            applyInt("streamed.uploads.max.open", b::streamedUploadsMaxOpen);
+            applyLong("streamed.uploads.idle.timeout.millis", b::streamedUploadsIdleTimeoutMillis);
             applyInt("partitions.per.box.default", b::partitionsPerBoxDefault);
             applyLong("balancer.interval.millis", b::balancerIntervalMillis);
             applyInt("balancer.max.moves.per.round", b::balancerMaxMovesPerRound);

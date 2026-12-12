@@ -24,6 +24,7 @@ import me.predatorray.candybox.common.CandyPrecondition;
 import me.predatorray.candybox.common.Hlc;
 import me.predatorray.candybox.common.ObjectEtag;
 import me.predatorray.candybox.common.ObjectHeaders;
+import me.predatorray.candybox.common.ObjectTags;
 
 /**
  * The typed protocol messages, mapped to/from {@link Frame}s by {@link MessageCodec}. A sealed
@@ -116,11 +117,22 @@ public sealed interface Message {
     record PutCandyRequest(String box, String key, String contentType,
                            Map<String, String> userMetadata, String idempotencyToken,
                            byte[] data, String owner, List<String> grants,
-                           CandyPrecondition precondition, ObjectHeaders headers)
+                           CandyPrecondition precondition, ObjectHeaders headers,
+                           ObjectTags tags)
             implements Message {
         public PutCandyRequest {
             precondition = CandyPrecondition.orNone(precondition);
             headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
+        }
+
+        /** A put without object tags. */
+        public PutCandyRequest(String box, String key, String contentType,
+                               Map<String, String> userMetadata, String idempotencyToken,
+                               byte[] data, String owner, List<String> grants,
+                               CandyPrecondition precondition, ObjectHeaders headers) {
+            this(box, key, contentType, userMetadata, idempotencyToken, data, owner, grants,
+                    precondition, headers, ObjectTags.EMPTY);
         }
 
         /** A put without standard object headers. */
@@ -231,11 +243,21 @@ public sealed interface Message {
      */
     record CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
                             String owner, List<String> grants, CandyPrecondition precondition,
-                            CandyPrecondition sourcePrecondition, MetadataReplacement replacement)
+                            CandyPrecondition sourcePrecondition, MetadataReplacement replacement,
+                            ObjectTags replacementTags)
             implements Message {
         public CopyCandyRequest {
             precondition = CandyPrecondition.orNone(precondition);
             sourcePrecondition = CandyPrecondition.orNone(sourcePrecondition);
+        }
+
+        /** A copy that keeps the source's tags. */
+        public CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
+                                String owner, List<String> grants, CandyPrecondition precondition,
+                                CandyPrecondition sourcePrecondition,
+                                MetadataReplacement replacement) {
+            this(box, srcKey, dstKey, idempotencyToken, owner, grants, precondition,
+                    sourcePrecondition, replacement, null);
         }
 
         public CopyCandyRequest(String box, String srcKey, String dstKey, String idempotencyToken,
@@ -325,10 +347,19 @@ public sealed interface Message {
      */
     record ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
                               String owner, List<String> grants, String idempotencyToken,
-                              CandyPrecondition precondition, MetadataReplacement replacement)
+                              CandyPrecondition precondition, MetadataReplacement replacement,
+                              ObjectTags replacementTags)
             implements Message {
         public ZeroCopyPutRequest {
             precondition = CandyPrecondition.orNone(precondition);
+        }
+
+        /** A zero-copy put that keeps the source's tags. */
+        public ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
+                                  String owner, List<String> grants, String idempotencyToken,
+                                  CandyPrecondition precondition, MetadataReplacement replacement) {
+            this(box, dstKey, srcPartition, relayToken, owner, grants, idempotencyToken,
+                    precondition, replacement, null);
         }
 
         public ZeroCopyPutRequest(String box, String dstKey, int srcPartition, String relayToken,
@@ -378,10 +409,18 @@ public sealed interface Message {
 
     /** {@code headers} are the standard object headers the completed object is stored with. */
     record CreateMultipartUploadRequest(String box, String key, String contentType,
-                                        Map<String, String> userMetadata, ObjectHeaders headers)
+                                        Map<String, String> userMetadata, ObjectHeaders headers,
+                                        ObjectTags tags)
             implements Message {
         public CreateMultipartUploadRequest {
             headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
+        }
+
+        public CreateMultipartUploadRequest(String box, String key, String contentType,
+                                            Map<String, String> userMetadata,
+                                            ObjectHeaders headers) {
+            this(box, key, contentType, userMetadata, headers, ObjectTags.EMPTY);
         }
 
         public CreateMultipartUploadRequest(String box, String key, String contentType,
@@ -398,6 +437,108 @@ public sealed interface Message {
             implements Message {
         public Opcode opcode() {
             return Opcode.UPLOAD_PART;
+        }
+    }
+
+    // ---- streamed uploads (#248) ---------------------------------------------------------------
+
+    /**
+     * Opens a streamed upload of {@code key} on its owner. With a null {@code uploadId} the stream
+     * becomes a single PUT of the Candy, taking {@code contentType} .. {@code precondition} exactly
+     * like {@link PutCandyRequest} (the precondition is evaluated at commit). With an
+     * {@code uploadId} it becomes part {@code partNumber} of that multipart upload, and the PUT
+     * fields are ignored.
+     */
+    record StreamBeginRequest(String box, String key, String contentType,
+                              Map<String, String> userMetadata, String idempotencyToken,
+                              String owner, List<String> grants, CandyPrecondition precondition,
+                              String uploadId, int partNumber, ObjectHeaders headers,
+                              ObjectTags tags)
+            implements Message {
+        public StreamBeginRequest {
+            headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
+            userMetadata = userMetadata == null ? Map.of() : userMetadata;
+            grants = grants == null ? List.of() : grants;
+            precondition = CandyPrecondition.orNone(precondition);
+        }
+
+        /** A stream that becomes a single PUT of {@code key}. */
+        public static StreamBeginRequest put(String box, String key, String contentType,
+                                             Map<String, String> userMetadata,
+                                             String idempotencyToken, String owner,
+                                             List<String> grants, CandyPrecondition precondition) {
+            return put(box, key, contentType, userMetadata, ObjectHeaders.EMPTY, idempotencyToken,
+                    owner, grants, precondition);
+        }
+
+        /** A stream that becomes a single PUT of {@code key}, storing object {@code headers}. */
+        public static StreamBeginRequest put(String box, String key, String contentType,
+                                             Map<String, String> userMetadata,
+                                             ObjectHeaders headers, String idempotencyToken,
+                                             String owner, List<String> grants,
+                                             CandyPrecondition precondition) {
+            return put(box, key, contentType, userMetadata, headers, ObjectTags.EMPTY,
+                    idempotencyToken, owner, grants, precondition);
+        }
+
+        /**
+         * A stream that becomes a single PUT of {@code key}, storing object {@code headers} and
+         * {@code tags}. With tags its body is v6, which nodes predating object tags reject.
+         */
+        public static StreamBeginRequest put(String box, String key, String contentType,
+                                             Map<String, String> userMetadata,
+                                             ObjectHeaders headers, ObjectTags tags,
+                                             String idempotencyToken, String owner,
+                                             List<String> grants, CandyPrecondition precondition) {
+            return new StreamBeginRequest(box, key, contentType, userMetadata, idempotencyToken,
+                    owner, grants, precondition, null, 0, headers, tags);
+        }
+
+        /** A stream that becomes part {@code partNumber} of upload {@code uploadId}. */
+        public static StreamBeginRequest part(String box, String key, String uploadId,
+                                              int partNumber) {
+            return new StreamBeginRequest(box, key, null, Map.of(), null, null, List.of(),
+                    CandyPrecondition.NONE, uploadId, partNumber, ObjectHeaders.EMPTY,
+                    ObjectTags.EMPTY);
+        }
+
+        public Opcode opcode() {
+            return Opcode.STREAM_BEGIN;
+        }
+    }
+
+    record StreamBeginResponse(String streamId) implements Message {
+        public Opcode opcode() {
+            return Opcode.RESPONSE_STREAM_BEGIN;
+        }
+    }
+
+    /**
+     * The next bytes of an open stream. {@code offset} must equal the bytes the stream has
+     * accepted so far, so a lost or replayed append fails the stream instead of corrupting it.
+     */
+    record StreamAppendRequest(String box, String key, String streamId, long offset, byte[] data)
+            implements Message {
+        public Opcode opcode() {
+            return Opcode.STREAM_APPEND;
+        }
+    }
+
+    /**
+     * Publishes an open stream of exactly {@code totalLength} bytes. Answers {@link OkResponse} for
+     * a PUT stream and {@link UploadPartResponse} for a part stream.
+     */
+    record StreamCommitRequest(String box, String key, String streamId, long totalLength)
+            implements Message {
+        public Opcode opcode() {
+            return Opcode.STREAM_COMMIT;
+        }
+    }
+
+    record StreamAbortRequest(String box, String key, String streamId) implements Message {
+        public Opcode opcode() {
+            return Opcode.STREAM_ABORT;
         }
     }
 
@@ -559,6 +700,22 @@ public sealed interface Message {
     }
 
     /** {@code owner} is null for objects written before authorization existed. */
+    /**
+     * Metadata-only rewrite replacing one object's tag set (S3 PutObjectTagging; an empty
+     * {@code tags} is DeleteObjectTagging). Answered with an {@link OkResponse}. A node that
+     * predates object tags does not know this opcode and drops the connection, so the request
+     * fails rather than silently succeeding.
+     */
+    record SetCandyTagsRequest(String box, String key, ObjectTags tags) implements Message {
+        public SetCandyTagsRequest {
+            tags = ObjectTags.orEmpty(tags);
+        }
+
+        public Opcode opcode() {
+            return Opcode.SET_CANDY_TAGS;
+        }
+    }
+
     record CandyAclResponse(String owner, List<String> grants) implements Message {
         public Opcode opcode() {
             return Opcode.RESPONSE_CANDY_ACL;
@@ -705,10 +862,20 @@ public sealed interface Message {
      */
     record HeadCandyResponse(long contentLength, String contentType,
                              Map<String, String> userMetadata, int crc32c, long createdAtMillis,
-                             int partCount, ObjectEtag etag, ObjectHeaders headers)
+                             int partCount, ObjectEtag etag, ObjectHeaders headers,
+                             ObjectTags tags)
             implements Message {
         public HeadCandyResponse {
             headers = ObjectHeaders.orEmpty(headers);
+            tags = ObjectTags.orEmpty(tags);
+        }
+
+        /** A head without object tags. */
+        public HeadCandyResponse(long contentLength, String contentType,
+                                 Map<String, String> userMetadata, int crc32c, long createdAtMillis,
+                                 int partCount, ObjectEtag etag, ObjectHeaders headers) {
+            this(contentLength, contentType, userMetadata, crc32c, createdAtMillis, partCount, etag,
+                    headers, ObjectTags.EMPTY);
         }
 
         public HeadCandyResponse(long contentLength, String contentType,

@@ -97,6 +97,10 @@ final class S3AccessControl {
                     Resource.box(parts.bucket()), null, null);
             case GET_OBJECT, HEAD_OBJECT -> require(principal, Operation.READ,
                     Resource.box(parts.bucket()), parts.bucket(), parts.key());
+            // As in AWS's ACL mapping, an object READ grant (e.g. public-read) covers GetObject but
+            // not GetObjectTagging: tags need bucket READ, or the object's owner or a READ_ACP grant.
+            case GET_OBJECT_TAGGING -> require(principal, Operation.READ,
+                    Resource.box(parts.bucket()), parts.bucket(), parts.key(), Operation.READ_ACP);
             case GET_OBJECT_ACL -> require(principal, Operation.READ_ACP,
                     Resource.box(parts.bucket()), parts.bucket(), parts.key());
             case PUT_OBJECT_ACL -> require(principal, Operation.WRITE_ACP,
@@ -104,8 +108,11 @@ final class S3AccessControl {
             case HEAD_BUCKET, LIST_OBJECTS, LIST_OBJECT_VERSIONS, GET_BUCKET_LOCATION,
                     GET_BUCKET_VERSIONING, LIST_MULTIPART_UPLOADS, LIST_PARTS ->
                     require(principal, Operation.READ, Resource.box(parts.bucket()), null, null);
+            // Object tagging maps onto the ACL model like the data operations: reading the tags
+            // needs READ (object grants included), changing them WRITE on the bucket.
             case PUT_OBJECT, DELETE_OBJECT, DELETE_OBJECTS, CREATE_MULTIPART_UPLOAD, UPLOAD_PART,
-                    COMPLETE_MULTIPART_UPLOAD, ABORT_MULTIPART_UPLOAD ->
+                    COMPLETE_MULTIPART_UPLOAD, ABORT_MULTIPART_UPLOAD, PUT_OBJECT_TAGGING,
+                    DELETE_OBJECT_TAGGING ->
                     require(principal, Operation.WRITE, Resource.box(parts.bucket()), null, null);
             default -> {
                 // UNSUPPORTED falls through to the 501 path without an authorization decision.
@@ -129,6 +136,15 @@ final class S3AccessControl {
 
     private void require(Principal principal, Operation operation, Resource resource,
                          String unionBucket, String unionKey) {
+        require(principal, operation, resource, unionBucket, unionKey, operation);
+    }
+
+    /**
+     * {@code operation} on {@code resource}, or else {@code objectOperation} granted by the
+     * object's own ACL (the S3 union rule, which may name a different permission than the bucket).
+     */
+    private void require(Principal principal, Operation operation, Resource resource,
+                         String unionBucket, String unionKey, Operation objectOperation) {
         if (authorizer.authorize(principal, operation, resource)) {
             return;
         }
@@ -137,7 +153,7 @@ final class S3AccessControl {
         if (unionBucket != null && unionKey != null && !unionKey.isEmpty()) {
             try {
                 ObjectAcl acl = store.getCandyAcl(unionBucket, unionKey);
-                if (acl.permits(principal, operation)) {
+                if (acl.permits(principal, objectOperation)) {
                     return;
                 }
             } catch (RuntimeException resolveFailed) {

@@ -40,6 +40,7 @@ candybox-s3-gateway     Path-style S3 HTTP adapter with optional SigV4 authentic
 candybox-admin-api      JSON API, cluster metrics scraping, and static dashboard hosting at /ui/.
 candybox-web            React/TypeScript dashboard packaged with the Maven frontend profile.
 candybox-dist           Packages the runnable distribution (`bin/ lib/ conf/`).
+candybox-standalone     Dev/test only: embedded ZooKeeper + in-process bookies + one node + the S3 gateway in one JVM (throwaway data).
 candybox-charts         Helm chart for Kubernetes deployments.
 candybox-integration-tests  Embedded BookKeeper (LocalBookKeeper, bundles in-JVM ZooKeeper) end-to-end + contract ITs.
 ```
@@ -136,6 +137,7 @@ varint  grant count      [+ string "grantee:OP[+OP...]"]
 varint  extension field count [+ {byte tag, bytes payload}]      (v4+)
   tag 1 = ETag: bytes md5 (16), varint multipartCount (0 = single PUT)
   tag 2 = object headers: varint count [+ {string lower-case name, string value}], name order
+  tag 3 = object tags: varint count [+ {string key, string value}], key order
 ```
 The locator is a list of *parts*. A single PUT produces a one-element list. Multipart completion
 assembles its parts in part-number order. Copy and rename preserve the source's parts. Each Part
@@ -175,6 +177,20 @@ none). Because it is non-critical, a v4 reader that predates it keeps it as an o
 headers, and a replacing copy on it would keep the source's headers, which is why replacing copies
 use a request body version such nodes reject (§6). No locator version bump is needed.
 
+Field 3 (non-critical, #250) holds the object's S3 tag set (`ObjectTags`): at most 10 tags with
+unique keys of 1–128 and values of 0–256 Unicode characters (code points; S3's limits, so at most 15 KiB of
+UTF-8), sorted by key, no control characters other than tab. It is written only when the object
+has a tag, so an untagged locator is byte-identical to before. The client and authoritatively the
+owner validate the set on PUT, CreateMultipartUpload, tag-replacing copies and PutObjectTagging.
+A plain copy, a metadata-replacing copy, a rename, an ACL change and a relay keep the field; a copy
+with `x-amz-tagging-directive: REPLACE` replaces it with the request's (possibly none); an
+overwrite or delete drops it with the version. **PutObjectTagging / DeleteObjectTagging** are a
+metadata-only rewrite like PutObjectAcl (`BoxEngine.setCandyTags`): a new locator with a fresh HLC
+over the same parts, keeping the ETag, `createdAtMillis` (S3 `Last-Modified`), ACL, metadata and
+every other field, so tag changes order with every other write of the key by LWW. Like field 2, a
+v4 reader that predates the field keeps it opaque and writes it back unchanged (it serves the
+object without tags), so no locator version bump is needed.
+
 **Mutation** (`MutationSerializer`, version 1) — point WAL record and SSTable record: `version |
 bytes(key) | bytes(serialized CandyLocator)`.
 
@@ -197,7 +213,7 @@ See OPERATIONS.md for the required coordinated upgrade before writing kinds 3/4 
 
 **Syrup chunk entry**: `int crc32c | payload[<= chunkSize]`. The crc covers the payload only.
 
-**ManifestEdit** (`ManifestSerializer`, **version 9**): `version | addedTables[]
+**ManifestEdit** (`ManifestSerializer`, **version 10**): `version | addedTables[]
 | removedTableLedgerIds[] | addedSyrups[] | removedSyrups[] | (bool, varlong) newWalLedgerId
 | ownerFencingToken | addedUploads[] | upsertParts[] | removedUploads[] | addedRenameIntents[]
 | removedRenameIntents[] | (bool, hlc) maxHlc | addedPendingDeletes[(varlong id, varlong since)]
@@ -222,7 +238,11 @@ in-flight part's S3 ETag; v2–v7 parts read back without one. Version 9 adds to
 field 2 encoding), applied to the object at completion. An edit is written as v9 only when one of
 its added uploads (a CreateMultipartUpload or a checkpoint re-adding it) carries headers, and as a
 byte-identical v8 otherwise, so a binary that predates v9 can still recover every partition with no
-such upload in its current manifest; v2–v8 uploads read back without headers. WAL kind 4 uses version 1 and encodes the
+such upload in its current manifest; v2–v8 uploads read back without headers. Version 10 adds to
+each `addedUploads` record, after its headers, the upload's tag set (the locator field 3
+encoding, `x-amz-tagging` on CreateMultipartUpload), applied at completion; an edit is written as
+v10 only when one of its added uploads carries tags (else v9 or v8 as above), and v2–v9 uploads
+read back without tags. WAL kind 4 uses version 1 and encodes the
 mutation and receipt in the same BookKeeper entry. A receipt carries the rename token, Box
 incarnation, relay token, source partition/key/HLC, destination key, and full resulting locator.
 Flush and recovery checkpoint receipts in the same manifest edit that rotates away their WAL.
@@ -275,6 +295,54 @@ consults range tombstones across all tables rather than pruning by point range.
 
 - **put**: validate → stream bytes into Syrups (`SyrupManager`) → stamp HLC → build `CandyLocator` →
   append to WAL → apply to memtable (LWW). Auto-flush when the memtable exceeds its byte threshold.
+  A body of at most `syrupDedicatedThresholdBytes` (4 MiB by default) is written under the
+  partition write lock into the shared open Syrup, so small objects do not cost a ledger each. A
+  larger body (#275), and a multipart part of the same size, goes through a staged write (below)
+  instead: its chunk appends, CRC32C and MD5 run **outside the write lock** into a *lane* Syrup it
+  holds exclusively while it writes, and the lock is taken only to commit (idempotency and stall
+  checks, precondition, HLC stamp, WAL append and memtable, or the part's manifest edit). The
+  commit is the linearization point, so of two overlapping PUTs to one key the later commit wins,
+  whatever order their bytes arrived in. Fencing is unchanged: only the WAL / manifest append
+  publishes the bytes, with the owner's token. The precondition and stall checks also run once
+  before any byte is written (under the read lock), so a PUT that would fail then writes nothing.
+  **Lanes**: a finished write returns its lane to a per-partition pool of at most 4 idle lanes,
+  so the next large write keeps filling it; a lane rolls at `syrupRolloverBytes` like the open
+  Syrup. A partition therefore has at most one open Syrup, 4 idle lanes and one lane per large
+  write in flight, and its Syrup count grows with bytes written (one per `syrupRolloverBytes`),
+  not with the number of writes. Idle lanes are pinned like the open Syrup. The number of large
+  writes in flight per partition (and so of lanes and 1 MiB chunk buffers) is bounded by the node's
+  request concurrency: `server.handler.threads` for buffered requests, plus at most
+  `streamed.uploads.max.open` (256) open streams per node.
+- **streamed put / part** (#248): a body larger than one frame arrives as `STREAM_BEGIN` (key,
+  the PUT fields including the standard object headers, or `uploadId`/`partNumber`), `STREAM_APPEND`s (byte offset + at most one frame of data,
+  4 MiB from the client by default) and `STREAM_COMMIT` (total length), or `STREAM_ABORT`. The
+  owner keeps one `StagedWrite` per stream (`StreamedUploads`, at most `streamed.uploads.max.open`
+  (256) per node, aborted after `streamed.uploads.idle.timeout.millis` (5 minutes) idle; exported
+  as `candybox_upload_streams_*` metrics). Appends and the final chunk
+  write do not take the partition write lock (#275): the stream's Syrups are pinned through the
+  open write, and its calls serialize on the stream. (Releasing a stream, on abort or engine close,
+  waits under the write lock for at most one in-flight chunk append.) Whole 1 MiB chunks are
+  written as they arrive;
+  a remainder under one chunk waits in memory,
+  so every chunk but the last is full and the object reads and range-reads like a single PUT. A
+  stream writes to a lane it holds exclusively (`SyrupManager.newStagedStream`, rolled at the usual
+  size cap), not the shared open Syrup, so interleaved writes cannot split it: it has one segment
+  per Syrup it fills, like a buffered put, and a multipart locator of streamed parts stays within
+  the 256 KiB cap at 10,000 parts. A committed stream returns its lane to the pool; an aborted one
+  closes it. The
+  client sends a partial append after 30 s, so a slow source does not hit the node's idle
+  timeout.
+  The running CRC32C and MD5 cover the whole body. Commit is the ordinary put (precondition,
+  HLC, WAL, memtable) or part upsert (manifest edit) under the write lock. While open, a stream's
+  Syrups count as referenced (`referencedSyrups`, `heldSyrups`), recorded before the first chunk
+  goes to each. Every flush (including one with an empty memtable, such as the best-effort flush
+  before a planned handover) records the Syrups of open writes and idle lanes in the live set, and
+  the commit or abort that ends a write hands its Syrups to the next flush, so after an abort, a
+  failed commit or an idle expiry they are ordinary orphan candidates. A stream is bound to the engine, Box, key and
+  principal that opened it; an append at the wrong offset, a commit of the wrong length, or a
+  request after a handover (a new engine) aborts it, and the client gets the retriable
+  `UnknownStream` error. Streams are in memory only, so a node restart loses them; their bytes are
+  unreferenced, like those of a put that failed midway.
 - **delete**: stamp HLC → write a DELETE tombstone the same way.
 - **flush**: seal the memtable into a new L0 SSTable, record referenced Syrups + the rotated WAL id in
   one `ManifestEdit`, open a reader for the new table. Handover flushes a non-empty WAL replay the
@@ -380,7 +448,9 @@ consults range tombstones across all tables rather than pruning by point range.
 - **Conditional writes** (`CandyPrecondition`, S3 `If-Match` / `If-None-Match` and the
   `x-amz-copy-source-if-*` headers): the precondition travels with the request and the key's
   owner evaluates it against the live locator under the same engine write lock that commits the
-  write, before any Syrup bytes are written. Check and commit are therefore atomic per key; there
+  write. A small PUT checks it before any Syrup bytes are written; a large or streamed one (§6
+  put) checks it once before writing and again in the commit, so a write that loses a race
+  leaves only orphaned bytes. Check and commit are therefore atomic per key; there
   is no gateway-side read-then-write, so no check/commit race exists and the gateway never needs
   `409 ConditionalRequestConflict`. A fenced owner whose stale view passes the check still cannot
   commit (its WAL append fails). Entity tags are content tags of the kind the object's locator
@@ -452,9 +522,38 @@ consults range tombstones across all tables rather than pruning by point range.
   next checkpoint after it completes or is aborted). The failure is loud and loses nothing. Roll
   back in this order: gateways first (no new header-carrying uploads), then complete or abort such
   uploads, then rolling-restart the upgraded nodes so each partition re-checkpoints between upgraded
-  owners (a handover writes a fresh v8 manifest), then roll the nodes back (OPERATIONS.md). A node
+  owners (a handover writes a fresh manifest, v8 when no header- or tag-carrying upload is left),
+  then roll the nodes back (OPERATIONS.md). A node
   logs at INFO when it writes or replays a v9 manifest edit. Header values containing a control
   character other than tab are rejected (`ValidationException`) before they are stored.
+- **Object tags** (#250): `PUT_CANDY` and `CREATE_MULTIPART_UPLOAD` may carry the tag set stored
+  in locator field 3 (§2), and `COPY_CANDY` / `ZERO_COPY_PUT` may carry replacement tags
+  (`x-amz-tagging-directive: REPLACE`, independent of the metadata replacement). They use request
+  body v6, accepted only for those four opcodes and `STREAM_BEGIN`: a put's or create's v5 layout (headers always
+  written) then the tags; a tag-replacing copy's v1 fields, its precondition(s), a `bool` for the
+  optional metadata replacement (in the v5 encoding), then the replacement tags (possibly none). A
+  request without tags, and a copy that keeps the source's tags, keeps its earlier version. A
+  tag-replacing copy is v6 even when it clears the tags, because a node that predates tags keeps
+  field 3 opaque and would keep the source's. `RESPONSE_HEAD` appends the tags after the headers as
+  an optional trailing field (older decoders ignore it; its absence decodes as none), and a
+  committed locator relay appends them likewise. A streamed PUT's `STREAM_BEGIN` with tags is v6
+  as well (its v1 layout, then the tags), so a node with streamed uploads but no tags rejects it.
+  A new opcode `SET_CANDY_TAGS` (68; Box `WRITE`,
+  like a put) carries `box | key | tags` and answers `OK` (PutObjectTagging, and
+  DeleteObjectTagging with an empty set); GetObjectTagging reads the tags from `HEAD_CANDY` as the
+  gateway's service principal; the gateway authorizes it first with bucket `READ`, or the object's
+  owner or a `READ_ACP` grant (an object `READ` grant such as public-read is not enough, as in
+  AWS's ACL mapping). A native client with `READ` sees the tags in its HEAD response. The owner rejects an invalid tag set with
+  `ValidationException` before writing. **Upgrade order:** nodes before gateways. An older gateway
+  against new nodes never sends tags (it answers `?tagging` with 501); a new gateway against an
+  older node serves objects without tags (GetObjectTagging returns an empty set and HEAD/GET no
+  `x-amz-tagging-count`), its puts/creates with tags and tag-replacing copies fail with an
+  unsupported-body-version error, and its Put/DeleteObjectTagging fail because the older node does
+  not know `SET_CANDY_TAGS` and closes the connection: a request error, never a silent drop.
+  **Rollback:** as for headers, an older node keeps field 3 opaque and preserved, but cannot
+  recover a partition whose current manifest holds a v10 edit (a multipart upload created with
+  tags, in flight or not yet re-checkpointed); the same procedure applies (OPERATIONS.md), and a
+  node logs at INFO when it writes or replays a v9+ edit.
 
 The merged read path spans **all levels** (L0 plus the compaction-produced L1+); within a level keys
 are non-overlapping, while L0 tables may overlap, so L0 is consulted table-by-table. Under
@@ -632,10 +731,19 @@ set, by another fenced edit, only after the delete succeeded (a missing ledger c
 failed delete is retried and a new owner inherits whatever the prior owner had not yet deleted:
 
 - **SSTables** removed from the manifest by a committed compaction;
-- **Syrups** no longer referenced by any SSTable, the memtable, an in-flight multipart upload, or the
-  open write Syrup — claimed from the live set into the pending deletes. Each flush adds every Syrup
-  created since the previous one to the live set, so one whose Candies were all superseded before the
-  flush, or that a failed write left behind, is still seen;
+- **Syrups** no longer referenced by any SSTable, the memtable, an in-flight multipart upload, the
+  open write Syrup, or an open staged write (a streamed upload, or a large PUT / part writing
+  outside the write lock) — claimed from the live set into the pending deletes. Each flush adds
+  every Syrup created since the previous one to the live set, including those of open staged
+  writes and idle lanes (a flush with an empty memtable records them with a plain `addedSyrups`
+  edit), so one whose Candies were all superseded before the flush, or that a failed write left
+  behind, is still seen. A staged write still open when its owner crashes or loses the partition
+  is therefore reclaimed by the successor if a flush ran after its Syrup was created (a planned
+  handover flushes first); otherwise only the allocation-enumeration backstop (§9a) reclaims it.
+  Like the open write Syrup, an **idle lane** stays pinned (and open) until it rolls at
+  `syrupRolloverBytes` or the engine closes, so the dead bytes of deleted Candies in it (and the
+  bytes of aborted writes) are reclaimed only after that: per partition this holds back at most
+  4 lanes' worth (up to 4 × `syrupRolloverBytes`, 4 GiB by default) beyond the open Syrup;
 - **WAL** ledgers rotated out at flush, whose mutations are now durable in an SSTable;
 - at handover, the prior owner's **manifest** ledger and its **WAL**. A non-empty WAL replay is
   flushed to an L0 SSTable in the same edit that rotates to the new WAL, so the replayed writes never
@@ -757,6 +865,10 @@ inspection details.
 | Multipart upload TTL | 7 days | sweeper auto-aborts; `multipart.upload.ttl.millis` |
 | Max Candy size | unlimited (`maxCandySizeBytes=0`) | configurable |
 | Max protocol frame | 16 MiB + 64 KiB | `FrameCodec`, rejected before allocation; 64 KiB reserved for metadata |
+| S3 single PUT / part body | `s3.max-object-bytes` (5 GiB) | gateway; bodies over one frame are streamed in 4 MiB appends |
+| Open streamed uploads per node | 256, aborted after 5 min idle | `StreamedUploads`; more are refused with `BUSY`; `streamed.uploads.max.open`, `streamed.uploads.idle.timeout.millis` |
+| Concurrent streamed uploads per S3 gateway | 64 | `s3.streamed-uploads.max`; each on its own thread, more get `503 SlowDown` |
+| Streamed upload body idle timeout (gateway) | 120 s | `s3.streamed-uploads.idle-timeout-ms`; `400 RequestTimeout` |
 
 Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/2, Syrup 3/2/2**
 (`QuorumConfig`).
@@ -788,7 +900,7 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 | Box ACL cache TTL (gateway, node) | 5 s | Keeps per-request authorization off ZooKeeper. Nodes answer `GetBoxAcl` uncached. A gateway invalidates its own entry on S3 CreateBucket, DeleteBucket and PutBucketAcl, and `TtlCache` never publishes a load that an invalidation raced. So later requests through the gateway that made a change see it, except that a ZooKeeper read lagging the write can itself be cached for up to the TTL. Other gateway replicas, and node-side authorization of native clients on a node that did not make the change, may apply the previous ACL (including a deleted Box's previous owner) for up to the TTL. Bucket existence is checked directly, not through this cache. |
 | Continuation token | `lastKey` | `lastKey` alone resumes a range/reverse scan, exclusive in the scan direction. |
 | LWW tiebreaker | `nodeId` (locked) | Deterministic, coordination-free. |
-| TCP opcodes | incl. dedicated `RESPONSE_BUSY` and `RESPONSE_MOVED`, plus the cross-partition zero-copy ops `GET_CANDY_LOCATOR` / `PREPARE_RENAME` / `ZERO_COPY_PUT` / `COMPLETE_RENAME` and response `RESPONSE_CANDY_LOCATOR` | Backpressure, re-routing, and the cross-partition locator relay are first-class signals. |
+| TCP opcodes | incl. dedicated `RESPONSE_BUSY` and `RESPONSE_MOVED`, plus the cross-partition zero-copy ops `GET_CANDY_LOCATOR` / `PREPARE_RENAME` / `ZERO_COPY_PUT` / `COMPLETE_RENAME` and response `RESPONSE_CANDY_LOCATOR`, and the streamed-upload ops `STREAM_BEGIN` / `STREAM_APPEND` / `STREAM_COMMIT` / `STREAM_ABORT` with response `RESPONSE_STREAM_BEGIN` (new opcodes; an older node drops the connection, so upgrade nodes before gateways) | Backpressure, re-routing, and the cross-partition locator relay are first-class signals. |
 
 ## 12. Current design limits
 
@@ -797,13 +909,43 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
   is temporarily unavailable during fencing, replay, and publication.
 - **Owner-local reads and compaction.** The partition owner serves reads and produces and commits
   compactions. Coordination callers poll for ownership and membership changes.
-- **Buffered native TCP.** Native PUT, GET, and UploadPart carry data in one frame (16 MiB of data
-  by default). A native GET that exceeds the frame limit requires range reads. The S3 gateway
+- **Buffered native TCP, except streamed uploads.** Native PUT, GET, and UploadPart carry data in
+  one frame (16 MiB of data by default); `CandyboxClient.putCandyStream` / `uploadPartStream` send
+  larger bodies as a streamed upload (§6). A native GET that exceeds the frame limit requires range
+  reads. The S3 gateway
   streams large HTTP GET responses using native range reads sized to fit one frame and capped at
   8 MiB per slice. It checks each slice against the initial HEAD's object length and CRC32C and
   closes the connection if a later
-  slice detects changed content after streaming has started. S3 single PUT and each multipart
-  part still obey the configured frame limit.
+  slice detects changed content after streaming has started. An S3 PutObject or UploadPart body
+  larger than one frame (up to `s3.max-object-bytes`) is not aggregated: `S3UploadStreamer` hands
+  it to the handler as a stream that buffers at most about 1 MiB per connection (reading from the
+  socket pauses above that), and the handler forwards it as a streamed upload while it verifies
+  the framing, signatures, `x-amz-content-sha256`, `Content-MD5` and checksums. The commit is sent
+  only after the whole body passed, so a failed check publishes nothing. `100 Continue` is sent
+  only when the body is first read (after authentication, authorization and the node's stream
+  begin); a request refused earlier gets its final response and the connection closes, and a
+  refused body already on its way is drained for at most 4 MiB before the connection closes. Gateway memory per such
+  upload is the socket buffer plus one 4 MiB append; latency is one synchronous node round trip
+  (with its BookKeeper writes) per 4 MiB. A streamed upload reads its body at the client's pace,
+  so it runs on a thread of its own (`S3StreamedUploads`, created on demand and retired after a
+  minute idle), not on the `s3.worker-threads` pool where it would stall every connection pinned
+  to the same worker thread (#276). At most `s3.streamed-uploads.max` (64) run at once per
+  gateway; one more is answered `503 SlowDown` before its body is read (bounded drain as above),
+  rather than queued. Requests pipelined behind an upload wait for its response, and the socket
+  is not read once its body has arrived until that response is out. The cap bounds threads,
+  memory (about 5 MiB each) and node streams per gateway; a body that sends nothing for
+  `s3.streamed-uploads.idle-timeout-ms` (120 s) fails with `400 RequestTimeout`. There is no
+  minimum-throughput or total-duration limit: a client trickling bytes holds one upload slot (not
+  a worker thread) until it finishes or goes idle. A node connection lost mid-stream (an I/O
+  failure or timeout: an owner restart, or a node without the streaming opcodes) is
+  `503 ServiceUnavailable`; deterministic protocol errors (an oversized frame, a codec error)
+  stay `500`. Nothing is published unless the commit itself was applied: a connection lost during
+  the commit leaves that unknown, so a retry with `If-None-Match: *` may get `412` for the object
+  this request created. A body the HTTP decoder cannot parse (a malformed chunk) is
+  `400 InvalidRequest`, publishes nothing and closes the connection. On shutdown the gateway stops
+  accepting connections and gives running streamed uploads up to 10 s to finish before
+  interrupting them. A signed upload of this size must send
+  `x-amz-content-sha256`, and a checksum trailer must be declared in `x-amz-trailer`.
 - **Same-Box copies.** CopyObject and UploadPartCopy are intra-Box operations. Copy and rename
   share Syrup segments (§6). UploadPartCopy buffers the source slice and writes a fresh part.
   The S3 gateway decodes `x-amz-copy-source` once (bucket/key split on the raw value) and
@@ -829,12 +971,23 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 
 The S3 gateway covers bucket and object operations, prefix/delimiter listings, single-range GET,
 conditional GET/HEAD (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`,
-evaluated before `Range` against the returned ETag and Last-Modified), multipart uploads, and
-same-bucket copies. A request carrying an S3 subresource query parameter
-that the gateway does not implement (for example `?tagging` or `?policy`) is rejected with
+evaluated before `Range` against the returned ETag and Last-Modified), multipart uploads,
+same-bucket copies, and object tagging (Get/Put/DeleteObjectTagging, `x-amz-tagging` on PUT,
+CreateMultipartUpload and copy). A request carrying an S3 subresource query parameter
+that the gateway does not implement (for example bucket `?tagging` or `?policy`) is rejected with
 `501 NotImplemented`; it never falls through to the plain object or bucket operation. With
 authentication enabled it verifies SigV4 header and presigned requests and enforces bucket and
-object ACLs. It rejects uploads whose `Content-MD5` or `x-amz-checksum-*` value does not match
+object ACLs. Optionally (`s3.sts.enabled`) it serves STS `AssumeRole` and `GetSessionToken` on
+`POST /` and accepts the resulting temporary credentials (`x-amz-security-token`, header or
+presigned). The session token is self-contained: the session's secret, principal, parent access
+key and expiry sealed with AES-256-GCM under a cluster key shared by all gateway replicas through
+the credentials file, so no session state is stored. A session carries exactly its parent key's
+principal, cannot call STS itself, ends at its expiry, and is revoked when its parent key is
+removed, re-mapped or given a new secret (the token seals a keyed fingerprint of the parent
+secret), or when its sealing key is removed; session policies, role mappings and
+web-identity federation are not implemented. The credential-scope region (S3 and STS scopes)
+must equal `s3.region` unless `s3.auth.any-region` is set; either way the signing key is derived
+from the scope's own region. It rejects uploads whose `Content-MD5` or `x-amz-checksum-*` value does not match
 the received body, before storing anything. Only per-part CRC32C is kept with an object, so
 request checksums are not returned on later reads. Native TCP supports SASL PLAIN over
 TLS and SCRAM-SHA-256. The admin API supports HTTPS and bearer-token protection for its JSON

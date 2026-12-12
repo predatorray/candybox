@@ -28,12 +28,23 @@ public final class S3Gateway implements AutoCloseable {
     private final S3GatewayServer server;
 
     public S3Gateway(S3GatewayConfig config, CandyboxClient client) {
-        this.server = new S3GatewayServer(config, new CandyboxClientStore(client));
+        this.server = new S3GatewayServer(config,
+                new CandyboxClientStore(client, config.streamChunkBytes()));
     }
 
     /** Binds and starts serving. */
     public void start() {
         server.start();
+    }
+
+    /** Failed credentials-file reloads and rejected {@code s3.sts.*} sections since start. */
+    public long credentialLoadErrors() {
+        return server.credentialLoadErrors();
+    }
+
+    /** Prometheus text for the streamed-upload metrics ({@code candybox_s3_streamed_uploads_*}). */
+    public String streamedUploadMetrics() {
+        return server.streamedUploadMetrics();
     }
 
     /** The actual bound port (useful when configured with port 0). */
