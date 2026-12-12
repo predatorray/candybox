@@ -82,6 +82,20 @@ hugo --gc --minify   # output written to docs/public/
 
 `docs/public/` is generated output and `docs/node_modules/` holds npm packages; both are git-ignored.
 
+## Social preview card
+
+`static/social-preview.png` (1280×640) is the share image for links to the site and the GitHub
+repository's social preview. It is rendered from `social-preview/social-preview.html`, which uses
+the same fonts and colours as the home page. To change it, edit the HTML and re-render from `docs/`:
+
+```bash
+npm ci && npm install --no-save playwright && npx playwright install chromium
+node social-preview/render.cjs
+```
+
+GitHub does not read it from the repository: upload the PNG by hand under the repository's
+Settings → General → Social preview.
+
 ## Analytics
 
 The published site loads Google Tag Manager. The container ID is not stored in the

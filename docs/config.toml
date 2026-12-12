@@ -69,6 +69,9 @@ enableGitInfo = true
     disable = true
 
 [params]
+  # Share card for links to the site (og:image / twitter:image), also used as the GitHub
+  # repository's social preview. Source and render script: docs/social-preview/.
+  images = ['social-preview.png']
   # hugo-book options — see https://github.com/alex-shpak/hugo-book#configuration
   BookLogo = 'logo.svg'              # sidebar brand logo (served from static/logo.svg)
   BookFavicon = 'logo.svg'           # browser-tab favicon (same SVG)
