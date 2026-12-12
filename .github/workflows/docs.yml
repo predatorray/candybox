@@ -56,8 +56,13 @@ jobs:
         # from params.gtmID, which Hugo reads from this env var. Set the GTM_CONTAINER_ID
         # repository variable (Settings → Secrets and variables → Actions → Variables) to
         # the container ID (GTM-XXXXXXX). When it is unset no tag is emitted.
+        # Google Analytics (GA4) can also be loaded directly: set GA_MEASUREMENT_ID
+        # (G-XXXXXXXXXX) the same way; Hugo's built-in template reads it from
+        # services.googleAnalytics.ID. Leave it unset if the GTM container already
+        # fires a GA4 tag for that ID, or page views are counted twice.
         env:
           HUGO_PARAMS_GTMID: ${{ vars.GTM_CONTAINER_ID }}
+          HUGO_SERVICES_GOOGLEANALYTICS_ID: ${{ vars.GA_MEASUREMENT_ID }}
         run: hugo --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
 
       - name: Upload artifact

@@ -27,6 +27,15 @@ enableGitInfo = true
     startLevel = 2
     endLevel = 3
 
+# Google Analytics (GA4), loaded directly with Hugo's built-in template, which hugo-book
+# renders. Left empty so local builds send nothing; the Docs workflow sets it from the
+# GA_MEASUREMENT_ID repository variable through the HUGO_SERVICES_GOOGLEANALYTICS_ID env var.
+# Only emitted in production builds. Leave it unset if the GTM container (params.gtmID)
+# already fires a GA4 tag for the same measurement ID, or page views are counted twice.
+[services]
+  [services.googleAnalytics]
+    ID = ''
+
 [params]
   # hugo-book options — see https://github.com/alex-shpak/hugo-book#configuration
   BookLogo = 'logo.svg'              # sidebar brand logo (served from static/logo.svg)
