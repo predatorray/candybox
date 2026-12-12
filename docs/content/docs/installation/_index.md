@@ -1,5 +1,6 @@
 ---
 title: Installation & downloads
+description: Get Candybox as a Docker image, a distribution tarball, or the Java client library from Maven Central.
 weight: 20
 ---
 

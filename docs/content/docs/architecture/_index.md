@@ -1,5 +1,6 @@
 ---
 title: Concepts & architecture
+description: How the S3-like API, per-partition LSM engine, BookKeeper ledgers and ZooKeeper coordination fit together, including fenced partition ownership.
 weight: 30
 bookCollapseSection: false
 ---

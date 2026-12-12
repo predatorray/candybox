@@ -1,5 +1,6 @@
 ---
 title: S3 gateway
+description: 'The path-style, S3-compatible HTTP gateway: SDK usage, SigV4 auth and ACLs, range GET, multipart upload, tagging and compatibility scope.'
 weight: 50
 ---
 
