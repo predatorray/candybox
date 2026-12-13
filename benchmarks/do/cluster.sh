@@ -13,7 +13,9 @@
 #   cluster.sh teardown               delete this run's droplets, firewall, SSH keys and tag
 #   cluster.sh sweep MAX_AGE_HOURS    delete benchmark resources of any run older than that
 #
-# IMAGE is a gzip-compressed `docker save` of the Candybox node image tagged candybox:bench.
+# IMAGE is either a gzip-compressed `docker save` of the Candybox node image tagged candybox:bench,
+# which is copied to the storage hosts, or an image reference such as zetaplusae/candybox:0.1.2,
+# which the storage hosts pull themselves. WARP is a linux/amd64 warp binary.
 #
 # Environment:
 #   DIGITALOCEAN_ACCESS_TOKEN  read by doctl
@@ -26,6 +28,8 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 HARNESS=$(cd "${HERE}/.." && pwd)
+# macOS tar would otherwise add AppleDouble (._*) files to the harness copied to the hosts.
+export COPYFILE_DISABLE=1
 # shellcheck source=../lib/common.sh
 source "${HARNESS}/lib/common.sh"
 # shellcheck source=../versions.env
@@ -58,11 +62,18 @@ ssh_init() {
             -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=${BENCH_WORK}/known_hosts"
             -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o LogLevel=ERROR)
 }
-# on HOST COMMAND: run a shell command on a host as root.
+# on HOST COMMAND: run a shell command on a host as root, with no input.
 on() {
   local host=$1
   shift
   # shellcheck disable=SC2029  # the command is meant to expand here, then run there
+  ssh -n "${SSH_OPTS[@]}" "root@$(public_ip "${host}")" "$@"
+}
+# send HOST COMMAND: like `on`, but the command reads this script's standard input.
+send() {
+  local host=$1
+  shift
+  # shellcheck disable=SC2029
   ssh "${SSH_OPTS[@]}" "root@$(public_ip "${host}")" "$@"
 }
 # svc HOST [VAR=value...] -- ARGS...: run host/services.sh on a host with the given environment.
@@ -198,15 +209,20 @@ prepare_host() {
     on "${host}" 'cloud-init status --long; tail -20 /var/log/cloud-init-output.log' >&2 || true
     return 1
   fi
-  tar -C "${HARNESS}/.." -cz "$(basename "${HARNESS}")" | on "${host}" "tar -xz -C ${REMOTE}"
+  tar -C "${HARNESS}/.." -cz "$(basename "${HARNESS}")" | send "${host}" "tar -xz -C ${REMOTE}"
   case "${host}" in
     meta)
       on "${host}" "docker pull -q ${ZOOKEEPER_IMAGE} > /dev/null && docker pull -q ${BOOKKEEPER_IMAGE} > /dev/null" ;;
     storage-*)
-      on "${host}" 'gzip -dc | docker load -q > /dev/null' < "${PREPARE_IMAGE}"
+      if [[ -f "${PREPARE_IMAGE}" ]]; then
+        send "${host}" 'gzip -dc | docker load -q > /dev/null' < "${PREPARE_IMAGE}"
+      else
+        on "${host}" "docker pull -q --platform linux/amd64 ${PREPARE_IMAGE} > /dev/null &&
+          docker tag ${PREPARE_IMAGE} candybox:bench"
+      fi
       on "${host}" "docker pull -q ${BOOKKEEPER_IMAGE} > /dev/null" ;;
     client)
-      on "${host}" "cat > ${REMOTE}/warp && chmod +x ${REMOTE}/warp" < "${PREPARE_WARP}" ;;
+      send "${host}" "cat > ${REMOTE}/warp && chmod +x ${REMOTE}/warp" < "${PREPARE_WARP}" ;;
   esac
   log "${host} prepared"
 }
@@ -215,7 +231,9 @@ cmd_prepare() {
   need_work
   ssh_init
   PREPARE_IMAGE=${1:?image archive} PREPARE_WARP=${2:?warp binary}
-  [[ -f "${PREPARE_IMAGE}" && -x "${PREPARE_WARP}" ]] || die "missing image archive or warp binary"
+  [[ -f "${PREPARE_IMAGE}" || "${PREPARE_IMAGE}" =~ ^[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]] \
+    || die "IMAGE must be an image archive or an image reference, got '${PREPARE_IMAGE}'"
+  [[ -x "${PREPARE_WARP}" ]] || die "no executable warp binary at ${PREPARE_WARP}"
   # shellcheck disable=SC2046
   parallel prepare_host $(host_names) || die "preparing the hosts failed"
 }
@@ -238,7 +256,7 @@ cmd_measure() {
     result=$(on client "iperf3 -c $(private_ip "${host}") -t 10 -P 4 -J") || die "iperf3 to ${host} failed"
     results=$(jq --arg h "${host}" --argjson r "${result}" '. + {($h): $r}' <<< "${results}")
   done
-  on client "cat > ${REMOTE}/env/iperf3.json" <<< "${results}"
+  send client "cat > ${REMOTE}/env/iperf3.json" <<< "${results}"
   for host in $(host_names); do fetch "${host}" "${REMOTE}/env" "${out}/env/${host}"; done
   log "host records in ${out}/env"
 }
@@ -287,12 +305,12 @@ cmd_start() {
     printf 's3.key.%s.secret = %s\ns3.key.%s.principal = User:bench\n' "${key}" "${secret}" "${key}" \
       > "${BENCH_WORK}/credentials.properties"
     printf 'WARP_ACCESS_KEY=%s\nWARP_SECRET_KEY=%s\n' "${key}" "${secret}" > "${BENCH_WORK}/creds.env" )
-  on client "umask 077 && cat > ${REMOTE}/creds.env" < "${BENCH_WORK}/creds.env"
+  send client "umask 077 && cat > ${REMOTE}/creds.env" < "${BENCH_WORK}/creds.env"
 
   i=0
   for host in $(storage_hosts); do
     i=$((i + 1))
-    on "${host}" "umask 077 && cat > ${REMOTE}/credentials.properties" < "${BENCH_WORK}/credentials.properties"
+    send "${host}" "umask 077 && cat > ${REMOTE}/credentials.properties" < "${BENCH_WORK}/credentials.properties"
     svc "${host}" "ZK_CONNECT=${zk}" "${heaps[@]}" -- gateway "${i}" "${REMOTE}/credentials.properties"
   done
   for host in $(storage_hosts); do svc "${host}" -- wait-ready http://127.0.0.1:9712/readyz; done

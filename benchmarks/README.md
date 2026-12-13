@@ -4,14 +4,22 @@ S3 performance benchmarks for Candybox, driven by [warp](https://github.com/mini
 and the reasons behind it are in [BENCHMARK_PLAN.md](../BENCHMARK_PLAN.md). This page covers how to
 run a benchmark and how to read the results.
 
-There are two ways to run one:
+There are three ways to run one:
 
-- **On DigitalOcean**, through the *Benchmark* GitHub workflow. It creates five droplets (one
+- **On DigitalOcean, from GitHub**, through the *Benchmark* workflow. It creates five droplets (one
   ZooKeeper host, three storage hosts each running a bookie, a node and an S3 gateway, and one load
   client), runs a profile and deletes the droplets. Every release runs the `standard` profile and
   attaches the results to the GitHub Release. These are the numbers to compare.
+- **On DigitalOcean, from your machine**, with `benchmarks/do/run.sh`. Same droplets, same steps,
+  driven over SSH from your laptop. No GitHub approval is involved, because the token is yours.
 - **Locally**, with `benchmarks/local.sh`. It starts the same services on one Docker host. Use it to
   check the harness or try a workload. Numbers from one machine are not comparable with cluster runs.
+
+Every service runs in a Docker container with host networking: the Candybox node image (the same
+image the release publishes, or one built from the ref), and the official BookKeeper and ZooKeeper
+images. Data directories are bind-mounted from the droplet's local disk. Host networking and bind
+mounts keep Docker off the data path, so the numbers match a bare-metal install of the same JVMs;
+the plan (§3) explains why Docker rather than the release tarball.
 
 Nothing runs on a schedule. The only scheduled job is the *Benchmark sweeper*, which deletes leftover
 droplets and never starts a benchmark.
@@ -23,9 +31,13 @@ droplets and never starts a benchmark.
 2. In the GitHub repository, add it as the **repository** secret `DIGITALOCEAN_ACCESS_TOKEN`
    (*Settings* → *Secrets and variables* → *Actions*). It is deliberately not an environment secret:
    the teardown job has no environment, so it can always delete the droplets.
-3. Optional: to approve every run before it spends money, add required reviewers to the `benchmark`
-   environment (*Settings* → *Environments*). The environment is created the first time the
-   workflow runs. Release runs then wait for approval too.
+3. Require approval for every run: *Settings* → *Environments* → *New environment*, name it
+   `benchmark`, tick *Required reviewers* and add yourself (and anyone else who may approve). Under
+   *Deployment branches and tags*, you can also limit it to `main`. From then on every run, including
+   the ones the *Release* workflow starts, waits on the run page for *Review deployments* →
+   *Approve and deploy* before any droplet is created. If the environment does not exist, GitHub
+   creates it on the first run without reviewers, and that run starts without approval, so create
+   it first.
 
 Without the secret, the workflow ends successfully with a notice and creates nothing.
 
@@ -52,9 +64,10 @@ accepting writes. With the default sizes the cluster costs about $1.50 an hour a
 `quick` run costs well under $1 and a `standard` run (about 90 minutes in all) $2–3. The preflight
 step prints the current hourly price of each size.
 
-The *Release* workflow starts a `standard` run with `publish` on for each release. To benchmark an
-older release, run the workflow from `main` with `ref` set to its tag; add `publish` to attach the
-results to that release.
+The *Release* workflow starts a `standard` run with `publish` on for each release. For now only the
+newest release is benchmarked; older ones are not backfilled. To benchmark a release whose
+*Release* run predates this workflow (0.1.2), run it by hand from `main` with `ref` set to its tag
+(`v0.1.2`), `profile` `standard` and `publish` on.
 
 ### If something goes wrong
 
@@ -65,6 +78,46 @@ results to that release.
 - Everything the harness creates is named or tagged `candybox-bench-<run id>`, so it is easy to find
   in the DigitalOcean console.
 - Service logs of every host are in the results archive under `logs/`, also for failed runs.
+
+## Running on DigitalOcean from a laptop
+
+`benchmarks/do/run.sh` does what the workflow does, from your machine. It needs bash 4 or later
+(macOS ships 3.2: `brew install bash`), `doctl`, `jq`, `curl`, `ssh`, Python 3.8+ and Go (it builds
+warp, for the droplet and for your machine). Docker is needed only to upload an image you built.
+
+```bash
+export DIGITALOCEAN_ACCESS_TOKEN=dop_v1_...      # your token; doctl reads it from here
+benchmarks/do/run.sh --image zetaplusae/candybox:0.1.2 --profile quick      # check it works (< $1)
+benchmarks/do/run.sh --image zetaplusae/candybox:0.1.2 --profile standard   # the release benchmark
+```
+
+`--image` names a published image, which the droplets pull from Docker Hub, so nothing large is
+uploaded from your machine. To test unreleased code, build an amd64 image and upload it instead
+(slow on Apple Silicon, where the build is emulated, and the upload is a few hundred megabytes per
+storage host):
+
+```bash
+docker build --platform linux/amd64 --target node -t candybox:mine .
+benchmarks/do/run.sh --local-image candybox:mine --profile quick
+```
+
+Other options: `--region`, `--storage-size`, `--client-size`, `--meta-size` (same defaults as the
+workflow), `--baseline DIR` to compare with an earlier run's results directory, `--out DIR`,
+`--label NAME` and `--keep` to leave the droplets running for a look around (SSH key and inventory
+are then kept in the temporary directory the script prints).
+
+At the end it prints the summary and archive paths. When the image is a release version, it also
+prints the command that attaches the archive to the release, for example
+`gh release upload v0.1.2 benchmarks/results/candybox-benchmark-0.1.2.tar.gz`. The workflow
+compares later releases with that archive.
+
+Keep the machine awake and online for the whole run (`caffeinate -i benchmarks/do/run.sh ...` on
+macOS): the script drives every step over SSH, and the firewall admits SSH only from the public
+address the machine had at the start, so a VPN switch also breaks the run. The droplets are deleted
+when the script ends, on success, failure or Ctrl-C. If the machine dies mid-run, the script printed
+the command to delete them at the start (`BENCH_LABEL=candybox-bench-laptop-<time>
+benchmarks/do/cluster.sh teardown`), and the *Benchmark sweeper* deletes them after four hours if the
+repository has the same token.
 
 ## Running locally
 
@@ -144,4 +197,5 @@ Reading the numbers:
 | `summarize.py` | `summary.json` and `summary.md`, with an optional baseline |
 | `local.sh` | Everything on one machine |
 | `do/cluster.sh` | DigitalOcean driver: preflight, create, prepare, measure, start, run, collect, teardown, sweep |
+| `do/run.sh` | All of the DigitalOcean steps from a laptop, with teardown on exit |
 | `do/cloud-init.yaml` | First-boot setup of each droplet |

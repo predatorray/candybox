@@ -70,6 +70,17 @@ Notes on the choices:
   (`--host-select roundrobin`), the way a load balancer would.
 - **Containers with host networking.** All services run from images with `--network host`, so there
   is no Docker NAT on the data path. Bookies and nodes advertise the droplet's private VPC address.
+- **Docker, not the release tarball.** Each service runs from an image: the Candybox node image
+  (built from the ref by the workflow, or the published release image when run from a laptop) and
+  the official `apache/bookkeeper` and `zookeeper` images. Host networking and bind-mounted data
+  directories keep Docker off the data path: packets skip the bridge and NAT, and journal and ledger
+  writes go straight to the local disk, not through the overlay filesystem. No CPU or memory limits
+  are set, so the JVMs see the whole host. What remains is Docker's default seccomp filter, a small
+  cost per system call that is negligible next to network round trips and fsyncs. In exchange the run needs no JDK or
+  BookKeeper installation on the droplets, and the node image is the artifact users deploy
+  (`docker-compose.yml`, the Helm chart). Running the `bin/` scripts from the release tarball would
+  also need a JDK and a BookKeeper and ZooKeeper install per droplet, and would measure the same
+  JVM code.
 - **JVM sizes follow the host.** 7/16 of a storage host's memory goes to the three JVMs (bookie
   heap 1/16 and direct memory 1/8, node heap 1/8, gateway heap 1/8); the rest is page cache. The
   Candybox and BookKeeper settings are otherwise the shipped defaults.
@@ -218,6 +229,16 @@ two runs never share an account quota or confuse a baseline.
   approval before it deletes droplets.
 - The jobs have `contents: read`; only the job that uploads to the release gets `contents: write`.
 
+### From a laptop
+
+`benchmarks/do/run.sh` runs the same `cluster.sh` steps from a developer's machine with their own
+token: it builds warp for the droplet and for the machine itself, lets the storage hosts pull a
+published image (`--image`) or uploads a local amd64 image (`--local-image`), and tears down from
+an `EXIT` trap, so success, failure and Ctrl-C all delete the droplets. SSH is allowed only from
+the machine's public address at the start. Its archive has the same layout and name as the
+workflow's, so it can be attached to a release with `gh release upload` and then serves as a
+baseline.
+
 ## 8. Local mode
 
 `benchmarks/local.sh` starts the same services with the same scripts on one Docker host: ZooKeeper,
@@ -239,7 +260,21 @@ cluster runs. Local mode exists to test the harness and to try a workload quickl
 6. `benchmarks/local.sh quick` passes on a developer machine with Docker.
 7. A size not offered in the selected region fails the run before any droplet is created.
 
-## 10. Later work
+## 10. Decisions
+
+Recorded on 2026-12-13:
+
+- **Sizes and region** are the defaults in §3: three `so-4vcpu-32gb` storage hosts, a `c-8` client
+  and an `s-2vcpu-4gb` ZooKeeper host, in `nyc3`.
+- **Every run needs approval.** The `benchmark` environment has required reviewers, so release runs
+  wait for approval as well. Laptop runs use the developer's own token and need none.
+- **Results are stored with the release** they measure, as the `candybox-benchmark-<version>.tar.gz`
+  asset. Ad hoc runs keep only the 90-day workflow artifact.
+- **Only the newest release is benchmarked** for now: 0.1.2 by hand (its *Release* run predates the
+  workflow), then each new release automatically. Older releases are not backfilled.
+- **Runtime is Docker** with host networking and bind mounts, as explained in §3.
+
+## 11. Later work
 
 - Other systems: add `benchmarks/systems/<name>/deploy.sh` beside Candybox's, run the same profile
   on the same droplets one system after another, wiping the disks in between.

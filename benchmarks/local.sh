@@ -54,6 +54,11 @@ services="${HERE}/host/services.sh"
 mkdir -p "${out}" "${BENCH_DATA_DIR}"
 out=$(cd "${out}" && pwd)
 
+# Checked before the EXIT trap is set, so a refused start leaves the other run alone.
+if [[ -n "$(docker ps -aq --filter label=candybox-bench=1)" ]]; then
+  die "benchmark containers already exist (another run, or one kept with --keep); remove them with: ${services} clean"
+fi
+
 # shellcheck disable=SC2329  # called by the EXIT trap
 finish() {
   local status=$?
