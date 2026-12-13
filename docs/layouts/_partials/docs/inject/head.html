@@ -13,3 +13,8 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 {{- with resources.Get "js/code-copy.js" | resources.Minify | resources.Fingerprint }}
 <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
 {{- end }}
+{{- /* Structured data (JSON-LD), and the llms.txt hint for agents that read the HTML head. */ -}}
+{{ partial "site/jsonld.html" . }}
+{{- with site.Home.OutputFormats.Get "llms" }}
+<link rel="llms-txt" type="text/plain" href="{{ .Permalink }}" title="Documentation index for language models and agents">
+{{- end }}

@@ -14,8 +14,20 @@
 {{- /* Page-relative paths ("diagram.svg") resolve against the page. */ -}}
 {{- $body = replaceRE `\]\((?:\./)?([A-Za-z0-9_][^)\s:]*)\)` (printf `](%s${1})` .Permalink) $body -}}
 {{- $body = replaceRE `\n{3,}` "\n\n" $body | strings.TrimSpace -}}
-{{- if not (findRE `^# ` $body 1) -}}
-# {{ .Title }}
+{{- /*
+  Provenance for agents, as a blockquote under the H1 so the file stays plain Markdown. It is
+  generated here from the page itself, so the source has a single copy of the content.
+*/ -}}
+{{- $heading := printf "# %s" .Title -}}
+{{- with findRE `^# [^\n]*` $body 1 -}}
+  {{- $heading = index . 0 -}}
+  {{- $body = strings.TrimPrefix $heading $body | strings.TrimSpace -}}
+{{- end -}}
+{{- $meta := slice (printf "Canonical page: %s" .Permalink) -}}
+{{- with .Lastmod }}{{ if not .IsZero }}{{ $meta = $meta | append (printf "Last updated: %s" (.Format "2006-01-02")) }}{{ end }}{{ end -}}
+{{- $meta = $meta | append (printf "Candybox release: %s" (string site.Params.candyboxRelease)) (printf "Documentation index: %s" (site.Home.OutputFormats.Get "llms").Permalink) -}}
+{{ $heading }}
 
-{{ end -}}
+> {{ delimit $meta " · " }}
+
 {{ $body }}

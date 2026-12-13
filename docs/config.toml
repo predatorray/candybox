@@ -16,6 +16,11 @@ theme = 'hugo-book'
 # content/docs tree is all that is needed for the sidebar.
 enableGitInfo = true
 
+# Serve /robots.txt from layouts/robots.txt. The taxonomy pages (/tags/, /categories/) would be empty
+# and only add noise to the sitemap, so they are not generated.
+enableRobotsTXT = true
+disableKinds = ['taxonomy', 'term']
+
 # Front-end assets come from npm (see package.json; run `npm ci` in docs/ before building).
 # Declaring any mount replaces Hugo's defaults, so the standard project folders are listed
 # again before the npm-provided ones. Only the files a template actually uses (via

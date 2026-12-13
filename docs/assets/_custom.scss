@@ -443,3 +443,10 @@ body {
 @media (hover: none) {
   .cbx-code .cbx-copy { opacity: 1; }
 }
+
+// Pointer to the Markdown copy and llms.txt at the end of each manual page.
+.cbx-agent-hint {
+  margin-top: 3rem;
+  font-size: 0.8125rem;
+  opacity: 0.7;
+}

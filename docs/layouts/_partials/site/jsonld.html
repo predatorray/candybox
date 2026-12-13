@@ -1,0 +1,55 @@
+{{- /*
+  schema.org JSON-LD for search engines and answer engines. The home page describes the software
+  and the site; every other page is a TechArticle with a breadcrumb trail. Everything comes from
+  front matter and config, so nothing here needs editing when a page is added.
+*/ -}}
+{{- $repo := site.Params.BookRepo -}}
+{{- $graph := slice -}}
+{{- if .IsHome -}}
+  {{- $graph = $graph | append (dict
+      "@type" "SoftwareApplication"
+      "@id" (printf "%s#software" site.Home.Permalink)
+      "name" site.Title
+      "description" (.Description | plainify | strings.TrimSpace)
+      "url" site.Home.Permalink
+      "applicationCategory" "DeveloperApplication"
+      "applicationSubCategory" "Object storage"
+      "operatingSystem" "Linux, macOS, Docker"
+      "programmingLanguage" "Java"
+      "softwareVersion" (string site.Params.candyboxRelease)
+      "license" "https://www.apache.org/licenses/LICENSE-2.0"
+      "isAccessibleForFree" true
+      "codeRepository" $repo
+      "downloadUrl" (printf "%s/releases/tag/v%s" $repo (string site.Params.candyboxRelease))
+      "image" ("social-preview.png" | absURL)
+      "offers" (dict "@type" "Offer" "price" "0" "priceCurrency" "USD")
+  ) -}}
+  {{- $graph = $graph | append (dict
+      "@type" "WebSite"
+      "@id" (printf "%s#website" site.Home.Permalink)
+      "name" site.Title
+      "url" site.Home.Permalink
+      "inLanguage" (default "en" site.Language.Name)
+      "about" (dict "@id" (printf "%s#software" site.Home.Permalink))
+  ) -}}
+{{- else -}}
+  {{- $crumbs := slice -}}
+  {{- range $i, $p := (.Ancestors.Reverse | append .) -}}
+    {{- $crumbs = $crumbs | append (dict "@type" "ListItem" "position" (add $i 1) "name" ($p.Title | plainify) "item" $p.Permalink) -}}
+  {{- end -}}
+  {{- $graph = $graph | append (dict
+      "@type" "TechArticle"
+      "headline" (.Title | plainify)
+      "description" ((or .Description .Summary) | plainify | strings.TrimSpace)
+      "url" .Permalink
+      "mainEntityOfPage" .Permalink
+      "inLanguage" (default "en" site.Language.Name)
+      "image" ("social-preview.png" | absURL)
+      "dateModified" (.Lastmod.Format "2006-01-02T15:04:05Z07:00")
+      "isPartOf" (dict "@type" "WebSite" "name" site.Title "url" site.Home.Permalink)
+      "about" (dict "@type" "SoftwareApplication" "name" site.Title "url" site.Home.Permalink)
+      "publisher" (dict "@type" "Organization" "name" site.Title "url" $repo)
+  ) -}}
+  {{- $graph = $graph | append (dict "@type" "BreadcrumbList" "itemListElement" $crumbs) -}}
+{{- end -}}
+<script type="application/ld+json">{{ dict "@context" "https://schema.org" "@graph" $graph | jsonify | safeJS }}</script>
