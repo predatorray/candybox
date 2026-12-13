@@ -15,10 +15,23 @@
 # ---------------------------------------------------------------------------
 FROM maven:3.9-eclipse-temurin-17 AS build
 
+# The local Maven repository lives in an image layer, not only in a BuildKit cache mount. CI
+# restores image layers from the GitHub Actions cache, but never cache-mount contents: with the
+# repository only in the mount, a CI run that hit the cached dependency layer still downloaded
+# every artifact again in the package step, and Maven Central's rate limit (HTTP 429) failed the
+# build. Retry 429/503 longer than the resolver's default (3 tries, 5 s apart), honouring any
+# Retry-After, for the downloads that still happen. MAVEN_ARGS applies to every mvn call below.
+ENV MAVEN_REPO=/opt/m2/repository
+ENV MAVEN_ARGS="-Dmaven.repo.local=${MAVEN_REPO} \
+    -Daether.connector.http.retryHandler.count=8 \
+    -Daether.connector.http.retryHandler.interval=10000"
+
 WORKDIR /src
 
 # Resolve dependencies first against just the POMs so this layer is cached and only
-# re-runs when a pom.xml changes, not on every source edit.
+# re-runs when a pom.xml changes, not on every source edit. The cache mount keeps local
+# rebuilds after a POM change incremental; the copy puts the result in the layer, where the
+# package step (and a CI cache hit) find it.
 COPY pom.xml ./
 COPY candybox-common/pom.xml            candybox-common/
 COPY candybox-bookkeeper/pom.xml        candybox-bookkeeper/
@@ -35,7 +48,9 @@ COPY candybox-integration-tests/pom.xml candybox-integration-tests/
 COPY candybox-dist/pom.xml              candybox-dist/
 COPY candybox-charts/pom.xml            candybox-charts/
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -q -B -DskipTests dependency:go-offline
+    mvn -q -B -DskipTests -Dmaven.repo.local=/root/.m2/repository dependency:go-offline \
+ && mkdir -p "$(dirname "$MAVEN_REPO")" \
+ && cp -a /root/.m2/repository "$MAVEN_REPO"
 
 # Now the sources. Build and assemble the distribution tarball (tests run via `mvn verify`
 # in CI, not here, so the image build stays fast and dependency-free).
@@ -45,8 +60,7 @@ RUN --mount=type=cache,target=/root/.m2 \
 # bundle up off the classpath at runtime. Without this profile the image still works but /ui/
 # serves the "UI bundle not built" placeholder.
 COPY . .
-RUN --mount=type=cache,target=/root/.m2 \
-    mvn -q -B -DskipTests -Dcandybox.charts.skip=true -Pfrontend package
+RUN mvn -q -B -DskipTests -Dcandybox.charts.skip=true -Pfrontend package
 
 # Unpack the assembled distribution to a stable, version-independent path so the runtime
 # stage does not need to know the project version.
