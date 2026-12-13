@@ -10,6 +10,7 @@
 #   --image REF          published node image the droplets pull, e.g. zetaplusae/candybox:0.1.2
 #   --local-image TAG    a linux/amd64 image on this machine, uploaded to the droplets instead
 #   --profile NAME       quick or standard [quick]
+#   --tuning NAME        a tuning set from benchmarks/tunings, e.g. tuned [none: shipped defaults]
 #   --region SLUG        [nyc3]
 #   --storage-size SLUG  [so-4vcpu-32gb]
 #   --client-size SLUG   [c-8]
@@ -35,13 +36,14 @@ source "${HARNESS}/lib/common.sh"
 # shellcheck source=../versions.env
 source "${HARNESS}/versions.env"
 
-image="" local_image="" profile=quick label="" baseline="" out="" keep=false
+image="" local_image="" profile=quick label="" baseline="" out="" keep=false tuning=""
 export REGION=nyc3 STORAGE_SIZE=so-4vcpu-32gb CLIENT_SIZE=c-8 META_SIZE=s-2vcpu-4gb
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --image) image=$2; shift 2 ;;
     --local-image) local_image=$2; shift 2 ;;
     --profile) profile=$2; shift 2 ;;
+    --tuning) tuning=$2; shift 2 ;;
     --region) REGION=$2; shift 2 ;;
     --storage-size) STORAGE_SIZE=$2; shift 2 ;;
     --client-size) CLIENT_SIZE=$2; shift 2 ;;
@@ -60,6 +62,10 @@ export DIGITALOCEAN_ACCESS_TOKEN
 [[ -n "${image}" && -z "${local_image}" || -z "${image}" && -n "${local_image}" ]] \
   || die "give exactly one of --image and --local-image"
 [[ -f "${HARNESS}/profiles/${profile}.conf" ]] || die "no profile named '${profile}'"
+if [[ -n "${tuning}" ]]; then
+  [[ "${tuning}" =~ ^[a-z0-9-]+$ && -f "${HARNESS}/tunings/${tuning}.conf" ]] || die "no tuning named '${tuning}'"
+  export TUNING=${tuning}
+fi
 for tool in doctl jq ssh ssh-keygen curl python3 go tar gzip; do
   command -v "${tool}" > /dev/null || die "${tool} is not installed"
 done
@@ -73,6 +79,8 @@ if [[ -z "${label}" ]]; then
   else
     label="local-$(date -u +%Y%m%dT%H%M%SZ)"
   fi
+  # A tuned run must never be mistaken for the release's default-settings result.
+  [[ -z "${tuning}" ]] || label="${label}-${tuning}"
 fi
 [[ "${label}" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid label '${label}'"
 out=${out:-${HARNESS}/results/do-${label}}
@@ -150,11 +158,17 @@ created=true   # from here on, something may exist that needs deleting
 "${cluster}" measure "${out}"
 "${cluster}" start
 
+tuning_settings='[]'
+if [[ -n "${tuning}" ]]; then
+  tuning_settings=$(grep -E '^[a-z]+ ' "${HARNESS}/tunings/${tuning}.conf" | jq -R . | jq -s .)
+fi
 jq -n --arg label "${label}" --arg ref "${image:-${local_image}}" --arg profile "${profile}" \
+  --arg tuning "${tuning:-default}" --argjson tuning_settings "${tuning_settings}" \
   --arg region "${REGION}" --arg storage "${STORAGE_SIZE}" --arg client "${CLIENT_SIZE}" \
   --arg meta "${META_SIZE}" --arg warp "${WARP_VERSION}" --arg bk "${BOOKKEEPER_IMAGE}" \
   --arg zk "${ZOOKEEPER_IMAGE}" --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{mode: "digitalocean", label: $label, ref: $ref, profile: $profile, region: $region,
+  '{mode: "digitalocean", label: $label, ref: $ref, profile: $profile, tuning: $tuning,
+    tuning_settings: $tuning_settings, region: $region,
     storage_size: $storage, client_size: $client, meta_size: $meta, storage_hosts: 3,
     warp_version: $warp, bookkeeper_image: $bk, zookeeper_image: $zk, started_at: $started,
     launched_from: "benchmarks/do/run.sh"}' > "${out}/meta.json"
@@ -168,7 +182,7 @@ archive="$(dirname "${out}")/candybox-benchmark-${label}.tar.gz"
 COPYFILE_DISABLE=1 tar -C "${out}" -czf "${archive}" .
 log "summary: ${out}/summary.md"
 log "archive: ${archive}"
-if [[ "${label}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+if [[ -z "${tuning}" && "${label}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
   log "to attach it to the release: gh release upload v${label} ${archive}"
 fi
 exit "${status}"

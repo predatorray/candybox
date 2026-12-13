@@ -23,6 +23,7 @@
 #   BENCH_WORK    private working directory for the SSH key, inventory and credentials
 #   REGION, META_SIZE, STORAGE_SIZE, CLIENT_SIZE   placement and droplet sizes (create, preflight)
 #   MIN_STORAGE_DISK_GB  preflight fails if a storage host has less disk than this [0]
+#   TUNING        a tuning set name from benchmarks/tunings, applied by start [none: shipped defaults]
 #   SSH_SOURCE    CIDR allowed to SSH in [the caller's public IPv4 address/32]
 set -euo pipefail
 
@@ -278,12 +279,23 @@ cmd_start() {
   ssh_init
   local zk host i heaps=() kv
   zk="$(private_ip meta):2181"
-  svc meta "ZK_CONNECT=${zk}" -- zookeeper
-  svc meta "ZK_CONNECT=${zk}" -- bk-init
 
   # Every storage host has the same size; take the JVM sizes from the first.
   for kv in $(heap_env storage-1); do heaps+=("${kv//@/ }"); done
   log "JVM sizes: ${heaps[*]}"
+  if [[ -n "${TUNING:-}" ]]; then
+    [[ "${TUNING}" =~ ^[a-z0-9-]+$ && -f "${HARNESS}/tunings/${TUNING}.conf" ]] \
+      || die "no tuning named '${TUNING}'"
+    heaps+=("TUNING_FILE=${REMOTE}/benchmarks/tunings/${TUNING}.conf")
+    for host in $(host_names); do
+      svc "${host}" "TUNING_FILE=${REMOTE}/benchmarks/tunings/${TUNING}.conf" -- sysctl "${host%%-*}"
+    done
+    log "tuning ${TUNING} applied"
+  fi
+
+  # Kernel settings first: they apply only to sockets opened after them.
+  svc meta "ZK_CONNECT=${zk}" -- zookeeper
+  svc meta "ZK_CONNECT=${zk}" -- bk-init
 
   i=0
   for host in $(storage_hosts); do

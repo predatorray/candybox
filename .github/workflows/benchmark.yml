@@ -21,6 +21,11 @@ on:
         type: choice
         options: [quick, standard]
         default: quick
+      tuning:
+        description: 'Tuning set (benchmarks/tunings). default = shipped settings; release runs always use default.'
+        type: choice
+        options: [default, tuned, partitions-24, memtable-32m, bookie-threads, kernel-net, zgc]
+        default: default
       baseline:
         description: 'Release tag whose results to compare with. Empty: the latest release that has results. "none": no comparison.'
         required: false
@@ -96,6 +101,8 @@ jobs:
       META_SIZE: ${{ inputs.meta-size }}
       # Rough upper bound of what a profile writes per storage host before space is reclaimed.
       MIN_STORAGE_DISK_GB: ${{ inputs.profile == 'standard' && '300' || '50' }}
+      # cluster.sh applies benchmarks/tunings/$TUNING.conf; empty means the shipped defaults.
+      TUNING: ${{ inputs.tuning != 'default' && inputs.tuning || '' }}
       BENCH_WORK: ${{ github.workspace }}/../bench-work
       RESULTS: ${{ github.workspace }}/../bench-results
     steps:
@@ -110,6 +117,10 @@ jobs:
           done
           [[ "${REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref '${REF}'"; exit 1; }
           [[ -z "${BASELINE}" || "${BASELINE}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid baseline '${BASELINE}'"; exit 1; }
+          if [ "${PUBLISH}" = true ] && [ -n "${TUNING}" ]; then
+            echo "::error::publish stores the release's default-settings result; run tuned benchmarks without publish"
+            exit 1
+          fi
           if [ "${PUBLISH}" = true ] && ! [[ "${REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]; then
             echo "::error::publish needs ref to be a release tag such as v0.1.0, not '${REF}'"
             exit 1
@@ -151,6 +162,7 @@ jobs:
           else
             label="$(echo "${REF}" | tr '/' '-')-${COMMIT:0:7}-run${GITHUB_RUN_ID}"
           fi
+          if [ -n "${TUNING}" ]; then label="${label}-${TUNING}"; fi
           echo "label=${label}" >> "$GITHUB_OUTPUT"
           echo "archive=candybox-benchmark-${label}.tar.gz" >> "$GITHUB_OUTPUT"
 
@@ -221,15 +233,21 @@ jobs:
           WARP_VERSION: ${{ steps.versions.outputs.WARP_VERSION }}
           BOOKKEEPER_IMAGE: ${{ steps.versions.outputs.BOOKKEEPER_IMAGE }}
           ZOOKEEPER_IMAGE: ${{ steps.versions.outputs.ZOOKEEPER_IMAGE }}
+          TUNING_NAME: ${{ inputs.tuning }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p "${RESULTS}"
-          jq -n --arg label "${LABEL}" --arg ref "${REF}" --arg commit "${COMMIT}" \
+          settings='[]'
+          if [ -n "${TUNING}" ]; then
+            settings=$(grep -E '^[a-z]+ ' "harness/benchmarks/tunings/${TUNING}.conf" | jq -R . | jq -s .)
+          fi
+          jq -n --arg tuning "${TUNING_NAME}" --argjson tuning_settings "${settings}" --arg label "${LABEL}" --arg ref "${REF}" --arg commit "${COMMIT}" \
             --arg profile "${PROFILE}" --arg region "${REGION}" --arg storage "${STORAGE_SIZE}" \
             --arg client "${CLIENT_SIZE}" --arg meta "${META_SIZE}" --arg warp "${WARP_VERSION}" \
             --arg bk "${BOOKKEEPER_IMAGE}" --arg zk "${ZOOKEEPER_IMAGE}" --arg url "${RUN_URL}" \
             --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{mode: "digitalocean", label: $label, ref: $ref, commit: $commit, profile: $profile,
+              tuning: $tuning, tuning_settings: $tuning_settings,
               region: $region, storage_size: $storage, client_size: $client, meta_size: $meta,
               storage_hosts: 3, warp_version: $warp, bookkeeper_image: $bk, zookeeper_image: $zk,
               run_url: $url, started_at: $started}' > "${RESULTS}/meta.json"

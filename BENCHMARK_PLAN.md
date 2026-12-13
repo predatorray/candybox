@@ -26,14 +26,15 @@ Goals:
 
 Non-goals (for this change):
 
-- Benchmarks of other products (the deploy layer is ready for them; see §10).
+- Benchmarks of other products (the deploy layer is ready for them; see §12).
 - Nightly or per-PR performance runs, and failing a build on a regression. The comparison is
   informational until enough runs exist to know the noise level.
 - Publishing performance claims in the README or docs site. Numbers are evidence attached to a
   release; claims need their own review (constitution §VII and the documentation rules).
 - Microbenchmarks of the LSM engine (`PutLockHoldBenchmark` stays as it is).
-- Tuning Candybox for the benchmark. The cluster runs the shipped defaults, with only heap sizes and
-  the addresses changed, so the numbers describe what a user gets.
+- Tuning Candybox for the release benchmark. Release runs use the shipped defaults, with only heap
+  sizes and addresses changed, so the numbers describe what a user gets. Tuned settings run
+  separately, as named tuning sets (§9), and are never published as a release's result.
 
 ## 2. Constitution check
 
@@ -246,7 +247,32 @@ three bookies, three nodes and three gateways, each instance on its own ports. I
 profile against them, summarizes and tears down. Numbers from one machine are not comparable with
 cluster runs. Local mode exists to test the harness and to try a workload quickly.
 
-## 9. Acceptance scenarios
+## 9. Tuning sets
+
+A tuning set (`benchmarks/tunings/NAME.conf`) changes settings for one run, so a setting can be
+A/B tested against the shipped defaults before anyone recommends it. Each line names a role and one
+setting: container environment for `node`, `gateway` or `bookie` (Candybox's `CANDYBOX_*` keys,
+BookKeeper's `BK_*` keys, JVM options through `CANDYBOX_EXTRA_OPTS`), or a kernel setting applied
+with `sysctl` on every droplet (`sysctl`) or only on the load client (`client`). The workflow
+(`tuning` input), `do/run.sh` and `local.sh` (`--tuning`) apply them; `local.sh` skips kernel
+settings because the machine is shared. The summary lists every setting, a tuned run's label ends in
+the set's name, and the workflow refuses to `publish` a tuned run.
+
+Only fair settings qualify: ones an operator could run in production without weakening a guarantee
+(§2). Never as a tuning set: turning off the journal fsync, lowering replication or quorums,
+turning off SigV4 or payload hashing, or sizing data to fit a cache.
+
+Sets provided: `partitions-24`, `memtable-32m`, `bookie-threads`, `kernel-net`, `zgc`, and `tuned`
+(the first four together). `benchmarks/README.md` explains each.
+
+First evidence (2026-12-13): every set except `kernel-net` ran once against two default runs on a
+single 4-CPU machine with `local.sh`. The two default runs differed by up to 19% in throughput, and
+no set moved outside that range; the machine was CPU-bound with ten JVMs and warp on it, which hides
+what these settings change. So nothing is recommended yet. The next step is A/B runs on the default
+droplet sizes, at least two per variant, and only a setting that beats the run-to-run spread there
+goes into `OPERATIONS.md` as a recommendation.
+
+## 10. Acceptance scenarios
 
 1. A `quick` ad hoc run on a branch creates five droplets, produces `summary.md` with non-zero
    throughput and zero errors for every test, uploads the artifact and leaves no droplets, firewall
@@ -260,7 +286,7 @@ cluster runs. Local mode exists to test the harness and to try a workload quickl
 6. `benchmarks/local.sh quick` passes on a developer machine with Docker.
 7. A size not offered in the selected region fails the run before any droplet is created.
 
-## 10. Decisions
+## 11. Decisions
 
 Recorded on 2026-12-13:
 
@@ -274,7 +300,7 @@ Recorded on 2026-12-13:
   workflow), then each new release automatically. Older releases are not backfilled.
 - **Runtime is Docker** with host networking and bind mounts, as explained in §3.
 
-## 11. Later work
+## 12. Later work
 
 - Other systems: add `benchmarks/systems/<name>/deploy.sh` beside Candybox's, run the same profile
   on the same droplets one system after another, wiping the disks in between.

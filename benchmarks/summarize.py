@@ -181,13 +181,16 @@ def markdown(summary, baseline):
     meta = summary.get("meta") or {}
     lines = ["# Candybox benchmark: %s" % (meta.get("label") or meta.get("ref") or "local run"), ""]
     facts = [("Ref", meta.get("ref")), ("Commit", meta.get("commit")),
-             ("Profile", meta.get("profile")), ("Mode", meta.get("mode")),
+             ("Profile", meta.get("profile")), ("Tuning", meta.get("tuning")),
+             ("Mode", meta.get("mode")),
              ("Region", meta.get("region")), ("Storage hosts", meta.get("storage_size")),
              ("Client host", meta.get("client_size")), ("warp", meta.get("warp_version")),
              ("Started", meta.get("started_at"))]
     for key, value in facts:
         if value:
             lines.append("- **%s:** `%s`" % (key, value))
+    for setting in meta.get("tuning_settings") or []:
+        lines.append("  - `%s`" % setting)
     lines.append("")
 
     failed = [t["name"] for t in summary["tests"] if t["status"] != 0]
@@ -251,7 +254,8 @@ def markdown(summary, baseline):
 def environment_differences(summary, baseline):
     notes = []
     meta, bmeta = summary.get("meta") or {}, baseline.get("meta") or {}
-    for key, label in (("mode", "mode"), ("profile", "profile"), ("region", "region"),
+    for key, label in (("mode", "mode"), ("profile", "profile"), ("tuning", "tuning"),
+                       ("region", "region"),
                        ("storage_size", "storage size"), ("client_size", "client size"),
                        ("warp_version", "warp version")):
         if meta.get(key) != bmeta.get(key):

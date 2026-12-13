@@ -5,9 +5,11 @@
 # tests the harness and gives rough numbers; one machine's numbers are not comparable with the
 # DigitalOcean runs. See benchmarks/README.md.
 #
-#   benchmarks/local.sh [PROFILE] [--out DIR] [--keep]
+#   benchmarks/local.sh [PROFILE] [--tuning NAME] [--out DIR] [--keep]
 #
 #   PROFILE   a name in benchmarks/profiles (quick, standard) or a file path [quick]
+#   --tuning  a name in benchmarks/tunings or a file path; its kernel (sysctl) lines are not applied
+#             here, because this machine is shared [none: the shipped defaults]
 #   --out     results directory [benchmarks/results/local-<UTC time>]
 #   --keep    leave the cluster running afterwards (clean up with: host/services.sh clean)
 #
@@ -25,11 +27,12 @@ source "${HERE}/lib/common.sh"
 # shellcheck source=versions.env
 source "${HERE}/versions.env"
 
-profile=quick out="" keep=false
+profile=quick out="" keep=false tuning=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out=$2; shift 2 ;;
     --keep) keep=true; shift ;;
+    --tuning) tuning=$2; shift 2 ;;
     -*) die "unknown option $1" ;;
     *) profile=$1; shift ;;
   esac
@@ -37,6 +40,14 @@ done
 [[ -f "${profile}" ]] || profile="${HERE}/profiles/${profile}.conf"
 [[ -f "${profile}" ]] || die "no such profile: ${profile}"
 out=${out:-${HERE}/results/local-$(date -u +%Y%m%dT%H%M%SZ)}
+tuning_name=default
+if [[ -n "${tuning}" ]]; then
+  [[ -f "${tuning}" ]] || tuning="${HERE}/tunings/${tuning}.conf"
+  [[ -f "${tuning}" ]] || die "no such tuning: ${tuning}"
+  tuning_name=$(basename "${tuning}" .conf)
+  TUNING_FILE=$(cd "$(dirname "${tuning}")" && pwd)/$(basename "${tuning}")
+  export TUNING_FILE
+fi
 
 export CANDYBOX_IMAGE=${CANDYBOX_IMAGE:-candybox:bench}
 export BENCH_DATA_DIR=${BENCH_DATA_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/candybox-bench}
@@ -94,6 +105,8 @@ cat > "${out}/meta.json" <<JSON
 {
   "mode": "local",
   "profile": "$(basename "${profile}" .conf)",
+  "tuning": "${tuning_name}",
+  "tuning_settings": $(if [[ -n "${tuning}" ]]; then grep -E '^(node|gateway|bookie) ' "${tuning}" | jq -R . | jq -s .; else echo '[]'; fi),
   "candybox_image": "${CANDYBOX_IMAGE}",
   "candybox_image_id": "$(docker image inspect --format '{{.Id}}' "${CANDYBOX_IMAGE}")",
   "warp_version": "${WARP_VERSION}",

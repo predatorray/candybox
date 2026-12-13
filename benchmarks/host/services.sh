@@ -12,6 +12,7 @@
 #   services.sh gateway  INSTANCE CREDENTIALS_FILE [PORT=9711] [HEALTH_PORT=9712]
 #   services.sh wait-bookies COUNT
 #   services.sh wait-ready URL            # a /readyz endpoint
+#   services.sh sysctl ROLE               # apply the tuning's sysctl lines for this host's role
 #   services.sh logs OUT_DIR              # docker logs of every benchmark container
 #   services.sh clean                     # remove every benchmark container and its data
 #
@@ -25,6 +26,8 @@
 #   NODE_HEAP_OPTS      JVM heap options of a node [-Xms512m -Xmx512m]
 #   GATEWAY_HEAP_OPTS   JVM heap options of a gateway [-Xms512m -Xmx512m]
 #   BOOKIE_ALLOW_LOOPBACK  set to true when bookies advertise 127.0.0.1 (local mode) [false]
+#   TUNING_FILE         a tuning set (benchmarks/tunings/*.conf) whose settings override the defaults
+#                       above for every service started [none: the shipped defaults]
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -45,6 +48,28 @@ BOOKIE_DIRECT=${BOOKIE_DIRECT:-1g}
 NODE_HEAP_OPTS=${NODE_HEAP_OPTS:--Xms512m -Xmx512m}
 GATEWAY_HEAP_OPTS=${GATEWAY_HEAP_OPTS:--Xms512m -Xmx512m}
 BOOKIE_ALLOW_LOOPBACK=${BOOKIE_ALLOW_LOOPBACK:-false}
+TUNING_FILE=${TUNING_FILE:-}
+if [[ -n "${TUNING_FILE}" && ! -f "${TUNING_FILE}" ]]; then
+  die "no tuning file at ${TUNING_FILE}"
+fi
+
+# tuning ROLE: the tuning file's "ROLE KEY=VALUE" lines for one role, as KEY=VALUE lines.
+# Roles: node, gateway and bookie (container environment), sysctl (kernel settings).
+tuning() {
+  [[ -n "${TUNING_FILE}" ]] || return 0
+  local role kv
+  while read -r role kv; do
+    [[ -z "${role}" || "${role}" == \#* ]] && continue
+    case "${role}" in node|gateway|bookie|sysctl|client) ;; *) die "unknown role '${role}' in ${TUNING_FILE}" ;; esac
+    [[ "${kv}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*= ]] || die "bad setting '${kv}' in ${TUNING_FILE}"
+    [[ "${role}" == "$1" ]] && printf '%s\n' "${kv}"
+  done < "${TUNING_FILE}"
+}
+# tuning_env ROLE: docker run arguments (-e KEY=VALUE ...) for one role, printed NUL-separated.
+tuning_env() {
+  local kv
+  while IFS= read -r kv; do printf '%s\0%s\0' -e "${kv}"; done < <(tuning "$1")
+}
 
 LABEL=candybox-bench=1
 BK_ENV=(
@@ -87,8 +112,9 @@ cmd_bk_init() {
 
 cmd_bookie() {
   local instance=${1:?instance} address=${2:?advertised address} port=${3:-3181} stats=${4:-8000}
-  local dir="${BENCH_DATA_DIR}/bookie-${instance}"
+  local dir="${BENCH_DATA_DIR}/bookie-${instance}" extra=()
   mkdir -p "${dir}"
+  mapfile -d '' -t extra < <(tuning_env bookie)
   run "cb-bench-bookie-${instance}" \
     "${BK_ENV[@]}" \
     -e "BK_advertisedAddress=${address}" \
@@ -100,11 +126,13 @@ cmd_bookie() {
     -e "BOOKIE_MAX_HEAP_MEMORY=${BOOKIE_HEAP}" \
     -e "BOOKIE_MAX_DIRECT_MEMORY=${BOOKIE_DIRECT}" \
     -v "${dir}:/data/bookkeeper" \
+    "${extra[@]}" \
     "${BOOKKEEPER_IMAGE}"
 }
 
 cmd_node() {
-  local id=${1:?node id} address=${2:?advertised address} port=${3:-9709} health=${4:-9710}
+  local id=${1:?node id} address=${2:?advertised address} port=${3:-9709} health=${4:-9710} extra=()
+  mapfile -d '' -t extra < <(tuning_env node)
   run "cb-bench-node-${id}" \
     -e "CANDYBOX_NODE_ID=${id}" \
     -e "CANDYBOX_ZOOKEEPER_CONNECT=${ZK_CONNECT}" \
@@ -112,12 +140,14 @@ cmd_node() {
     -e "CANDYBOX_ADVERTISED=${address}:${port}" \
     -e "CANDYBOX_HEALTH_PORT=${health}" \
     -e "CANDYBOX_HEAP_OPTS=${NODE_HEAP_OPTS}" \
+    "${extra[@]}" \
     "${CANDYBOX_IMAGE}" server /opt/candybox/conf/candybox.properties.example
 }
 
 cmd_gateway() {
-  local instance=${1:?instance} credentials=${2:?credentials file} port=${3:-9711} health=${4:-9712}
+  local instance=${1:?instance} credentials=${2:?credentials file} port=${3:-9711} health=${4:-9712} extra=()
   [[ -f "${credentials}" ]] || die "no credentials file at ${credentials}"
+  mapfile -d '' -t extra < <(tuning_env gateway)
   run "cb-bench-gateway-${instance}" \
     -e "CANDYBOX_ZOOKEEPER_CONNECT=${ZK_CONNECT}" \
     -e "CANDYBOX_S3_BIND=0.0.0.0:${port}" \
@@ -126,6 +156,7 @@ cmd_gateway() {
     -e "CANDYBOX_S3_AUTH_ENABLED=true" \
     -e "CANDYBOX_AUTH_CREDENTIALS_FILE=/etc/candybox/bench-credentials.properties" \
     -v "$(cd "$(dirname "${credentials}")" && pwd)/$(basename "${credentials}"):/etc/candybox/bench-credentials.properties:ro" \
+    "${extra[@]}" \
     "${CANDYBOX_IMAGE}" s3-gateway /opt/candybox/conf/candybox-s3-gateway.properties.example
 }
 
@@ -144,6 +175,17 @@ cmd_wait_bookies() {
 
 cmd_wait_ready() {
   wait_for "${1:?url}" 300 http_body_is "$1" ready
+}
+
+# sysctl ROLE: apply the tuning's kernel settings on this host. "sysctl" lines apply to every host,
+# "client" lines only to the load client. Needs root.
+cmd_sysctl() {
+  local role=${1:?role: storage, meta or client} kv applied=0
+  while IFS= read -r kv; do
+    sysctl -q -w "${kv}" || die "sysctl ${kv} failed"
+    applied=$((applied + 1))
+  done < <(tuning sysctl; [[ "${role}" == client ]] && tuning client)
+  log "applied ${applied} kernel settings"
 }
 
 cmd_logs() {
@@ -180,6 +222,7 @@ case "${command}" in
   gateway) cmd_gateway "$@" ;;
   wait-bookies) cmd_wait_bookies "$@" ;;
   wait-ready) cmd_wait_ready "$@" ;;
+  sysctl) cmd_sysctl "$@" ;;
   logs) cmd_logs "$@" ;;
   clean) cmd_clean "$@" ;;
   *) sed -n '3,30p' "$0" >&2; exit 2 ;;
