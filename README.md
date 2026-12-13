@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://www.producthunt.com/products/candybox?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-candybox" target="_blank" rel="noopener noreferrer"><img alt="Candybox - Object Storage, Sorted By Design. | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1358562&amp;theme=light&amp;t=1797140554975"></a>
+</p>
+
+<p align="center">
   <a href="https://predatorray.github.io/candybox/"><img alt="Documentation" src="https://img.shields.io/badge/docs-website-blue"></a>
   <a href="https://javadoc.io/doc/me.predatorray.candybox/candybox-client"><img alt="Javadoc" src="https://javadoc.io/badge2/me.predatorray.candybox/candybox-client/javadoc.svg"></a>
   <a href="https://central.sonatype.com/artifact/me.predatorray.candybox/candybox-client"><img alt="Maven Central Version" src="https://img.shields.io/maven-central/v/me.predatorray.candybox/candybox-client"></a>
