@@ -386,3 +386,15 @@ body {
   scrollbar-width: thin;
   scrollbar-color: var(--gray-200) transparent;
 }
+
+// Prompt blocks from the agent-prompt shortcode: wrap long prompts instead of scrolling sideways.
+.agent-prompt {
+  pre code {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .agent-prompt-links {
+    margin-top: -0.5rem;
+    font-size: 0.875em;
+  }
+}

@@ -1,0 +1,16 @@
+{{- /*
+  A copyable prompt with links that open it in well-known chat agents.
+  Usage: {{< agent-prompt >}}Prompt text{{< /agent-prompt >}}
+  The prompt is plain text; line breaks are kept. The links prefill the prompt through each app's
+  `q` query parameter (not an official API of those apps, so check them when editing).
+*/ -}}
+{{- $prompt := .Inner | strings.TrimSpace -}}
+{{- $q := replace ($prompt | urlquery) "+" "%20" -}}
+<div class="agent-prompt">
+<pre><code>{{ $prompt }}</code></pre>
+<p class="agent-prompt-links">Open in:
+  <a href="{{ printf "https://claude.ai/new?q=%s" $q | safeURL }}" target="_blank" rel="noopener">Claude</a> ·
+  <a href="{{ printf "https://chatgpt.com/?q=%s" $q | safeURL }}" target="_blank" rel="noopener">ChatGPT</a> ·
+  <a href="{{ printf "https://www.perplexity.ai/search?q=%s" $q | safeURL }}" target="_blank" rel="noopener">Perplexity</a>
+</p>
+</div>
