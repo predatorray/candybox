@@ -1,0 +1,48 @@
+name: Benchmark sweeper
+
+# Safety net for the Benchmark workflow: deletes benchmark droplets, firewalls, SSH keys and empty
+# tags older than four hours, in case a run's own teardown failed. It never starts a benchmark.
+# Without the DIGITALOCEAN_ACCESS_TOKEN secret it does nothing.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      max-age-hours:
+        description: 'Delete benchmark resources older than this many hours.'
+        required: false
+        default: '4'
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: Delete stale benchmark resources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+      MAX_AGE_HOURS: ${{ inputs.max-age-hours || '4' }}
+    steps:
+      - name: Check for the DigitalOcean token
+        id: token
+        run: echo "configured=$([ -n "${DIGITALOCEAN_ACCESS_TOKEN}" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.configured == 'true'
+        with:
+          sparse-checkout: benchmarks
+
+      - name: Install doctl
+        if: steps.token.outputs.configured == 'true'
+        uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      - name: Sweep
+        if: steps.token.outputs.configured == 'true'
+        run: |
+          [[ "${MAX_AGE_HOURS}" =~ ^[0-9]+$ && "${MAX_AGE_HOURS}" -ge 4 ]] \
+            || { echo "::error::max-age-hours must be a whole number of at least 4 (a run may last 3 hours)"; exit 1; }
+          benchmarks/do/cluster.sh sweep "${MAX_AGE_HOURS}"

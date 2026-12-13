@@ -269,3 +269,6 @@ in-JVM BookKeeper and ZooKeeper.
 mvn -q -DskipTests package   # build everything, including the distribution archive
 mvn verify                   # unit and integration tests
 ```
+
+Performance benchmarks (a local three-node cluster driven by warp, and the per-release DigitalOcean
+run) are described in [benchmarks/README.md](benchmarks/README.md).
