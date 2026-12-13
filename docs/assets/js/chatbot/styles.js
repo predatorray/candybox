@@ -98,9 +98,12 @@ header .spacer { flex: 1; }
 .icon-btn svg { width: 18px; height: 18px; }
 
 .status { padding: 10px 16px; border-bottom: 1px solid var(--cb-border); font-size: 12.5px; color: var(--cb-muted); }
-.status .bar { height: 4px; border-radius: 4px; background: var(--cb-bubble); margin-top: 6px; overflow: hidden; }
-.status .bar span { display: block; height: 100%; width: 0; background: var(--cb-gradient); transition: width .3s ease; }
-.status .bar.indeterminate span { width: 35%; animation: slide 1.2s ease-in-out infinite; }
+.bar { height: 4px; border-radius: 4px; background: var(--cb-bubble); margin-top: 6px; overflow: hidden; }
+.bar span { display: block; height: 100%; width: 0; background: var(--cb-gradient); transition: width .3s ease; }
+.bar.indeterminate span { width: 35%; animation: slide 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .bar.indeterminate span { animation: none; width: 100%; opacity: .5; } }
+.model-progress { display: block; min-width: min(240px, 60vw); color: var(--cb-muted); font-size: 13px; }
+.model-progress .bar { margin-top: 8px; background: var(--cb-bg); }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 .status .actions { display: flex; gap: 8px; }
 .status .actions:has(button:not([hidden])) { margin-top: 8px; }

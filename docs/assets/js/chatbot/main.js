@@ -142,7 +142,7 @@ class ChatWidget {
   persist() {
     try {
       const messages = this.messages.filter((m) => m.kind !== 'pending').slice(-MAX_STORED_MESSAGES);
-      sessionStorage.setItem(STORE_KEY, JSON.stringify({ messages }, (k, v) => (k === 'el' ? undefined : v)));
+      sessionStorage.setItem(STORE_KEY, JSON.stringify({ messages }, (k, v) => (k === 'el' || k === 'progressView' ? undefined : v)));
     } catch {
       // storage full or disabled: the chat still works for this page
     }
@@ -339,8 +339,9 @@ class ChatWidget {
     this.declineButton.hidden = true;
     this.status.classList.remove('consent');
     this.statusBar.hidden = false;
-    this.statusBar.classList.toggle('indeterminate', state === 'loading' || state === 'idle');
-    this.statusBar.firstChild.style.width = `${pct}%`;
+    const indeterminate = state === 'loading' || state === 'idle';
+    this.statusBar.classList.toggle('indeterminate', indeterminate);
+    this.statusBar.firstChild.style.width = indeterminate ? '' : `${pct}%`; // the class sizes a moving segment
     if (state === 'ready') {
       this.status.hidden = true;
     } else if (state === 'error') {
@@ -383,12 +384,60 @@ class ChatWidget {
       this.statusText.textContent = 'Getting the on-device AI model ready…';
     }
     this.host.hidden = this.host.hidden && state === 'error';
-    // A question asked before the visitor allowed the download now just waits for the model.
+    // A question waiting for the model shows the download in its bubble too.
     const pending = this.messages.at(-1);
-    if (pending?.kind === 'pending' && pending.waitingForConsent && !this.model.needsConsent) {
-      pending.waitingForConsent = false;
-      this.setPending(pending, 'Waiting for the AI model to be ready…');
+    if (pending?.kind === 'pending' && pending.waitingForModel) this.updateModelProgress(pending);
+  }
+
+  /** What a waiting question's bubble says about the model, and whether its bar is determinate. */
+  modelProgressView() {
+    const { state, progress } = this.model;
+    const pct = Math.round(progress * 100);
+    if (this.model.needsConsent) return { key: 'consent', label: 'Download the AI model above to get an answer.' };
+    if (state === 'downloading') return { key: 'download', label: `Downloading the AI model… ${pct}%`, pct };
+    if (state === 'waiting') return { key: 'paused', label: 'The AI model download is paused. Resume it above to get an answer.' };
+    return { key: 'loading', label: 'Getting the AI model ready…' };
+  }
+
+  /** The waiting bubble's label and progress bar (a bar only while the model downloads or loads). */
+  renderModelProgress(m) {
+    const view = this.modelProgressView();
+    const label = h('span', {}, view.label);
+    const fill = h('span');
+    const showBar = view.key === 'download' || view.key === 'loading';
+    const bar = h(
+      'div',
+      {
+        class: view.key === 'download' ? 'bar' : 'bar indeterminate',
+        role: 'progressbar',
+        'aria-label': 'AI model download',
+        'aria-valuemin': '0',
+        'aria-valuemax': '100',
+        hidden: !showBar,
+      },
+      fill,
+    );
+    m.progressView = { key: view.key, label, fill, bar };
+    this.setProgress(m.progressView, view);
+    return h('div', { class: 'model-progress' }, label, bar);
+  }
+
+  setProgress(refs, view) {
+    refs.label.textContent = view.label;
+    if (view.key === 'download') {
+      refs.fill.style.width = `${view.pct}%`;
+      refs.bar.setAttribute('aria-valuenow', String(view.pct));
+    } else {
+      refs.bar.removeAttribute('aria-valuenow');
     }
+  }
+
+  /** Updates the waiting bubble in place while only the percentage changes; re-renders it otherwise. */
+  updateModelProgress(m) {
+    const view = this.modelProgressView();
+    if (this.model.state === 'ready') return; // ask() moves on to "Reading the docs…"
+    if (m.progressView?.key === view.key) this.setProgress(m.progressView, view);
+    else this.updateMessage(m);
   }
 
   onStatusButton() {
@@ -454,6 +503,8 @@ class ChatWidget {
     let el;
     if (m.role === 'user') {
       el = h('div', { class: 'msg user' }, m.text);
+    } else if (m.kind === 'pending' && m.waitingForModel && this.model.state !== 'ready') {
+      el = h('div', { class: 'msg bot' }, this.renderModelProgress(m));
     } else if (m.kind === 'pending') {
       el = h('div', { class: 'msg bot' }, h('span', { class: 'thinking' }, h('i'), h('i'), h('i'), m.status || 'Thinking…'));
     } else {
@@ -492,6 +543,8 @@ class ChatWidget {
 
   setPending(message, status) {
     message.status = status;
+    message.waitingForModel = false;
+    delete message.progressView;
     this.updateMessage(message);
   }
 
@@ -569,13 +622,8 @@ class ChatWidget {
     const message = this.addMessage({
       role: 'bot',
       kind: 'pending',
-      status:
-        this.model.state === 'ready'
-          ? 'Reading the docs…'
-          : this.model.needsConsent
-            ? 'Download the AI model above to get an answer.'
-            : 'Waiting for the AI model to be ready…',
-      waitingForConsent: this.model.needsConsent,
+      status: 'Reading the docs…',
+      waitingForModel: this.model.state !== 'ready',
     });
     this.busy = true;
     this.abort = new AbortController();

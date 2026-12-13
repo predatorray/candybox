@@ -97,7 +97,8 @@ model runs on the visitor's device; no question leaves the browser, and the site
   and questions download nothing until the visitor allows it; a question asked before that waits
   and is answered once the model is ready. The answer is remembered in `localStorage`, so the
   visitor is asked once per site, and a download the browser paused resumes on their next click.
-  The button shows a progress ring and the panel a progress bar while the model downloads.
+  The button shows a progress ring and the panel a progress bar while the model downloads, and a
+  question that is waiting for the model shows the same progress in its reply bubble.
 - **Knowledge.** Answers come only from this site: the assistant fetches `/llms.txt` and the
   same-origin `index.md` pages it lists (the "Optional" GitHub links are skipped), splits them at
   headings, and puts the best-matching sections (BM25) into each prompt, numbered. The model cites
