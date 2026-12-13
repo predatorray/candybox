@@ -50,7 +50,7 @@ home:
     items: [Apache BookKeeper, Apache ZooKeeper, Netty, Java 17, S3 REST API, Kubernetes & Helm]
 
   stats:
-    - { value: "O(1)", label: "work to delete a whole prefix or key range" }
+    - { value: "O(1)", mono: true, label: "work to delete a whole prefix or key range" }
     - { value: "0 bytes", label: "moved by copy and rename" }
     - { value: "1", label: "fenced owner per partition, always" }
     - { value: "100%", label: "open source, Apache License 2.0" }

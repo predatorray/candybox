@@ -3,6 +3,7 @@ import Container from '@mui/material/Container';
 import Grid from '@mui/material/Grid2';
 import Typography from '@mui/material/Typography';
 import { GradientText } from '../components';
+import { fontMono } from '../theme';
 
 /** "Built on" wordmark strip followed by a stats band. */
 export default function Proof({ data }) {
@@ -54,7 +55,7 @@ export default function Proof({ data }) {
                 }}
               >
                 <Typography sx={{ fontWeight: 800, fontSize: { xs: '2rem', md: '2.6rem' }, letterSpacing: '-0.04em', lineHeight: 1.1 }}>
-                  <GradientText>{stat.value}</GradientText>
+                  <GradientText sx={stat.mono ? { fontFamily: fontMono } : undefined}>{stat.value}</GradientText>
                 </Typography>
                 <Typography sx={{ mt: 1, color: 'text.secondary', fontSize: '0.92rem', lineHeight: 1.5 }}>{stat.label}</Typography>
               </Grid>
