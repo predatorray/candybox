@@ -9,3 +9,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <!-- End Google Tag Manager -->
 {{- end }}{{ end }}
 {{- partial "site/fonts.html" . }}
+{{- /* "Copy" button on every code block; see assets/js/code-copy.js and .cbx-code in _custom.scss. */ -}}
+{{- with resources.Get "js/code-copy.js" | resources.Minify | resources.Fingerprint }}
+<script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
+{{- end }}
