@@ -1,0 +1,6 @@
+{{- /* Agent hint at the end of every manual page; styled by .cbx-agent-hint in assets/_custom.scss. */ -}}
+{{- $md := .OutputFormats.Get "markdown" -}}
+{{- $llms := site.Home.OutputFormats.Get "llms" -}}
+{{- if and $md $llms }}
+<p class="cbx-agent-hint">For language models and agents: this page as <a href="{{ $md.RelPermalink }}" type="text/markdown">Markdown</a>, and the <a href="{{ $llms.RelPermalink }}" type="text/plain">llms.txt</a> index of the whole manual.</p>
+{{- end }}

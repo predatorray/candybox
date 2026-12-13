@@ -20,6 +20,7 @@ docs/
 │   ├── home.html            # home page shell: mounts the React app, no-JS fallback
 │   ├── home.llms.txt        # /llms.txt, the documentation index for agents
 │   ├── all.markdown.md      # index.md, the Markdown copy of each page
+│   ├── robots.txt           # /robots.txt: allows all crawlers, points at the sitemap
 │   ├── _markup/, _shortcodes/  # Markdown variants of code blocks, tabs and hints for index.md
 │   └── _partials/           # GTM + fonts (docs/inject/head), manual top bar, home helpers,
 │                            # the chat assistant's loader (site/chatbot.html)
@@ -74,6 +75,21 @@ in `config.toml`):
 - **`/llms.txt`** ([llmstxt.org](https://llmstxt.org)): a Markdown index linking every manual page's
   `index.md` with its `description`, in sidebar order, plus the design and operations documents from
   the repository under "Optional". The template is `layouts/home.llms.txt`.
+
+- **Provenance in `index.md`**: the template adds a blockquote under the H1 with the canonical page
+  URL, last-updated date, release and the `llms.txt` URL, generated from the page itself, so the
+  source keeps one copy of the content.
+- **HTML hints**: every page has `<link rel="llms-txt">` in the head (`inject/head.html`), and
+  manual pages end with a line linking their Markdown copy and `llms.txt` (`inject/content-after.html`).
+
+## Search engines
+
+- `/robots.txt` (`layouts/robots.txt`) allows all crawlers, AI crawlers included, and lists the sitemap.
+- `/sitemap.xml` is Hugo's. Taxonomy pages are disabled (`disableKinds` in `config.toml`), so it lists
+  content pages only.
+- JSON-LD comes from `layouts/_partials/site/jsonld.html`: `SoftwareApplication` and `WebSite` on the
+  home page, `TechArticle` and `BreadcrumbList` on every other page. It reads front matter and
+  `params`, so new pages need nothing extra.
 
 The "Ask Claude / ChatGPT / Perplexity" badges in the root `README.md` send a prompt that points at
 `llms.txt`, so keep its URL stable.

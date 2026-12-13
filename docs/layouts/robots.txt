@@ -1,0 +1,22 @@
+{{- /*
+  /robots.txt. Everything is public and crawlable, search engines and AI crawlers alike: the
+  documentation is meant to be found and quoted. The named user agents are listed only to make that
+  explicit; the sitemap and llms.txt are the discovery entry points.
+*/ -}}
+User-agent: *
+Allow: /
+
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Google-Extended
+Allow: /
+
+Sitemap: {{ "sitemap.xml" | absURL }}
+{{ with site.Home.OutputFormats.Get "llms" -}}
+# Index of the documentation for language models and agents: {{ .Permalink }}
+{{ end -}}
