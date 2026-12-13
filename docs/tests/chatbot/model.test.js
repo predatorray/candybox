@@ -80,52 +80,49 @@ test('an installed model is prepared right away, without a gesture', async () =>
   assert.deepEqual(lm.created[0].expectedOutputs, [{ type: 'text', languages: ['en'] }]);
 });
 
-test('a model to download starts on the first trusted gesture and reports progress', async () => {
+test('a model to download is never fetched without consent, not even on gestures', async () => {
   const lm = new FakeLanguageModel({ availability: 'downloadable', needsActivation: true });
   const scope = fakeScope(lm);
   const host = new ModelHost({ lm, availability: 'downloadable', scope });
+  host.start();
+  lm.activation.isActive = true;
+  for (const type of ['pointerdown', 'keydown', 'click']) scope.dispatchEvent(new Event(type));
+  await tick();
+  assert.equal(lm.created.length, 0);
+  assert.equal(host.state, 'waiting');
+  assert.equal(host.needsConsent, true);
+});
+
+test('consent starts the download and reports progress', async () => {
+  const lm = new FakeLanguageModel({ availability: 'downloadable', needsActivation: true });
+  const host = new ModelHost({ lm, availability: 'downloadable', scope: fakeScope(lm) });
   const states = [];
   host.addEventListener('change', () => states.push(`${host.state}:${host.progress}`));
   host.start();
-  await tick();
-  assert.equal(host.state, 'waiting');
-  assert.equal(lm.created.length, 0, 'nothing downloads before a gesture');
-
   const ready = host.ready();
-  scope.dispatchEvent(new Event('pointerdown')); // no activation: ignored
-  assert.equal(lm.created.length, 0);
-  lm.activation.isActive = true;
-  scope.dispatchEvent(new Event('pointerdown'));
+  lm.activation.isActive = true; // the click on "Download the model"
+  host.consent();
   await ready;
+  assert.equal(host.consented, true);
+  assert.equal(host.needsConsent, false);
   assert.deepEqual(states, ['downloading:0', 'downloading:0', 'downloading:0.5', 'loading:1', 'ready:1']);
-  scope.dispatchEvent(new Event('keydown'));
-  assert.equal(lm.created.length, 2, 'listeners removed after the first gesture');
 });
 
-test('with Save-Data the download waits for an explicit prepare()', async () => {
-  const lm = new FakeLanguageModel({ availability: 'downloadable' });
-  const scope = fakeScope(lm);
-  lm.activation.isActive = true;
-  const host = new ModelHost({ lm, availability: 'downloadable', scope, saveData: true });
-  host.start();
-  scope.dispatchEvent(new Event('pointerdown'));
-  await tick();
-  assert.equal(lm.created.length, 0);
-  await host.prepare();
-  assert.equal(host.state, 'ready');
-});
-
-test('a gesture-less attempt re-arms the gesture listener', async () => {
+test('consent from an earlier page resumes the download, on the next gesture if needed', async () => {
   const lm = new FakeLanguageModel({ availability: 'downloading', needsActivation: true });
   const scope = fakeScope(lm);
-  const host = new ModelHost({ lm, availability: 'downloading', scope });
+  const host = new ModelHost({ lm, availability: 'downloading', scope, consented: true });
   host.start();
   await tick();
-  assert.equal(host.state, 'waiting');
+  assert.equal(host.state, 'waiting', 'the API refused without a gesture');
+  scope.dispatchEvent(new Event('pointerdown')); // no activation: ignored
+  assert.equal(lm.created.length, 0);
   lm.activation.isActive = true;
   scope.dispatchEvent(new Event('click'));
   await host.ready();
   assert.equal(host.state, 'ready');
+  scope.dispatchEvent(new Event('keydown'));
+  assert.equal(lm.created.length, 2, 'listeners removed after the first gesture');
 });
 
 test('a failed create rejects waiters and reports the error', async () => {

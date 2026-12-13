@@ -4,8 +4,9 @@
 // check is a runtime feature probe, not a browser check.
 //
 // Knowledge comes from the site's own Markdown copies of its pages (knowledge.js); the harness
-// that keeps answers to Candybox and to the docs is in guard.js; model.js gets the model
-// downloaded and loaded in the background before the visitor asks anything.
+// that keeps answers to Candybox and to the docs is in guard.js; model.js loads an installed
+// model in the background. A model that is not on the device yet is downloaded only after the
+// visitor allows it in the chat panel; that answer is remembered for the site.
 
 import * as guard from './guard.js';
 import { KnowledgeBase, htmlUrlFor, makeLocalizer, tokenize } from './knowledge.js';
@@ -14,6 +15,24 @@ import { ModelHost, contextWindow, measure, probeAvailability, promptApi, stream
 import { STYLES } from './styles.js';
 
 const STORE_KEY = 'candybox-chat:v1';
+// The visitor's permission to download the model, kept across visits (localStorage).
+const CONSENT_KEY = 'candybox-chat:model-download';
+
+function readConsent() {
+  try {
+    return localStorage.getItem(CONSENT_KEY) === 'allowed';
+  } catch {
+    return false;
+  }
+}
+
+function saveConsent() {
+  try {
+    localStorage.setItem(CONSENT_KEY, 'allowed');
+  } catch {
+    // storage disabled: ask again on the next page
+  }
+}
 const MAX_STORED_MESSAGES = 30;
 const ANSWER_RESERVE_TOKENS = 900;
 
@@ -24,13 +43,22 @@ const SUGGESTIONS = [
   'How does a node take over a partition after a failure?',
 ];
 
+// Icons as data: each is a list of SVG child elements, built with createElementNS (no markup
+// is ever parsed from a string).
 const ICONS = {
-  chat: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 14h4.5"/></svg>',
-  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-  reset: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
-  send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
-  stop: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  chat: { stroke: 2, shapes: [['path', { d: 'M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z' }], ['path', { d: 'M8.5 10.5h7M8.5 14h4.5' }]] },
+  close: { stroke: 2, shapes: [['path', { d: 'M6 6l12 12M18 6L6 18' }]] },
+  reset: { stroke: 2, shapes: [['path', { d: 'M3 12a9 9 0 1 0 3-6.7' }], ['path', { d: 'M3 4v5h5' }]] },
+  send: { stroke: 2.2, shapes: [['path', { d: 'M12 19V5M5 12l7-7 7 7' }]] },
+  stop: { fill: true, shapes: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 2 }]] },
 };
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svg(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
 
 /** Tiny element builder. Strings become text nodes; nothing is parsed as HTML. */
 function h(tag, attrs = {}, ...children) {
@@ -45,11 +73,19 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-/** Builds an element from one of the fixed SVG icons above (trusted, static markup). */
+/** Builds one of the icons above. */
 function icon(name) {
-  const t = document.createElement('template');
-  t.innerHTML = ICONS[name];
-  return t.content.firstElementChild;
+  const { stroke, fill, shapes } = ICONS[name];
+  const el = svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+  if (name === 'chat') el.setAttribute('class', 'icon');
+  if (fill) el.setAttribute('fill', 'currentColor');
+  else {
+    for (const [k, v] of Object.entries({ fill: 'none', stroke: 'currentColor', 'stroke-width': stroke, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) {
+      el.setAttribute(k, String(v));
+    }
+  }
+  for (const [tag, attrs] of shapes) el.append(svg(tag, attrs));
+  return el;
 }
 
 /** Settles with the promise, or rejects as soon as the signal aborts. */
@@ -83,7 +119,7 @@ class ChatWidget {
       lm,
       availability,
       scope: window,
-      saveData: Boolean(navigator.connection?.saveData),
+      consented: readConsent(),
     });
     this.messages = [];
     this.open = false;
@@ -164,8 +200,15 @@ class ChatWidget {
 
     this.statusText = h('div', { class: 'status-text' });
     this.statusBar = h('div', { class: 'bar' }, h('span'));
-    this.statusButton = h('button', { type: 'button', hidden: true, onclick: () => this.onStatusButton() });
-    this.status = h('div', { class: 'status', role: 'status' }, this.statusText, this.statusBar, this.statusButton);
+    this.statusButton = h('button', { class: 'primary', type: 'button', hidden: true, onclick: () => this.onStatusButton() });
+    this.declineButton = h('button', { type: 'button', hidden: true, onclick: () => this.toggle(false) }, 'Not now');
+    this.status = h(
+      'div',
+      { class: 'status', role: 'status' },
+      this.statusText,
+      this.statusBar,
+      h('div', { class: 'actions' }, this.statusButton, this.declineButton),
+    );
 
     // Follow new text while the visitor is at the bottom; stop following when they scroll up.
     this.follow = true;
@@ -293,6 +336,8 @@ class ChatWidget {
 
     // Panel: a status line until the model is ready.
     this.statusButton.hidden = true;
+    this.declineButton.hidden = true;
+    this.status.classList.remove('consent');
     this.statusBar.hidden = false;
     this.statusBar.classList.toggle('indeterminate', state === 'loading' || state === 'idle');
     this.statusBar.firstChild.style.width = `${pct}%`;
@@ -305,31 +350,55 @@ class ChatWidget {
       this.statusText.textContent = `The on-device AI model is not available right now (${this.model.error?.name || 'error'}).`;
       this.statusButton.textContent = 'Try again';
       this.statusButton.hidden = false;
-    } else if (state === 'waiting' && this.model.saveData) {
+    } else if (this.model.needsConsent) {
+      // Ask before downloading anything: the model is several GB.
       this.status.hidden = false;
+      this.status.classList.add('consent');
       this.statusBar.hidden = true;
-      this.statusText.textContent =
-        'Your browser asked to save data, so the on-device AI model has not been downloaded. It is a large, one-time download.';
+      this.statusText.replaceChildren(
+        h('strong', {}, 'Download the AI model to start?'),
+        h(
+          'p',
+          {},
+          "Answers come from the AI model built into your browser, which isn't on this device yet. " +
+            'It is a one-time download of a few gigabytes that your browser keeps and shares with other sites ' +
+            '(it needs about 22 GB of free disk space). The download continues in the background while you read.',
+        ),
+      );
       this.statusButton.textContent = 'Download the model';
       this.statusButton.hidden = false;
+      this.declineButton.hidden = false;
     } else if (state === 'downloading') {
       this.status.hidden = false;
       this.statusText.textContent = `Downloading the on-device AI model… ${pct}%. This happens once and continues in the background: keep reading, or ask now and the answer follows when it is ready.`;
     } else if (state === 'waiting') {
+      // Allowed earlier, but the browser needs a click before the download can resume.
       this.status.hidden = false;
       this.statusBar.hidden = true;
-      this.statusText.textContent = 'The on-device AI model downloads once, when you first ask or interact with the page.';
+      this.statusText.textContent = 'The AI model download is paused.';
+      this.statusButton.textContent = 'Resume the download';
+      this.statusButton.hidden = false;
     } else {
       this.status.hidden = false;
       this.statusText.textContent = 'Getting the on-device AI model ready…';
     }
     this.host.hidden = this.host.hidden && state === 'error';
+    // A question asked before the visitor allowed the download now just waits for the model.
+    const pending = this.messages.at(-1);
+    if (pending?.kind === 'pending' && pending.waitingForConsent && !this.model.needsConsent) {
+      pending.waitingForConsent = false;
+      this.setPending(pending, 'Waiting for the AI model to be ready…');
+    }
   }
 
   onStatusButton() {
     if (this.model.state === 'error') {
       this.host.hidden = false;
       this.model.reset();
+    } else if (this.model.needsConsent) {
+      saveConsent();
+      this.model.consent(); // runs inside this click, which the download requires
+      this.input.focus();
     } else {
       this.model.prepare();
     }
@@ -433,7 +502,9 @@ class ChatWidget {
     if (this.busy) return;
     const question = text.trim();
     if (!question) return;
-    if (this.model.state === 'waiting') this.model.prepare(); // this click or key press is the gesture
+    // Resume a download the visitor already allowed (this click or key press is the gesture).
+    // Without their permission nothing downloads: the question waits for the button above.
+    if (this.model.state === 'waiting' && this.model.consented) this.model.prepare();
     this.input.value = '';
     this.onInput();
     this.ask(question);
@@ -482,7 +553,13 @@ class ChatWidget {
     const message = this.addMessage({
       role: 'bot',
       kind: 'pending',
-      status: this.model.state === 'ready' ? 'Reading the docs…' : 'Waiting for the AI model to be ready…',
+      status:
+        this.model.state === 'ready'
+          ? 'Reading the docs…'
+          : this.model.needsConsent
+            ? 'Download the AI model above to get an answer.'
+            : 'Waiting for the AI model to be ready…',
+      waitingForConsent: this.model.needsConsent,
     });
     this.busy = true;
     this.abort = new AbortController();
@@ -534,15 +611,15 @@ class ChatWidget {
         full = text;
         if (guard.mayBeSentinel(full)) continue;
         shown = full.length > guard.MAX_ANSWER_CHARS ? `${full.slice(0, guard.MAX_ANSWER_CHARS)}…` : full;
-        message.text = shown;
+        message.text = guard.unescapePromptText(shown); // quoted docs may carry &lt; etc.
         this.updateMessage(message);
         if (full.length > guard.MAX_ANSWER_CHARS) break; // harness: bounded output
       }
       if (guard.isSentinel(full) || !shown.trim()) {
         this.finish(message, { kind: 'notice', text: guard.REPLIES['off-topic'], streaming: false, sources: [] });
       } else {
-        this.finish(message, { text: shown, streaming: false });
-        this.live.textContent = `Answer: ${shown}`;
+        this.finish(message, { text: message.text, streaming: false });
+        this.live.textContent = `Answer: ${message.text}`;
       }
     } catch (err) {
       if (err?.name === 'AbortError') {

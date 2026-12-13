@@ -1,10 +1,12 @@
 // A thin wrapper around the browser's built-in Prompt API (the `LanguageModel` global).
 //
 // Nothing here checks for a particular browser: the chatbot exists only where the API exists
-// and reports a usable model. The wrapper's main job is getting the model ready before the
-// visitor needs it. Downloading the model can take minutes, and the API only starts a
-// download from a user gesture, so the download is started from the visitor's first
-// interaction with the page (any click or key press), not from opening the chat.
+// and reports a usable model. An installed model is loaded in the background, before the
+// visitor needs it. A model that is not on the device yet is a download of several GB, so it
+// is never fetched without the visitor's permission: the download starts only from consent(),
+// which the chat calls when the visitor presses its "Download the model" button. Once they
+// have agreed, a download that the browser interrupted resumes on their next click or key
+// press (the API only starts a download from a user gesture).
 
 import { ANSWER_SYSTEM_PROMPT, GATE_EXAMPLES, GATE_SCHEMA, GATE_SYSTEM_PROMPT } from './guard.js';
 
@@ -73,16 +75,16 @@ export async function* streamText(session, prompt, options) {
 }
 
 /**
- * Model lifecycle: unavailable → waiting (needs a user gesture) → downloading → loading → ready.
- * Emits `change` events; `state` and `progress` hold the latest values.
+ * Model lifecycle: waiting (for consent, or for a gesture) → downloading → loading → ready.
+ * Emits `change` events; `state`, `progress` and `consented` hold the latest values.
  */
 export class ModelHost extends EventTarget {
-  constructor({ lm, availability, scope = globalThis, saveData = false }) {
+  constructor({ lm, availability, scope = globalThis, consented = false }) {
     super();
     this.lm = lm;
     this.scope = scope;
     this.availability = availability;
-    this.saveData = saveData;
+    this.consented = consented;
     this.state = availability === 'available' ? 'idle' : 'waiting';
     this.progress = availability === 'available' ? 1 : 0;
     this.error = null;
@@ -98,17 +100,25 @@ export class ModelHost extends EventTarget {
     this.dispatchEvent(new Event('change'));
   }
 
+  /** True while the model is not on the device and the visitor has not agreed to download it. */
+  get needsConsent() {
+    return this.state === 'waiting' && !this.consented;
+  }
+
   /**
-   * Starts preparing the model in the background. An installed model is loaded right away;
-   * a model that still has to be downloaded starts on the visitor's first gesture, unless the
-   * browser asks to save data, in which case it waits for an explicit `prepare()`.
+   * Starts preparing the model in the background. An installed model is loaded right away.
+   * A model that still has to be downloaded waits for consent(); with consent given on an
+   * earlier page, the download resumes (now, or on the next gesture if the API needs one).
    */
   start() {
-    if (this.availability === 'available' || this.availability === 'downloading') {
-      this.prepare();
-    } else if (!this.saveData) {
-      this.armActivation();
-    }
+    if (this.availability === 'available') this.prepare();
+    else if (this.consented) this.prepare();
+  }
+
+  /** The visitor agreed to download the model. Call it from their click on a button. */
+  consent() {
+    this.consented = true;
+    return this.prepare();
   }
 
   armActivation() {
@@ -166,7 +176,7 @@ export class ModelHost extends EventTarget {
         if (error?.name === 'NotAllowedError') {
           // The download needs a user gesture after all: wait for the next one.
           this.set('waiting');
-          if (!this.saveData) this.armActivation();
+          if (this.consented) this.armActivation();
           return;
         }
         this.set('error', { error });

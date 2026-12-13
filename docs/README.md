@@ -91,11 +91,13 @@ model runs on the visitor's device; no question leaves the browser, and the site
   removed again (a chat that is already open shows the error instead). Turn the assistant off with `params.chatbot.enabled = false` in `config.toml`,
   or on one page with `chatbot: false` in its front matter.
 - **Getting the model ready.** An installed model is loaded in the background once the page is
-  idle. A model that still has to be downloaded starts downloading on the visitor's first click
-  or key press anywhere on the page (the API only allows a download from a user gesture), so it
-  is usually ready by the time they open the chat. The button shows a progress ring, the panel a
-  progress bar, and a question asked during the download is answered as soon as the model is
-  ready. When the browser sends `Save-Data`, the download waits for an explicit button press.
+  idle. A model that is not on the device yet is never downloaded without asking: the chat panel
+  explains that it is a one-time download of a few gigabytes (and that the browser needs about
+  22 GB of free disk space), with "Download the model" and "Not now" buttons. Clicks, key presses
+  and questions download nothing until the visitor allows it; a question asked before that waits
+  and is answered once the model is ready. The answer is remembered in `localStorage`, so the
+  visitor is asked once per site, and a download the browser paused resumes on their next click.
+  The button shows a progress ring and the panel a progress bar while the model downloads.
 - **Knowledge.** Answers come only from this site: the assistant fetches `/llms.txt` and the
   same-origin `index.md` pages it lists (the "Optional" GitHub links are skipped), splits them at
   headings, and puts the best-matching sections (BM25) into each prompt. Answers link back to the
@@ -103,9 +105,14 @@ model runs on the visitor's device; no question leaves the browser, and the site
 - **Staying on topic** (`assets/js/chatbot/guard.js`). Questions over 600 characters, and questions
   that share no word with the docs, are refused before the model runs. A second, few-shot session
   then classifies each question as on or off topic, with a JSON schema response constraint. The
-  answering session's system prompt confines it to the doc excerpts, fences the visitor's text
-  off as data, and has it reply `OFF_TOPIC` to anything else. Answers are capped in length, and
-  the model's Markdown is rendered without `innerHTML`, with only http(s) and site links kept.
+  answering session's system prompt confines it to the doc excerpts and has it reply `OFF_TOPIC`
+  to anything else. Answers are capped in length.
+- **Injection.** Untrusted text is encoded, never filtered with patterns. In the answer prompt,
+  every `&`, `<` and `>` of the question, earlier turns, page titles and doc excerpts is escaped
+  as an entity, so nothing can open or close the `<docs>`, `<conversation>` or `<question>`
+  blocks; the gate's fields are JSON string literals. The model's Markdown is rendered into text
+  nodes and elements built with DOM calls (never `innerHTML`), and only http(s) and site links
+  are kept. The icons are built with `createElementNS` too.
 - **Conversation.** The conversation lasts for the browser tab (`sessionStorage`), so it follows
   the visitor from page to page. Each question runs in a fresh clone of the base session, with
   the last two answered turns included for follow-up questions.

@@ -102,7 +102,12 @@ header .spacer { flex: 1; }
 .status .bar span { display: block; height: 100%; width: 0; background: var(--cb-gradient); transition: width .3s ease; }
 .status .bar.indeterminate span { width: 35%; animation: slide 1.2s ease-in-out infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
-.status button { margin-top: 8px; border: 1px solid var(--cb-border); background: var(--cb-bubble); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; }
+.status .actions { display: flex; gap: 8px; }
+.status .actions:has(button:not([hidden])) { margin-top: 8px; }
+.status button { border: 1px solid var(--cb-border); background: var(--cb-bubble); border-radius: 8px; padding: 5px 12px; font-size: 12.5px; }
+.status button.primary { border-color: transparent; background: var(--cb-gradient); color: #fff; font-weight: 600; }
+.status.consent { color: var(--cb-fg); font-size: 13px; }
+.status.consent p { margin: 4px 0 0; color: var(--cb-muted); }
 
 .log { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; overscroll-behavior: contain; }
 .intro { color: var(--cb-muted); font-size: 13.5px; }

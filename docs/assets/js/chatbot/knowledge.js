@@ -74,11 +74,13 @@ export function expandQuery(text) {
   return out;
 }
 
-/** Hugo's default ("github") heading anchor for a heading text. */
+/**
+ * Hugo's default ("github") heading anchor for a heading text: an allow-list of letters,
+ * digits, spaces, hyphens and underscores, so no markup character can survive.
+ */
 export function anchorFor(heading) {
   return heading
     .toLowerCase()
-    .replace(/<[^>]*>/g, '')
     .replace(/[^\p{L}\p{N}\s_-]/gu, '')
     .trim()
     .replace(/\s/g, '-');
@@ -155,12 +157,15 @@ function splitLong(text) {
   return pieces;
 }
 
-/** Cleans a section for the prompt: images become their alt text, links keep only their text. */
+/**
+ * Shortens a section for the prompt: images become their alt text and links keep only their
+ * text. This is not a sanitizer: the result is plain text that is escaped where it is put into
+ * a prompt (guard.js, escapePromptText) and never parsed as HTML.
+ */
 export function cleanMarkdown(text) {
   return text
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt) => (alt ? `(Diagram: ${alt})` : ''))
     .replace(/\[([^\]]+)\]\((?:[^)\s]+)\)/g, '$1')
-    .replace(/<[^>\n]+>/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
