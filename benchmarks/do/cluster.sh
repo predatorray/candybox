@@ -112,20 +112,33 @@ cmd_preflight() {
          '.[] | select(.slug == $s and .available and (.regions | index($r)))' <<< "${sizes}" > /dev/null; then
       jq -r --arg s "${size}" '.[] | select(.slug == $s)
         | "size \(.slug): \(.vcpus) vCPU, \(.memory / 1024) GiB, \(.disk) GB disk, $\(.price_hourly)/h"' <<< "${sizes}" >&2
+    elif jq -e --arg s "${size}" '.[] | select(.slug == $s)' <<< "${sizes}" > /dev/null; then
+      log "size ${size} is not offered in region ${REGION}; it is in: $(jq -r --arg s "${size}" \
+        '[.[] | select(.slug == $s) | .regions[]?] | join(" ")' <<< "${sizes}")"
+      ok=0
     else
-      log "size ${size} is not offered in region ${REGION}"
+      # The size list holds only the sizes this account may create.
+      log "size ${size} is not available to this DigitalOcean account (new accounts and teams often lack dedicated-CPU sizes until support raises their limits)"
       ok=0
     fi
   done
   # Deleted objects keep their disk space until Candybox's GC grace period and BookKeeper's
   # compaction pass, so a profile's writes add up; bookies turn read-only at 95% disk use.
   local disk=${MIN_STORAGE_DISK_GB:-0} have
-  have=$(jq -r --arg s "${STORAGE_SIZE}" '[.[] | select(.slug == $s) | .disk][0] // 0' <<< "${sizes}")
-  if (( have < disk )); then
+  have=$(jq -r --arg s "${STORAGE_SIZE}" '[.[] | select(.slug == $s) | .disk][0] // empty' <<< "${sizes}")
+  if [[ -n "${have}" ]] && (( have < disk )); then
     log "size ${STORAGE_SIZE} has ${have} GB of disk; this profile needs at least ${disk} GB per storage host"
     ok=0
   fi
-  [[ ${ok} -eq 1 ]] || die "preflight failed; pick sizes from: doctl compute size list"
+  if [[ ${ok} -ne 1 ]]; then
+    log "storage sizes this account can use in ${REGION} with at least ${disk} GB of disk, cheapest first:"
+    jq -r --arg r "${REGION}" --argjson d "${disk}" '
+      [ .[] | select(.available and (.regions // [] | index($r)) and .disk >= $d and (.gpu_info == null)) ]
+      | sort_by(.price_hourly)[:8]
+      | if length == 0 then "  (none: try another region)" else .[] | "  \(.slug): \(.vcpus) vCPU, \(.memory / 1024) GiB, \(.disk) GB disk, $\(.price_hourly)/h (\(.description))" end' \
+      <<< "${sizes}" >&2
+    die "preflight failed; set region and sizes from the lists above, or see: doctl compute size list"
+  fi
   jq -r --arg m "${META_SIZE}" --arg s "${STORAGE_SIZE}" --arg c "${CLIENT_SIZE}" --argjson n "${STORAGE_COUNT}" '
     [ .[] | select(.slug == $m) | .price_hourly ] as [$pm]
     | [ .[] | select(.slug == $s) | .price_hourly ] as [$ps]

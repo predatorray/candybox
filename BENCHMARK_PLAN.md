@@ -56,7 +56,7 @@ workflow checks that each size exists in the region before creating anything.
 | `storage` | 3 | `so-4vcpu-32gb` (Storage-Optimized, local NVMe) | one bookie, one Candybox node and one S3 gateway each |
 | `client` | 1 | `c-8` (CPU-Optimized, 8 dedicated vCPU) | warp, iperf3 client |
 
-Default region: `nyc3`.
+Default region: `nyc1`. Storage-Optimized and CPU-Optimized droplets are offered only in some regions (`nyc1`, `lon1`, `sfo2`, `sgp1`, `blr1` at the time of writing), not in `nyc3`.
 
 Notes on the choices:
 
@@ -72,7 +72,7 @@ Notes on the choices:
 - **Containers with host networking.** All services run from images with `--network host`, so there
   is no Docker NAT on the data path. Bookies and nodes advertise the droplet's private VPC address.
 - **Docker, not the release tarball.** Each service runs from an image: the Candybox node image
-  (built from the ref by the workflow, or the published release image when run from a laptop) and
+  (for a release, the image the release published; otherwise built from the ref) and
   the official `apache/bookkeeper` and `zookeeper` images. Host networking and bind-mounted data
   directories keep Docker off the data path: packets skip the bridge and NAT, and journal and ledger
   writes go straight to the local disk, not through the overlay filesystem. No CPU or memory limits
@@ -185,7 +185,7 @@ because then the comparison mostly measures hardware.
 | `profile` | `quick` | `quick` or `standard` |
 | `baseline` | (latest release with results) | Release tag whose results to compare with; `none` to skip |
 | `publish` | `false` | Upload the archive to the GitHub Release named by `ref` (must be a release tag) |
-| `region` | `nyc3` | DigitalOcean region |
+| `region` | `nyc1` | DigitalOcean region |
 | `storage-size`, `client-size`, `meta-size` | see §3 | Droplet sizes |
 
 The release workflow dispatches it after pushing the tag, the same way it dispatches the Docker
@@ -197,8 +197,12 @@ Steps of one run (one job, so the private SSH key never leaves the runner):
 
 1. Skip with a notice when the `DIGITALOCEAN_ACCESS_TOKEN` secret is not set, so forks and
    unconfigured repositories do not fail.
-2. Check out the harness (workflow ref) and the target (`ref`). Build the Candybox node image from
-   the target's `Dockerfile` and build warp.
+2. Check out the harness (workflow ref) and the target (`ref`), and build warp. Choose the Candybox
+   node image: the `image` input if given; for a release tag, the image that release published
+   (`zetaplusae/candybox:X.Y.Z`, waiting up to 30 minutes for the Release workflow to publish it),
+   which the storage hosts pull themselves; otherwise build it from the target's `Dockerfile`. The
+   first runs showed that the in-Docker Maven build can fail when Maven Central rate-limits the
+   runner, and it takes about 25 minutes, so release runs avoid it.
 3. Generate a one-off SSH key and import it; create a cloud firewall that allows SSH only from the
    runner's public address and any traffic between the run's droplets; create the five droplets
    with a run-specific tag. cloud-init installs Docker, fio and iperf3 and stops unattended upgrades,
@@ -291,7 +295,7 @@ goes into `OPERATIONS.md` as a recommendation.
 Recorded on 2026-12-13:
 
 - **Sizes and region** are the defaults in §3: three `so-4vcpu-32gb` storage hosts, a `c-8` client
-  and an `s-2vcpu-4gb` ZooKeeper host, in `nyc3`.
+  and an `s-2vcpu-4gb` ZooKeeper host, in `nyc1` (changed from `nyc3`, which does not offer them).
 - **Every run needs approval.** The `benchmark` environment has required reviewers, so release runs
   wait for approval as well. Laptop runs use the developer's own token and need none.
 - **Results are stored with the release** they measure, as the `candybox-benchmark-<version>.tar.gz`
