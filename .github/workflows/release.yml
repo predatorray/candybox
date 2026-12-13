@@ -146,6 +146,18 @@ jobs:
             candybox-dist/target/candybox-*.zip
             candybox-charts/target/candybox-chart-*.tgz
 
+      # Like the Docker image above, the benchmark runs from main's workflow and checks out the tag.
+      # It uploads its results to the release created by the previous step, so it is dispatched
+      # after it. Without the DigitalOcean token it ends with a notice; see benchmarks/README.md.
+      - name: Dispatch the release benchmark
+        # Optional: the release is complete without it, so a failed dispatch must not stop the
+        # version-bump PRs below. Re-run it from Actions -> Benchmark if needed.
+        continue-on-error: true
+        env:
+          RELEASE: ${{ steps.versions.outputs.release }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run benchmark.yml --ref main -f "ref=v${RELEASE}" -f profile=standard -f publish=true
+
       # The next-version bump goes through a PR to the release branch. The PR branch carries the
       # tagged release commit too, but the tag is what keeps it, so the PR can be squash-merged.
       - name: Open a PR moving the release branch to the next development version

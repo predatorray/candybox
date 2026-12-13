@@ -1,0 +1,15 @@
+#cloud-config
+# First-boot setup of every benchmark droplet (Ubuntu 24.04). Background package updates are
+# stopped before anything else, so they neither hold the apt lock here nor use CPU and disk while
+# the benchmark measures.
+bootcmd:
+  - systemctl stop unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
+  - systemctl disable unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
+package_update: true
+packages:
+  - docker.io
+  - fio
+  - iperf3
+runcmd:
+  - systemctl enable --now docker
+  - mkdir -p /var/lib/candybox-bench /opt/candybox-bench

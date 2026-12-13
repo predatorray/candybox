@@ -1,0 +1,360 @@
+name: Benchmark
+
+# Runs the S3 performance benchmark on a short-lived DigitalOcean cluster: builds the Candybox node
+# image from `ref`, creates the droplets, deploys, runs a warp profile, summarizes against a baseline
+# and deletes everything. See BENCHMARK_PLAN.md and benchmarks/README.md.
+#
+# Started by hand from the Actions tab, and by the Release workflow for each release (profile
+# `standard`, results uploaded to the release). Never on a schedule. The harness comes from the
+# branch this workflow runs on, so older tags can be benchmarked with the current harness.
+#
+# Needs the repository secret DIGITALOCEAN_ACCESS_TOKEN; without it the run ends with a notice.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to benchmark (tag, branch or commit). Empty: the branch this runs on.'
+        required: false
+        default: ''
+      profile:
+        description: 'Workload profile (benchmarks/profiles).'
+        type: choice
+        options: [quick, standard]
+        default: quick
+      tuning:
+        description: 'Tuning set (benchmarks/tunings). default = shipped settings; release runs always use default.'
+        type: choice
+        options: [default, tuned, partitions-24, memtable-32m, bookie-threads, kernel-net, zgc]
+        default: default
+      baseline:
+        description: 'Release tag whose results to compare with. Empty: the latest release that has results. "none": no comparison.'
+        required: false
+        default: ''
+      publish:
+        description: 'Upload the results to the GitHub Release named by ref (ref must be a release tag).'
+        type: boolean
+        default: false
+      region:
+        description: 'DigitalOcean region.'
+        required: false
+        default: nyc3
+      storage-size:
+        description: 'Droplet size of the three storage hosts (bookie + node + gateway each).'
+        required: false
+        default: so-4vcpu-32gb
+      client-size:
+        description: 'Droplet size of the load-generating client.'
+        required: false
+        default: c-8
+      meta-size:
+        description: 'Droplet size of the ZooKeeper host.'
+        required: false
+        default: s-2vcpu-4gb
+
+# One benchmark at a time, never cancelled by a newer one: two runs would share the account's
+# droplet quota, and a cancelled run would waste the money it already spent.
+concurrency:
+  group: benchmark
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BENCH_LABEL: candybox-bench-${{ github.run_id }}
+
+jobs:
+  check:
+    name: Check the configuration
+    runs-on: ubuntu-24.04
+    outputs:
+      configured: ${{ steps.token.outputs.configured }}
+    steps:
+      - name: Check for the DigitalOcean token
+        id: token
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+        run: |
+          if [ -z "${DIGITALOCEAN_ACCESS_TOKEN}" ]; then
+            echo "::notice::DIGITALOCEAN_ACCESS_TOKEN is not set; skipping the benchmark. See benchmarks/README.md."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  benchmark:
+    name: Benchmark ${{ inputs.ref || github.ref_name }} (${{ inputs.profile }})
+    needs: check
+    if: needs.check.outputs.configured == 'true'
+    runs-on: ubuntu-24.04
+    # Optional approval gate: add required reviewers to the `benchmark` environment to approve each
+    # run before it spends money. The token stays a repository secret so teardown never waits.
+    environment: benchmark
+    timeout-minutes: 180
+    outputs:
+      archive: ${{ steps.label.outputs.archive }}
+    env:
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+      REGION: ${{ inputs.region }}
+      STORAGE_SIZE: ${{ inputs.storage-size }}
+      CLIENT_SIZE: ${{ inputs.client-size }}
+      META_SIZE: ${{ inputs.meta-size }}
+      # Rough upper bound of what a profile writes per storage host before space is reclaimed.
+      MIN_STORAGE_DISK_GB: ${{ inputs.profile == 'standard' && '300' || '50' }}
+      # cluster.sh applies benchmarks/tunings/$TUNING.conf; empty means the shipped defaults.
+      TUNING: ${{ inputs.tuning != 'default' && inputs.tuning || '' }}
+      BENCH_WORK: ${{ github.workspace }}/../bench-work
+      RESULTS: ${{ github.workspace }}/../bench-results
+    steps:
+      - name: Check the inputs
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+          PUBLISH: ${{ inputs.publish }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          for v in "${REGION}" "${STORAGE_SIZE}" "${CLIENT_SIZE}" "${META_SIZE}"; do
+            [[ "${v}" =~ ^[a-z0-9-]+$ ]] || { echo "::error::invalid region or size '${v}'"; exit 1; }
+          done
+          [[ "${REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref '${REF}'"; exit 1; }
+          [[ -z "${BASELINE}" || "${BASELINE}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid baseline '${BASELINE}'"; exit 1; }
+          if [ "${PUBLISH}" = true ] && [ -n "${TUNING}" ]; then
+            echo "::error::publish stores the release's default-settings result; run tuned benchmarks without publish"
+            exit 1
+          fi
+          if [ "${PUBLISH}" = true ] && ! [[ "${REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]; then
+            echo "::error::publish needs ref to be a release tag such as v0.1.0, not '${REF}'"
+            exit 1
+          fi
+
+      - name: Check out the harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+
+      - name: Check out the code to benchmark
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          path: target
+
+      - name: Read the pinned versions
+        id: versions
+        run: |
+          grep -E '^[A-Z_]+=' harness/benchmarks/versions.env >> "$GITHUB_OUTPUT"
+          cd target
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # Tags before 0.1.2 have no named `node` stage; their last stage is the node image.
+          if grep -Eiq '^FROM[[:space:]].*[[:space:]]AS[[:space:]]+node[[:space:]]*$' Dockerfile; then
+            echo "docker-target=node" >> "$GITHUB_OUTPUT"
+          else
+            echo "docker-target=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Name the run
+        id: label
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+          PUBLISH: ${{ inputs.publish }}
+          COMMIT: ${{ steps.versions.outputs.commit }}
+        run: |
+          if [ "${PUBLISH}" = true ]; then
+            label="${REF#v}"
+          else
+            label="$(echo "${REF}" | tr '/' '-')-${COMMIT:0:7}-run${GITHUB_RUN_ID}"
+          fi
+          if [ -n "${TUNING}" ]; then label="${label}-${TUNING}"; fi
+          echo "label=${label}" >> "$GITHUB_OUTPUT"
+          echo "archive=candybox-benchmark-${label}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Install doctl
+        uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      - name: Check the droplet sizes
+        run: harness/benchmarks/do/cluster.sh preflight
+
+      - name: Cache warp
+        id: warp-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/warp-bin
+          key: warp-${{ steps.versions.outputs.WARP_VERSION }}-go${{ steps.versions.outputs.WARP_GO_VERSION }}
+
+      - name: Set up Go
+        if: steps.warp-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.versions.outputs.WARP_GO_VERSION }}
+          cache: false
+
+      - name: Build warp
+        if: steps.warp-cache.outputs.cache-hit != 'true'
+        env:
+          WARP_VERSION: ${{ steps.versions.outputs.WARP_VERSION }}
+        # The Go module proxy and checksum database pin the exact source of this version.
+        run: GOBIN="${HOME}/warp-bin" go install "github.com/minio/warp@${WARP_VERSION}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the Candybox node image
+        uses: docker/build-push-action@v6
+        with:
+          context: target
+          target: ${{ steps.versions.outputs.docker-target }}
+          load: true
+          tags: candybox:bench
+          # Reuse the Docker Publish workflow's amd64 layer cache, read-only.
+          cache-from: type=gha,scope=candybox-amd64
+
+      - name: Save the image
+        run: docker save candybox:bench | gzip -1 > "${RUNNER_TEMP}/candybox-image.tar.gz"
+
+      - name: Create the droplets
+        id: create
+        run: harness/benchmarks/do/cluster.sh create
+
+      - name: Prepare the hosts
+        run: harness/benchmarks/do/cluster.sh prepare "${RUNNER_TEMP}/candybox-image.tar.gz" "${HOME}/warp-bin/warp"
+
+      - name: Record the hosts
+        run: harness/benchmarks/do/cluster.sh measure "${RESULTS}"
+
+      - name: Start the cluster
+        run: harness/benchmarks/do/cluster.sh start
+
+      - name: Write the run description
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+          PROFILE: ${{ inputs.profile }}
+          LABEL: ${{ steps.label.outputs.label }}
+          COMMIT: ${{ steps.versions.outputs.commit }}
+          WARP_VERSION: ${{ steps.versions.outputs.WARP_VERSION }}
+          BOOKKEEPER_IMAGE: ${{ steps.versions.outputs.BOOKKEEPER_IMAGE }}
+          ZOOKEEPER_IMAGE: ${{ steps.versions.outputs.ZOOKEEPER_IMAGE }}
+          TUNING_NAME: ${{ inputs.tuning }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p "${RESULTS}"
+          settings='[]'
+          if [ -n "${TUNING}" ]; then
+            settings=$(grep -E '^[a-z]+ ' "harness/benchmarks/tunings/${TUNING}.conf" | jq -R . | jq -s .)
+          fi
+          jq -n --arg tuning "${TUNING_NAME}" --argjson tuning_settings "${settings}" --arg label "${LABEL}" --arg ref "${REF}" --arg commit "${COMMIT}" \
+            --arg profile "${PROFILE}" --arg region "${REGION}" --arg storage "${STORAGE_SIZE}" \
+            --arg client "${CLIENT_SIZE}" --arg meta "${META_SIZE}" --arg warp "${WARP_VERSION}" \
+            --arg bk "${BOOKKEEPER_IMAGE}" --arg zk "${ZOOKEEPER_IMAGE}" --arg url "${RUN_URL}" \
+            --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{mode: "digitalocean", label: $label, ref: $ref, commit: $commit, profile: $profile,
+              tuning: $tuning, tuning_settings: $tuning_settings,
+              region: $region, storage_size: $storage, client_size: $client, meta_size: $meta,
+              storage_hosts: 3, warp_version: $warp, bookkeeper_image: $bk, zookeeper_image: $zk,
+              run_url: $url, started_at: $started}' > "${RESULTS}/meta.json"
+
+      - name: Run the ${{ inputs.profile }} profile
+        id: run
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: harness/benchmarks/do/cluster.sh run "${PROFILE}" "${RESULTS}"
+
+      - name: Collect the logs
+        if: always() && steps.create.outcome != 'skipped'
+        run: harness/benchmarks/do/cluster.sh collect "${RESULTS}"
+
+      - name: Fetch the baseline
+        id: baseline
+        if: always() && steps.run.outcome != 'skipped' && inputs.baseline != 'none'
+        # A missing or unreadable baseline only loses the comparison, never the run.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+          REF: ${{ inputs.ref || github.ref_name }}
+        run: |
+          # Take the requested release, or else the newest other release with a benchmark archive.
+          releases=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100")
+          pick=$(jq -r --arg want "${BASELINE}" --arg self "${REF}" '
+            [ .[] | select(.draft | not)
+                  | select(($want == "" and .tag_name != $self) or .tag_name == $want)
+                  | { tag: .tag_name,
+                      asset: ([.assets[] | select(.name | test("^candybox-benchmark-.*\\.tar\\.gz$")) | .name][0]) }
+                  | select(.asset != null) ][0] // empty | "\(.tag) \(.asset)"' <<< "${releases}")
+          if [ -z "${pick}" ]; then
+            echo "::notice::No baseline found${BASELINE:+ for ${BASELINE}}; the summary has no comparison."
+            exit 0
+          fi
+          read -r tag asset <<< "${pick}"
+          mkdir -p "${RUNNER_TEMP}/baseline"
+          gh release download "${tag}" --repo "${GITHUB_REPOSITORY}" --pattern "${asset}" --dir "${RUNNER_TEMP}"
+          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}/baseline" ./summary.json
+          echo "dir=${RUNNER_TEMP}/baseline" >> "$GITHUB_OUTPUT"
+          echo "Baseline: ${tag} (${asset})"
+
+      - name: Summarize
+        if: always() && steps.run.outcome != 'skipped'
+        env:
+          BASELINE_DIR: ${{ steps.baseline.outputs.dir }}
+        run: |
+          python3 harness/benchmarks/summarize.py "${RESULTS}" --warp "${HOME}/warp-bin/warp" \
+            ${BASELINE_DIR:+--baseline "${BASELINE_DIR}"} || echo "::warning::summarize reported problems"
+          if [ -f "${RESULTS}/summary.md" ]; then cat "${RESULTS}/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Archive the results
+        if: always() && steps.create.outcome != 'skipped'
+        env:
+          ARCHIVE: ${{ steps.label.outputs.archive }}
+        run: |
+          mkdir -p "${RESULTS}"
+          tar -C "${RESULTS}" -czf "${RUNNER_TEMP}/${ARCHIVE}" .
+
+      - name: Upload the results
+        if: always() && steps.create.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: ${{ runner.temp }}/${{ steps.label.outputs.archive }}
+          retention-days: 90
+
+  # Separate job, so it runs after a failure, a timeout or a cancellation of the benchmark job.
+  # It has no environment, so an approval gate on `benchmark` never holds up the cleanup.
+  teardown:
+    name: Delete the droplets
+    needs: [check, benchmark]
+    if: always() && needs.check.outputs.configured == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: benchmarks
+
+      - name: Install doctl
+        uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      - name: Delete this run's resources
+        run: benchmarks/do/cluster.sh teardown
+
+  publish:
+    name: Upload the results to the release
+    needs: benchmark
+    if: inputs.publish && needs.benchmark.result == 'success' && needs.benchmark.outputs.archive != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          path: results
+
+      - name: Upload to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.ref }}
+          ARCHIVE: ${{ needs.benchmark.outputs.archive }}
+        run: gh release upload "${TAG}" "results/${ARCHIVE}" --repo "${GITHUB_REPOSITORY}" --clobber

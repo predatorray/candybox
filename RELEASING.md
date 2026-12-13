@@ -164,7 +164,9 @@ The workflow then:
 4. sets the next `-SNAPSHOT` version, commits `Prepare <next>`, pushes it to the same branch and
    opens a PR against the release branch;
 5. if this release is newer than the one the docs name, opens a *Document release X.Y.Z* PR
-   against `main` that updates `candyboxRelease` in `docs/config.toml`.
+   against `main` that updates `candyboxRelease` in `docs/config.toml`;
+6. right after creating the GitHub Release in step 3, starts the *Benchmark* workflow on `main` for
+   the new tag (see [Release benchmark](#release-benchmark)).
 
 Merge the *Prepare* PR to finish the release, and the *Document release* PR to update the
 published docs. Until it is merged, the release branch still carries the old
@@ -277,6 +279,19 @@ gh workflow run docker-publish.yml --ref main -f tag=v0.1.0
 This builds the tagged source without rerunning Maven Central publishing or changing
 Git tags. Use the same command to retry a failed Docker publication. The updated
 publisher must be on `main` before using its `tag` input.
+
+## Release benchmark
+
+After creating the GitHub Release, the *Release* workflow dispatches the *Benchmark* workflow from
+`main` with `ref=vX.Y.Z`, `profile=standard` and `publish=true`. It builds the node image from the
+tag, runs the standard warp profile on a short-lived DigitalOcean cluster (about 90 minutes, $2–3
+at list prices), compares the results with the previous release that has some, and uploads
+`candybox-benchmark-X.Y.Z.tar.gz` to the release. A failed benchmark does not affect the release
+itself; re-run it from *Actions* → *Benchmark* with the same inputs.
+
+It needs the repository secret `DIGITALOCEAN_ACCESS_TOKEN`; without it the run ends with a notice.
+If the `benchmark` environment has required reviewers, approve the run. Setup, inputs and the
+result format are described in [benchmarks/README.md](benchmarks/README.md).
 
 ## Helm chart
 

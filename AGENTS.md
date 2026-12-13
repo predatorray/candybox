@@ -81,6 +81,9 @@ mvn -Prelease,frontend -DskipUpload=true deploy   # Maven Central dry run (needs
   `npm run build`.
 - Full local stack: `docker compose up -d` (ZooKeeper, 3 bookies, 3 nodes, S3 gateway on :9711, and the
   admin/dashboard on :9713/ui/). The S3 compatibility harness is `compat/s3-tests/run.sh`.
+- Performance benchmarks: `benchmarks/local.sh quick` runs a warp profile against a local 3-node cluster
+  (needs Docker and warp; see `benchmarks/README.md`). The *Benchmark* workflow runs the same harness on
+  DigitalOcean for each release or on demand, never on a schedule; see `BENCHMARK_PLAN.md`.
 - Docs site: Hugo under `docs/`, with the theme as a git submodule (`git submodule update --init docs/themes/hugo-book`).
   Run `npm ci` in `docs/` first: the home page is a React + MUI app that Hugo bundles with `js.Build`,
   and the fonts come from npm. Home page copy lives in the front matter of `docs/content/_index.md`.
@@ -187,4 +190,4 @@ keep its commands, defaults, prerequisites, and CI description aligned with thos
 limits, and the deliberate v1 simplifications. `OPERATIONS.md` covers configuration and operations
 (every config key can be overridden by a `CANDYBOX_<KEY>` env var). The `*_PLAN.md` files are design
 plans for individual features (partitioning, cross-partition zero-copy, S3 gateway, multipart/range,
-auth, dashboard).
+auth, dashboard, benchmarks).
