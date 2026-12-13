@@ -16,6 +16,10 @@ on:
         description: 'Git ref to benchmark (tag, branch or commit). Empty: the branch this runs on.'
         required: false
         default: ''
+      image:
+        description: 'Candybox node image the droplets pull, e.g. zetaplusae/candybox:0.1.2. Empty: the published image of a release tag, else built from ref.'
+        required: false
+        default: ''
       profile:
         description: 'Workload profile (benchmarks/profiles).'
         type: choice
@@ -195,10 +199,41 @@ jobs:
         # The Go module proxy and checksum database pin the exact source of this version.
         run: GOBIN="${HOME}/warp-bin" go install "github.com/minio/warp@${WARP_VERSION}"
 
+      # A release is benchmarked with the image it published: that is the artifact users run, and
+      # pulling it avoids a long in-Docker Maven build that Maven Central can rate-limit. The
+      # Release workflow publishes the image while this run waits, so wait for it before falling
+      # back to a build. Branches and commits are always built from source.
+      - name: Choose the Candybox image
+        id: image
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          if [ -n "${IMAGE}" ]; then
+            [[ "${IMAGE}" =~ ^[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]] \
+              || { echo "::error::invalid image '${IMAGE}'"; exit 1; }
+            docker manifest inspect "${IMAGE}" > /dev/null || { echo "::error::image ${IMAGE} not found"; exit 1; }
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          elif [[ "${REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]; then
+            candidate="zetaplusae/candybox:${REF#v}"
+            for i in $(seq 1 30); do
+              if docker manifest inspect "${candidate}" > /dev/null 2>&1; then
+                echo "image=${candidate}" >> "$GITHUB_OUTPUT"
+                echo "Using the published release image ${candidate}"
+                exit 0
+              fi
+              echo "Waiting for ${candidate} to be published (${i}/30)"
+              sleep 60
+            done
+            echo "::warning::${candidate} is not published; building the image from ${REF} instead"
+          fi
+
       - name: Set up Docker Buildx
+        if: steps.image.outputs.image == ''
         uses: docker/setup-buildx-action@v3
 
       - name: Build the Candybox node image
+        if: steps.image.outputs.image == ''
         uses: docker/build-push-action@v6
         with:
           context: target
@@ -209,6 +244,7 @@ jobs:
           cache-from: type=gha,scope=candybox-amd64
 
       - name: Save the image
+        if: steps.image.outputs.image == ''
         run: docker save candybox:bench | gzip -1 > "${RUNNER_TEMP}/candybox-image.tar.gz"
 
       - name: Create the droplets
@@ -216,7 +252,10 @@ jobs:
         run: harness/benchmarks/do/cluster.sh create
 
       - name: Prepare the hosts
-        run: harness/benchmarks/do/cluster.sh prepare "${RUNNER_TEMP}/candybox-image.tar.gz" "${HOME}/warp-bin/warp"
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        # An image reference is pulled by the storage hosts; an archive is copied to them.
+        run: harness/benchmarks/do/cluster.sh prepare "${IMAGE:-${RUNNER_TEMP}/candybox-image.tar.gz}" "${HOME}/warp-bin/warp"
 
       - name: Record the hosts
         run: harness/benchmarks/do/cluster.sh measure "${RESULTS}"
@@ -233,6 +272,7 @@ jobs:
           WARP_VERSION: ${{ steps.versions.outputs.WARP_VERSION }}
           BOOKKEEPER_IMAGE: ${{ steps.versions.outputs.BOOKKEEPER_IMAGE }}
           ZOOKEEPER_IMAGE: ${{ steps.versions.outputs.ZOOKEEPER_IMAGE }}
+          CANDYBOX_IMAGE: ${{ steps.image.outputs.image || 'built from ref' }}
           TUNING_NAME: ${{ inputs.tuning }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -245,11 +285,13 @@ jobs:
             --arg profile "${PROFILE}" --arg region "${REGION}" --arg storage "${STORAGE_SIZE}" \
             --arg client "${CLIENT_SIZE}" --arg meta "${META_SIZE}" --arg warp "${WARP_VERSION}" \
             --arg bk "${BOOKKEEPER_IMAGE}" --arg zk "${ZOOKEEPER_IMAGE}" --arg url "${RUN_URL}" \
+            --arg candybox_image "${CANDYBOX_IMAGE}" \
             --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{mode: "digitalocean", label: $label, ref: $ref, commit: $commit, profile: $profile,
               tuning: $tuning, tuning_settings: $tuning_settings,
               region: $region, storage_size: $storage, client_size: $client, meta_size: $meta,
               storage_hosts: 3, warp_version: $warp, bookkeeper_image: $bk, zookeeper_image: $zk,
+              candybox_image: $candybox_image,
               run_url: $url, started_at: $started}' > "${RESULTS}/meta.json"
 
       - name: Run the ${{ inputs.profile }} profile

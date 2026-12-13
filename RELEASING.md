@@ -283,8 +283,8 @@ publisher must be on `main` before using its `tag` input.
 ## Release benchmark
 
 After creating the GitHub Release, the *Release* workflow dispatches the *Benchmark* workflow from
-`main` with `ref=vX.Y.Z`, `profile=standard` and `publish=true`. It builds the node image from the
-tag, runs the standard warp profile on a short-lived DigitalOcean cluster (about 90 minutes, $2–3
+`main` with `ref=vX.Y.Z`, `profile=standard` and `publish=true`. It waits for the release's
+`zetaplusae/candybox:X.Y.Z` image (published by *Docker Publish* in parallel), runs the standard warp profile on a short-lived DigitalOcean cluster (about 90 minutes, $2–3
 at list prices), compares the results with the previous release that has some, and uploads
 `candybox-benchmark-X.Y.Z.tar.gz` to the release. A failed benchmark does not affect the release
 itself; re-run it from *Actions* → *Benchmark* with the same inputs.

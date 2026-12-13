@@ -72,7 +72,7 @@ Notes on the choices:
 - **Containers with host networking.** All services run from images with `--network host`, so there
   is no Docker NAT on the data path. Bookies and nodes advertise the droplet's private VPC address.
 - **Docker, not the release tarball.** Each service runs from an image: the Candybox node image
-  (built from the ref by the workflow, or the published release image when run from a laptop) and
+  (for a release, the image the release published; otherwise built from the ref) and
   the official `apache/bookkeeper` and `zookeeper` images. Host networking and bind-mounted data
   directories keep Docker off the data path: packets skip the bridge and NAT, and journal and ledger
   writes go straight to the local disk, not through the overlay filesystem. No CPU or memory limits
@@ -197,8 +197,12 @@ Steps of one run (one job, so the private SSH key never leaves the runner):
 
 1. Skip with a notice when the `DIGITALOCEAN_ACCESS_TOKEN` secret is not set, so forks and
    unconfigured repositories do not fail.
-2. Check out the harness (workflow ref) and the target (`ref`). Build the Candybox node image from
-   the target's `Dockerfile` and build warp.
+2. Check out the harness (workflow ref) and the target (`ref`), and build warp. Choose the Candybox
+   node image: the `image` input if given; for a release tag, the image that release published
+   (`zetaplusae/candybox:X.Y.Z`, waiting up to 30 minutes for the Release workflow to publish it),
+   which the storage hosts pull themselves; otherwise build it from the target's `Dockerfile`. The
+   first runs showed that the in-Docker Maven build can fail when Maven Central rate-limits the
+   runner, and it takes about 25 minutes, so release runs avoid it.
 3. Generate a one-off SSH key and import it; create a cloud firewall that allows SSH only from the
    runner's public address and any traffic between the run's droplets; create the five droplets
    with a run-specific tag. cloud-init installs Docker, fio and iperf3 and stops unattended upgrades,
