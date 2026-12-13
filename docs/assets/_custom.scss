@@ -398,3 +398,48 @@ body {
     font-size: 0.875em;
   }
 }
+
+// "Copy" button added to every code block by assets/js/code-copy.js.
+.cbx-code {
+  position: relative;
+  margin: 1rem 0;
+
+  > pre,
+  > .highlight {
+    margin: 0;
+  }
+
+  .cbx-copy {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    z-index: 1;
+    padding: 0.2rem 0.6rem;
+    font: inherit;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--cbx-pre-fg);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s, background 0.15s;
+
+    &:hover { background: rgba(255, 255, 255, 0.16); }
+    &.is-copied { color: #7ee0c3; }
+    &.is-failed { color: #ff8fa3; }
+  }
+
+  &:hover .cbx-copy,
+  .cbx-copy:focus-visible,
+  .cbx-copy.is-copied,
+  .cbx-copy.is-failed {
+    opacity: 1;
+  }
+}
+
+// No hover on touch screens: keep the button visible.
+@media (hover: none) {
+  .cbx-code .cbx-copy { opacity: 1; }
+}
