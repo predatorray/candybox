@@ -3,8 +3,12 @@
   "private": true,
   "description": "Front-end dependencies for the Candybox documentation site. Hugo bundles the React + MUI home page from assets/js/home with js.Build; no separate JS build step is needed.",
   "license": "Apache-2.0",
+  "type": "module",
   "engines": {
     "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/chatbot/*.test.js"
   },
   "dependencies": {
     "@emotion/react": "^11.13.3",
