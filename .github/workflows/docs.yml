@@ -52,6 +52,11 @@ jobs:
         working-directory: docs
         run: npm ci --no-audit --no-fund
 
+      # Unit tests for the chat assistant (assets/js/chatbot/), on Node's built-in test runner.
+      - name: Test the chat assistant
+        working-directory: docs
+        run: npm test
+
       - name: Install Hugo
         uses: peaceiris/actions-hugo@v3
         with:
