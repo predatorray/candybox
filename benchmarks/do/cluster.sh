@@ -175,15 +175,27 @@ cmd_create() {
   local names=() host
   for host in $(storage_hosts); do names+=("${BENCH_LABEL}-${host}"); done
   log "creating droplets in ${REGION}: meta ${META_SIZE}, ${STORAGE_COUNT} x storage ${STORAGE_SIZE}, client ${CLIENT_SIZE}"
-  local pids=() pid failed=0
-  doctl compute droplet create "${BENCH_LABEL}-meta" --size "${META_SIZE}" "${common[@]}" > /dev/null &
+  local pids=() pid failed=0 role
+  # With --output json, doctl reports an API error as JSON on stdout, so keep stdout to show it.
+  doctl compute droplet create "${BENCH_LABEL}-meta" --size "${META_SIZE}" "${common[@]}" \
+    > "${BENCH_WORK}/create-meta.json" &
   pids+=($!)
-  doctl compute droplet create "${names[@]}" --size "${STORAGE_SIZE}" "${common[@]}" > /dev/null &
+  doctl compute droplet create "${names[@]}" --size "${STORAGE_SIZE}" "${common[@]}" \
+    > "${BENCH_WORK}/create-storage.json" &
   pids+=($!)
-  doctl compute droplet create "${BENCH_LABEL}-client" --size "${CLIENT_SIZE}" "${common[@]}" > /dev/null &
+  doctl compute droplet create "${BENCH_LABEL}-client" --size "${CLIENT_SIZE}" "${common[@]}" \
+    > "${BENCH_WORK}/create-client.json" &
   pids+=($!)
   for pid in "${pids[@]}"; do wait "${pid}" || failed=1; done
-  [[ ${failed} -eq 0 ]] || die "creating the droplets failed (teardown deletes any that were created)"
+  if [[ ${failed} -ne 0 ]]; then
+    local reason
+    for role in meta storage client; do
+      # Best effort: a create that succeeded, or died before printing, has no error to show.
+      reason=$(jq -r '.errors[]?.detail' "${BENCH_WORK}/create-${role}.json" 2> /dev/null) || reason=""
+      [[ -z "${reason}" ]] || log "${role}: ${reason}"
+    done
+    die "creating the droplets failed (teardown deletes any that were created)"
+  fi
 
   doctl compute droplet list --tag-name "${BENCH_LABEL}" --output json | jq --arg p "${BENCH_LABEL}-" '
     [ .[] | {
@@ -210,7 +222,9 @@ prepare_host() {
     on "${host}" 'cloud-init status --long; tail -20 /var/log/cloud-init-output.log' >&2 || true
     return 1
   fi
-  tar -C "${HARNESS}/.." -cz "$(basename "${HARNESS}")" | send "${host}" "tar -xz -C ${REMOTE}"
+  # macOS tar records extended attributes as pax headers that the hosts' GNU tar warns about per file.
+  tar -C "${HARNESS}/.." -cz "$(basename "${HARNESS}")" \
+    | send "${host}" "tar -xz --warning=no-unknown-keyword -C ${REMOTE}"
   case "${host}" in
     meta)
       on "${host}" "docker pull -q ${ZOOKEEPER_IMAGE} > /dev/null && docker pull -q ${BOOKKEEPER_IMAGE} > /dev/null" ;;
@@ -319,10 +333,13 @@ cmd_start() {
     printf 'WARP_ACCESS_KEY=%s\nWARP_SECRET_KEY=%s\n' "${key}" "${secret}" > "${BENCH_WORK}/creds.env" )
   send client "umask 077 && cat > ${REMOTE}/creds.env" < "${BENCH_WORK}/creds.env"
 
+  # The gateway container runs as the image's candybox user (uid 10001, see the Dockerfile), so it
+  # owns the mounted credentials file; root's 0600 file would be unreadable to it.
   i=0
   for host in $(storage_hosts); do
     i=$((i + 1))
-    send "${host}" "umask 077 && cat > ${REMOTE}/credentials.properties" < "${BENCH_WORK}/credentials.properties"
+    send "${host}" "umask 077 && cat > ${REMOTE}/credentials.properties && chown 10001:10001 ${REMOTE}/credentials.properties" \
+      < "${BENCH_WORK}/credentials.properties"
     svc "${host}" "ZK_CONNECT=${zk}" "${heaps[@]}" -- gateway "${i}" "${REMOTE}/credentials.properties"
   done
   for host in $(storage_hosts); do svc "${host}" -- wait-ready http://127.0.0.1:9712/readyz; done
