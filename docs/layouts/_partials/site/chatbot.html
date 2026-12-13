@@ -1,0 +1,34 @@
+{{- /*
+  "Ask about Candybox": the on-device chat assistant (assets/js/chatbot/). The script adds the
+  bottom-right launcher only when the browser has the Prompt API (`LanguageModel`) and reports a
+  usable model. The inline loader below fetches the script only where `LanguageModel` exists, so
+  other browsers download nothing and show nothing. The assistant
+  answers from the Markdown copies of the pages (index.md) that /llms.txt lists, fetched from
+  this site. Turn it off with `params.chatbot.enabled = false` in config.toml, or for one page
+  with `chatbot: false` in its front matter.
+*/ -}}
+{{- $enabled := and (ne site.Params.chatbot.enabled false) (ne .Params.chatbot false) -}}
+{{- $llms := site.Home.OutputFormats.Get "llms" -}}
+{{- if and $enabled $llms -}}
+{{- $opts := dict
+    "targetPath" "js/chatbot.js"
+    "target" "es2020"
+    "minify" hugo.IsProduction
+    "sourceMap" (cond hugo.IsProduction "" "inline")
+-}}
+{{- $js := resources.Get "js/chatbot/main.js" | js.Build $opts | fingerprint -}}
+{{- $page := "" -}}
+{{- with .OutputFormats.Get "markdown" }}{{ $page = .RelPermalink }}{{ end -}}
+{{- $theme := cond .IsHome "dark" (string (default "auto" site.Params.BookTheme)) -}}
+{{- $cfg := dict
+    "llms" $llms.RelPermalink
+    "base" ("" | absURL)
+    "root" ("" | relURL)
+    "page" $page
+    "title" .Title
+    "home" .IsHome
+    "theme" $theme
+-}}
+<script id="candybox-chat-config" type="application/json">{{ $cfg | jsonify | safeJS }}</script>
+<script>(function(){var m=window.LanguageModel;if(!m||typeof m.availability!=="function")return;var s=document.createElement("script");s.src={{ $js.RelPermalink }};s.integrity={{ $js.Data.Integrity }};s.async=true;document.body.appendChild(s)})()</script>
+{{- end }}

@@ -116,6 +116,12 @@ enableGitInfo = true
   # `hugo server`); see layouts/_partials/docs/inject/.
   gtmID = ''
 
+  # "Ask about Candybox", the on-device chat assistant in the bottom-right corner
+  # (assets/js/chatbot/, layouts/_partials/site/chatbot.html). It appears only in browsers that
+  # have the built-in Prompt API (`LanguageModel`), and answers from the pages' index.md copies.
+  [params.chatbot]
+    enabled = true
+
 [menu]
   # A couple of fixed links pinned under the sidebar nav.
   [[menu.before]]
