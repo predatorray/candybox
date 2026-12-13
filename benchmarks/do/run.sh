@@ -11,7 +11,7 @@
 #   --local-image TAG    a linux/amd64 image on this machine, uploaded to the droplets instead
 #   --profile NAME       quick or standard [quick]
 #   --tuning NAME        a tuning set from benchmarks/tunings, e.g. tuned [none: shipped defaults]
-#   --region SLUG        [nyc3]
+#   --region SLUG        [nyc1]
 #   --storage-size SLUG  [so-4vcpu-32gb]
 #   --client-size SLUG   [c-8]
 #   --meta-size SLUG     [s-2vcpu-4gb]
@@ -37,7 +37,7 @@ source "${HARNESS}/lib/common.sh"
 source "${HARNESS}/versions.env"
 
 image="" local_image="" profile=quick label="" baseline="" out="" keep=false tuning=""
-export REGION=nyc3 STORAGE_SIZE=so-4vcpu-32gb CLIENT_SIZE=c-8 META_SIZE=s-2vcpu-4gb
+export REGION=nyc1 STORAGE_SIZE=so-4vcpu-32gb CLIENT_SIZE=c-8 META_SIZE=s-2vcpu-4gb
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --image) image=$2; shift 2 ;;

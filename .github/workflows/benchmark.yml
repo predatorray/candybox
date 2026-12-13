@@ -37,7 +37,7 @@ on:
       region:
         description: 'DigitalOcean region.'
         required: false
-        default: nyc3
+        default: nyc1
       storage-size:
         description: 'Droplet size of the three storage hosts (bookie + node + gateway each).'
         required: false

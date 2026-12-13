@@ -56,7 +56,7 @@ workflow checks that each size exists in the region before creating anything.
 | `storage` | 3 | `so-4vcpu-32gb` (Storage-Optimized, local NVMe) | one bookie, one Candybox node and one S3 gateway each |
 | `client` | 1 | `c-8` (CPU-Optimized, 8 dedicated vCPU) | warp, iperf3 client |
 
-Default region: `nyc3`.
+Default region: `nyc1`. Storage-Optimized and CPU-Optimized droplets are offered only in some regions (`nyc1`, `lon1`, `sfo2`, `sgp1`, `blr1` at the time of writing), not in `nyc3`.
 
 Notes on the choices:
 
@@ -185,7 +185,7 @@ because then the comparison mostly measures hardware.
 | `profile` | `quick` | `quick` or `standard` |
 | `baseline` | (latest release with results) | Release tag whose results to compare with; `none` to skip |
 | `publish` | `false` | Upload the archive to the GitHub Release named by `ref` (must be a release tag) |
-| `region` | `nyc3` | DigitalOcean region |
+| `region` | `nyc1` | DigitalOcean region |
 | `storage-size`, `client-size`, `meta-size` | see §3 | Droplet sizes |
 
 The release workflow dispatches it after pushing the tag, the same way it dispatches the Docker
@@ -291,7 +291,7 @@ goes into `OPERATIONS.md` as a recommendation.
 Recorded on 2026-12-13:
 
 - **Sizes and region** are the defaults in §3: three `so-4vcpu-32gb` storage hosts, a `c-8` client
-  and an `s-2vcpu-4gb` ZooKeeper host, in `nyc3`.
+  and an `s-2vcpu-4gb` ZooKeeper host, in `nyc1` (changed from `nyc3`, which does not offer them).
 - **Every run needs approval.** The `benchmark` environment has required reviewers, so release runs
   wait for approval as well. Laptop runs use the developer's own token and need none.
 - **Results are stored with the release** they measure, as the `candybox-benchmark-<version>.tar.gz`

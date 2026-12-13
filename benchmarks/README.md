@@ -53,7 +53,7 @@ Open *Actions* → *Benchmark* → *Run workflow*. The branch you pick supplies 
 | `tuning` | `default` | A [tuning set](#tuning-sets); `default` is the shipped settings |
 | `baseline` | latest release with results | Release tag to compare with; `none` for no comparison |
 | `publish` | off | Upload the results to the release named by `ref` (a release tag) |
-| `region` | `nyc3` | DigitalOcean region |
+| `region` | `nyc1` | DigitalOcean region |
 | `storage-size` | `so-4vcpu-32gb` | Size of the three storage hosts |
 | `client-size` | `c-8` | Size of the load client |
 | `meta-size` | `s-2vcpu-4gb` | Size of the ZooKeeper host |
