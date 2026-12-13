@@ -100,8 +100,9 @@ model runs on the visitor's device; no question leaves the browser, and the site
   The button shows a progress ring and the panel a progress bar while the model downloads.
 - **Knowledge.** Answers come only from this site: the assistant fetches `/llms.txt` and the
   same-origin `index.md` pages it lists (the "Optional" GitHub links are skipped), splits them at
-  headings, and puts the best-matching sections (BM25) into each prompt. Answers link back to the
-  pages they drew on. New manual pages are picked up automatically through `llms.txt`.
+  headings, and puts the best-matching sections (BM25) into each prompt, numbered. The model cites
+  them as `[1]`, which the chat shows as footnote markers linking to the section, with a matching
+  numbered "From the docs" list under the answer. New manual pages are picked up automatically through `llms.txt`.
 - **Staying on topic** (`assets/js/chatbot/guard.js`). Questions over 600 characters, and questions
   that share no word with the docs, are refused before the model runs. A second, few-shot session
   then classifies each question as on or off topic, with a JSON schema response constraint. The

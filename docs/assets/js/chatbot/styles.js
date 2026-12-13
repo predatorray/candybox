@@ -136,8 +136,16 @@ header .spacer { flex: 1; }
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 .meta { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--cb-border); font-size: 12px; color: var(--cb-muted); display: flex; gap: 8px; align-items: flex-start; }
 .meta .sources { flex: 1; }
-.meta .sources a { color: var(--cb-link); text-decoration: none; display: block; }
-.meta .sources a:hover { text-decoration: underline; }
+.meta .sources a { color: var(--cb-link); text-decoration: none; display: flex; gap: 6px; align-items: baseline; margin-top: 3px; }
+.meta .sources a:hover span:last-child { text-decoration: underline; }
+.num, .msg sup.cite > * {
+  display: inline-block; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; flex: none;
+  font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; text-decoration: none;
+  background: var(--cb-code-bg); color: var(--cb-link);
+}
+.msg sup.cite { line-height: 0; margin-left: 2px; vertical-align: super; }
+.msg sup.cite + sup.cite { margin-left: 1px; }
+.msg sup.cite a:hover { background: var(--cb-violet); color: #fff; }
 .meta .copy { border: 0; background: transparent; color: var(--cb-muted); padding: 0 2px; font-size: 12px; }
 .meta .copy:hover { color: var(--cb-fg); }
 .stopped { font-size: 12px; color: var(--cb-muted); margin-top: 6px; font-style: italic; }

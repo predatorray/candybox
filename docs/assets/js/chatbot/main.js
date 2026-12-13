@@ -10,7 +10,7 @@
 
 import * as guard from './guard.js';
 import { KnowledgeBase, htmlUrlFor, makeLocalizer, tokenize } from './knowledge.js';
-import { renderMarkdown } from './markdown.js';
+import { citedNumbers, renderMarkdown } from './markdown.js';
 import { ModelHost, contextWindow, measure, probeAvailability, promptApi, streamText } from './model.js';
 import { STYLES } from './styles.js';
 
@@ -458,7 +458,11 @@ class ChatWidget {
       el = h('div', { class: 'msg bot' }, h('span', { class: 'thinking' }, h('i'), h('i'), h('i'), m.status || 'Thinking…'));
     } else {
       el = h('div', { class: `msg bot ${m.kind === 'answer' ? '' : m.kind}` });
-      el.append(renderMarkdown(document, m.text.replaceAll('%root%', this.cfg.root), { localize: this.localize, origin: location.origin }));
+      const sources = (m.sources || []).map((s, i) => ({ ...s, n: s.n ?? i + 1 }));
+      const citations = new Map(sources.map((s) => [s.n, s]));
+      el.append(
+        renderMarkdown(document, m.text.replaceAll('%root%', this.cfg.root), { localize: this.localize, origin: location.origin, citations }),
+      );
       if (m.stopped) el.append(h('div', { class: 'stopped' }, 'Stopped.'));
       if (m.kind === 'answer' && !m.streaming) {
         const copy = h('button', { class: 'copy', type: 'button', title: 'Copy answer' }, 'Copy');
@@ -471,8 +475,10 @@ class ChatWidget {
             copy.textContent = 'Copy failed';
           }
         });
-        const sources = (m.sources || []).map((s) => h('a', { href: s.url }, s.title));
-        el.append(h('div', { class: 'meta' }, h('div', { class: 'sources' }, sources.length ? 'From the docs:' : '', sources), copy));
+        const links = this.shownSources(m.text, sources).map((s) =>
+          h('a', { href: s.url }, h('span', { class: 'num', 'aria-label': `Source ${s.n}:` }, String(s.n)), h('span', {}, s.title)),
+        );
+        el.append(h('div', { class: 'meta' }, h('div', { class: 'sources' }, links.length ? 'From the docs:' : '', links), copy));
       }
     }
     m.el = el;
@@ -511,16 +517,26 @@ class ChatWidget {
   }
 
   /** Pages the answer drew on, best first, one link per page. */
+  /** The excerpts in a prompt, numbered as the prompt numbers them ([1], [2], …). */
   sourcesOf(chunks) {
-    const seen = new Set();
-    const out = [];
-    for (const c of chunks) {
-      if (seen.has(c.pageUrl)) continue;
-      seen.add(c.pageUrl);
-      out.push({ title: c.section ? `${c.page} › ${c.section.split(' › ')[0]}` : c.page, url: c.url });
-      if (out.length === 3) break;
-    }
-    return out;
+    return chunks.map((c, i) => ({
+      n: i + 1,
+      title: c.section ? `${c.page} › ${c.section.split(' › ')[0]}` : c.page,
+      url: c.url,
+      pageUrl: c.pageUrl,
+    }));
+  }
+
+  /**
+   * The sources listed under an answer: the ones it cites, in order of their numbers. An
+   * answer that cites nothing lists its best matches instead, one per page, at most three.
+   */
+  shownSources(text, sources) {
+    const cited = new Set(citedNumbers(text));
+    const list = sources.filter((s) => cited.has(s.n));
+    if (list.length) return list;
+    const pages = new Set();
+    return sources.filter((s) => !pages.has(s.pageUrl ?? s.url) && pages.add(s.pageUrl ?? s.url)).slice(0, 3);
   }
 
   retrieve(question, previousQuestion) {

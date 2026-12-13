@@ -104,11 +104,12 @@ test('buildPrompt fits chunks to the budget, best first, and always keeps the be
 });
 
 test('buildPrompt includes the last two answered turns', () => {
-  const history = [1, 2, 3].map((n) => ({ question: `q${n}`, answer: `a${n}` }));
+  const history = [1, 2, 3].map((n) => ({ question: `q${n}`, answer: `a${n} [${n}]` }));
   const { prompt } = buildPrompt('next', [], { history, pageTitle: 'Operations' });
   assert.ok(!prompt.includes('q1'));
   assert.match(prompt, /Visitor: q2\nAssistant: a2\nVisitor: q3\nAssistant: a3/);
   assert.match(prompt, /reading the page "Operations"/);
+  assert.match(prompt, /cite the excerpts it comes from by their numbers/);
 });
 
 test('the OFF_TOPIC sentinel is held back while streaming and recognised at the end', () => {

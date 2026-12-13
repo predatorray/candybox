@@ -2,10 +2,25 @@
 // nodes with textContent, never innerHTML, so nothing the model writes can inject markup or
 // script. Links are limited to http(s) and site-relative URLs.
 
-/** Parses inline Markdown (code, bold, italic, links) into nodes. */
+/**
+ * A citation of numbered doc excerpts: "[1]", "[1, 3]" or "[1][2]" (one match per bracket).
+ * Not followed by "(", so Markdown links are not citations.
+ */
+export const CITATION = /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\](?!\()/g;
+
+/** The citation numbers in a text, in order of first appearance. */
+export function citedNumbers(text) {
+  const out = [];
+  for (const m of String(text).matchAll(CITATION)) {
+    for (const n of m[1].split(',').map((x) => Number(x.trim()))) if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/** Parses inline Markdown (code, bold, italic, links, citations) into nodes. */
 export function parseInline(text) {
   const out = [];
-  const re = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  const re = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\](?!\()/g;
   let last = 0;
   let m;
   while ((m = re.exec(text))) {
@@ -14,6 +29,14 @@ export function parseInline(text) {
     else if (m[3] || m[4]) out.push({ type: 'strong', children: parseInline(m[3] || m[4]) });
     else if (m[5] || m[6]) out.push({ type: 'em', children: parseInline(m[5] || m[6]) });
     else if (m[7]) out.push({ type: 'link', href: m[8], children: parseInline(m[7]) });
+    else if (m[10]) {
+      // A footnote marker sits right after the word it annotates: "9711 [1]" → "9711¹".
+      // The space before it is kept on the node, for a citation that stays plain text.
+      const prev = out.at(-1);
+      const space = prev?.type === 'text' ? /[ \t]*$/.exec(prev.text)[0] : '';
+      if (space) prev.text = prev.text.slice(0, -space.length);
+      out.push({ type: 'cite', numbers: m[10].split(',').map((x) => Number(x.trim())), text: space + m[0] });
+    }
     else out.push({ type: 'link', href: m[9], children: [{ type: 'text', text: m[9] }] });
     last = re.lastIndex;
   }
@@ -116,7 +139,33 @@ function appendInline(doc, parent, nodes, opts) {
       }
       appendInline(doc, a, n.children, opts);
       parent.append(a);
+    } else if (n.type === 'cite') {
+      appendCitation(doc, parent, n, opts);
     }
+  }
+}
+
+/**
+ * A citation becomes footnote markers: a superscript number per known source, linking to the
+ * doc section it came from. Numbers that match no source stay as the original text.
+ */
+function appendCitation(doc, parent, node, opts) {
+  const sources = opts.citations;
+  if (!sources || !node.numbers.every((num) => sources.has(num))) {
+    parent.append(doc.createTextNode(node.text));
+    return;
+  }
+  for (const num of node.numbers) {
+    const source = sources.get(num);
+    const href = safeHref(source.url, opts);
+    const sup = doc.createElement('sup');
+    sup.className = 'cite';
+    const marker = doc.createElement(href ? 'a' : 'span');
+    if (href) marker.href = href;
+    marker.title = source.title;
+    marker.textContent = String(num);
+    sup.append(marker);
+    parent.append(sup);
   }
 }
 
