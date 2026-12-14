@@ -126,9 +126,15 @@ upload and cleanup):
 | `list-4k` | `list --obj.size 4KiB` | Partition scatter-gather listing |
 | `mixed-1m` | `mixed --obj.size 1MiB` | 45% GET, 30% HEAD, 15% PUT, 10% DELETE |
 | `multipart-160m` | `multipart-put --parts 20 --part.size 8MiB` | Multipart upload |
+| `ops-copy` | `ops copy --sizes 1KiB,1MiB,64MiB,1GiB --repeat 20` | Zero-copy copy: latency should not grow with size |
+| `ops-rename` | `ops rename --sizes 1KiB,64MiB,1GiB --repeat 20` | Zero-copy rename, same and other partition |
+| `ops-delete-prefix` | `ops delete-prefix --counts 1000,10000,100000` | Prefix delete: time should not grow with the key count |
+
+The `ops-*` tests run after the warp tests, so adding them did not change the conditions of the
+warp tests. They are described in §4a.
 
 `quick` (ad hoc checks; about 5 minutes of load): `put-1m`, `get-1m` and `mixed-1m` at 30 seconds
-each.
+each, then `ops-copy` (1 KiB and 64 MiB) and `ops-delete-prefix` (1,000 and 10,000 keys).
 
 Common settings: path-style requests, region `us-east-1`, 32 concurrent operations unless the test
 says otherwise, fixed durations (not `--autoterm`, so runs have the same length and can be compared).
@@ -141,6 +147,48 @@ The harness also records, per run:
 - `iperf3` throughput from the client to each storage host over the private network.
 
 These explain differences between runs that come from the hardware rather than the code.
+
+## 4a. Operations whose cost should not grow with the data
+
+Candybox's distinctive operations are copy and rename that move no bytes, and deleting a whole
+prefix or key range with one tombstone per partition. warp cannot measure them: it has no CopyObject
+test, and S3 has no rename or delete-by-prefix call at all (deleting a prefix over S3 means listing
+it and deleting key by key). So `ops/OpsBench.java` calls them through Candybox's native client,
+which every release ships (`copyCandy`, `renameCandy`, `deleteRangeByPrefix`).
+
+The evidence is the shape of the curve: each test times the operation at several sizes, and next
+to it the operation that does grow with the data, on the same cluster in the same run.
+
+- **copy**: per size, upload one object (time grows with size), then copy it 20 times (after 3
+  discarded warm-up copies). Expected: copy latency flat from 1 KiB to 1 GiB.
+- **rename**: per size, upload one object, then rename it along a chain 20 times to keys in the
+  same partition and 20 times to keys in other partitions (a cross-partition rename is a zero-copy
+  put plus a durable intent and a conditional delete, so it costs more, but should not grow with size).
+- **delete-prefix**: first delete 2,000 keys one by one with 32 threads to measure the key-by-key
+  rate. Then per count, write that many 1-byte objects under a fresh prefix, delete the prefix with
+  one call, and confirm a listing of it is empty. Expected: delete time flat from 1,000 to 100,000
+  keys; the one-by-one estimate (count ÷ measured rate) grows linearly.
+
+Details that keep the numbers honest:
+
+- **Wait for partitions to settle.** A new bucket starts with every partition on one node, and the
+  balancer moves them over the following rounds. A moving partition does not answer, so a test run
+  during that measured handovers: one local run timed a 1,000-key prefix delete at 2.8 s against
+  35 ms otherwise. OpsBench waits until every partition has an owner, the owners are spread evenly
+  over the live nodes, and nothing has moved for 10 s (about 20 s in practice), and records the wait.
+- **Large objects use multipart upload** (8 MiB parts), which every release supports; streamed
+  uploads need 0.2+ nodes.
+- **Each test bucket has 8 partitions** (the shipped default), whatever the tuning set says.
+- **Visible deletion is not reclaimed space.** The prefix is gone from reads and listings when the
+  call returns; the bytes are reclaimed later by compaction and garbage collection.
+- **Runtime.** OpsBench is a single Java source file run with `java OpsBench.java` in a JDK
+  container (`JDK_IMAGE` in `versions.env`) against the client jars of the image under test, so it
+  needs no build step and always uses the benchmarked release's own client.
+
+First local evidence (one machine, 0.1.2, before the settle wait was added for copy): copy p50
+15.8–19.4 ms for 1 KiB to 64 MiB while the upload grew from 44 ms to 1.5 s; rename p50 about 5 ms
+(same partition) and 34–74 ms (other partition) from 1 KiB to 1 GiB while the upload grew to 24 s;
+prefix delete 27–35 ms for 1,000 to 100,000 keys against an extrapolated 1.1–110 s one by one.
 
 ## 5. Benchmark tool
 
@@ -310,6 +358,6 @@ Recorded on 2026-12-13:
   on the same droplets one system after another, wiping the disks in between.
 - A trend page on the docs site built from the release assets.
 - Regression thresholds, once there are enough runs to measure noise.
-- Candybox-specific workloads that warp does not cover (zero-copy copy and rename, range deletes),
-  using a small client of our own.
+- Pre-create warp's buckets and wait for their partitions to settle, as OpsBench does: today the
+  first seconds of each 3-minute warp test include the new bucket's partition handovers.
 - A topology with separate bookie and node hosts.
