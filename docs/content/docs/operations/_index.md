@@ -22,6 +22,11 @@ A Candybox deployment is a set of identical storage nodes plus their dependencie
 - Optionally the **S3 gateway** and the **admin / dashboard API**, both stateless and horizontally
   scalable behind a load balancer.
 
+## Performance
+
+[Performance benchmarks](benchmarks/) lists the measured S3 throughput and latency of each release on
+a three-node cluster, with the setup and how to reproduce it.
+
 ## Garbage collection
 
 Background maintenance (compaction, GC, rename finalization and multipart sweeps) runs every 15 s by
