@@ -32,8 +32,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Drives the {@link PartitionBalancer} deterministically (the scheduler is disabled; rounds run via
- * {@link CandyboxNode#runBalancerOnce()}): elected-coordinator assignment, even spread, the
- * per-round move rate limit, stickiness once balanced, dead-node failover, and the deleted-Box
+ * {@link CandyboxNode#runBalancerOnce()}): elected-coordinator assignment, even spread (per node
+ * and per Box), the per-round move rate limit, stickiness once balanced, dead-node failover, and the deleted-Box
  * sweep.
  */
 class PartitionBalancerTest {
@@ -105,6 +105,76 @@ class PartitionBalancerTest {
         } finally {
             nodeA.close();
             nodeB.close();
+            store.close();
+        }
+    }
+
+    @Test
+    void newBoxOnClusterBalancedByTotalSpreadsOverAllNodes() {
+        ManualClock clock = new ManualClock(1_000);
+        InMemoryLedgerStore store = new InMemoryLedgerStore();
+        InMemoryCoordinationService coordination = new InMemoryCoordinationService(clock);
+        // "fresh-box" sorts before "old-box", so a balancer that only counted totals would keep the
+        // new Box on its creator and shed the old Box's partitions instead.
+        BoxName existing = BoxName.of("old-box");
+        BoxName fresh = BoxName.of("fresh-box");
+
+        CandyboxNode[] nodes = {
+            new CandyboxNode(1, config(4), store, coordination, clock),
+            new CandyboxNode(2, config(4), store, coordination, clock),
+            new CandyboxNode(3, config(4), store, coordination, clock),
+        };
+        try {
+            nodes[0].createBox(existing, 9);
+            for (int i = 0; i < 5; i++) {
+                for (CandyboxNode node : nodes) {
+                    node.runBalancerOnce();
+                }
+            }
+            for (int n = 1; n <= 3; n++) {
+                assertThat(countOwnedBy(coordination, existing.value(), 9, n)).isEqualTo(3);
+            }
+
+            // Every node is at the total fair share, yet the new Box must not stay on node 2.
+            nodes[1].createBox(fresh, 8);
+            assertThat(countOwnedBy(coordination, fresh.value(), 8, 2)).isEqualTo(8);
+            for (int i = 0; i < 3; i++) {
+                for (CandyboxNode node : nodes) {
+                    node.runBalancerOnce();
+                }
+            }
+            long[] owned = new long[3];
+            for (int n = 1; n <= 3; n++) {
+                owned[n - 1] = countOwnedBy(coordination, fresh.value(), 8, n);
+                // The existing Box did not move: it was already fair per node and per Box.
+                assertThat(countOwnedBy(coordination, existing.value(), 9, n)).isEqualTo(3);
+            }
+            assertThat(owned).containsExactlyInAnyOrder(3, 3, 2);
+
+            // Balanced per Box and per node: further rounds change nothing.
+            int[] before = new int[8];
+            for (int p = 0; p < 8; p++) {
+                before[p] = ownerOf(coordination, fresh.value(), p);
+            }
+            for (CandyboxNode node : nodes) {
+                node.runBalancerOnce();
+            }
+            for (int p = 0; p < 8; p++) {
+                assertThat(ownerOf(coordination, fresh.value(), p)).isEqualTo(before[p]);
+            }
+
+            // Moved partitions serve reads and writes from their new owners.
+            for (int p = 0; p < 8; p++) {
+                CandyboxNode owner = nodes[ownerOf(coordination, fresh.value(), p) - 1];
+                String key = keyInPartition(p, 8);
+                owner.engine(fresh, key).putCandy(CandyKey.of(key),
+                        "v".getBytes(StandardCharsets.UTF_8), null, Map.of(), null);
+                assertThat(owner.engine(fresh, key).getCandy(CandyKey.of(key))).isNotEmpty();
+            }
+        } finally {
+            for (CandyboxNode node : nodes) {
+                node.close();
+            }
             store.close();
         }
     }

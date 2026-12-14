@@ -195,8 +195,8 @@ Candybox keeps those objects durable and replicated across a cluster.
 
 Under the hood it is a **distributed LSM tree built on [Apache BookKeeper](https://bookkeeper.apache.org/)**:
 object data and index live in BookKeeper's replicated, append-only ledgers, and a single fenced owner
-per bucket partition keeps reads and writes consistent during failover, with partitions spread evenly
-across the cluster.
+per bucket partition keeps reads and writes consistent during failover, with each bucket's partitions
+spread evenly across the cluster.
 
 Because keys are stored sorted and object bytes live behind small pointers, Candybox offers a few
 operations an S3-style store cannot do cheaply: bounded / reverse-order range scans, zero-copy

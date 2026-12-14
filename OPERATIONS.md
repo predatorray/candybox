@@ -19,9 +19,13 @@ shared **ZooKeeper** ensemble:
   engine. The owner is the sole writer of that partition's WAL, memtable flushes, and manifest.
   Clients route each request to the owner of the key's partition, so one Box's writes spread across
   the cluster. The **balancer** (`balancer.interval.millis` > 0; one node coordinates under the
-  `cluster/balancer` lease) keeps partition ownership evenly distributed, fails over dead nodes'
+  `cluster/balancer` lease) keeps partition ownership evenly distributed, both in total per node
+  and per Box (no node holds more than ⌈partitions/nodes⌉ of one Box), fails over dead nodes'
   partitions, and rate-limits migrations away from live owners
-  (`balancer.max.moves.per.round`).
+  (`balancer.max.moves.per.round`). A new Box starts with every partition on the node that
+  created it, and the balancer spreads it over the live nodes in the next rounds (8 partitions on
+  3 nodes end up 3/3/2 within a few rounds at the default move limit); a partition does not answer
+  while it moves.
 
 A node is `CandyboxNode(nodeId, config, ledgerStore, coordination, clock, advertisedAddress)` wired
 behind a `TcpTransportServer`; the advertised `host:port` is published to membership so the
@@ -51,7 +55,7 @@ All knobs are configurable; pick defaults unless a workload demands otherwise.
 | `routerUnownedRetryMillis` | 15 s | How long the client retries (with backoff) a partition that has no owner during a handover before failing with a retriable `NotOwnerException` (S3: `503 ServiceUnavailable`). Keep it ≥ `ownershipLeaseTtlMillis` + `balancerIntervalMillis` to ride out a crash failover. |
 | `partitionsPerBoxDefault` | 8 | Hash-partition count for a new Box when the creator passes none; fixed for the Box's lifetime. |
 | `balancerIntervalMillis` | 0 (disabled) | Partition-balancing round period; **set > 0 in production** (shipped conf: 5 s). |
-| `balancerMaxMovesPerRound` | 4 | Max partitions migrated away from live owners per round (failover is unlimited). |
+| `balancerMaxMovesPerRound` | 4 | Max partitions migrated away from live owners per round (failover is unlimited). Spreading a new Box counts against it: p − ⌈p/n⌉ moves for a Box of p partitions on n nodes (5 for 8 on 3). |
 | `compactionIntervalMillis` (`compaction.interval.millis`) | 15 s (server; `0` in the bare `CandyboxConfig` builder) | Background maintenance tick: compaction, ledger GC, rename-intent finalize and the multipart/locator-relay sweeps. `0` disables it. |
 | `l0CompactionTrigger` | 4 | L0 SSTable count that triggers a compaction. |
 | `l0StallThreshold` | 12 | L0 SSTable count at which writes are rejected with `BUSY`. |

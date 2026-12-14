@@ -635,11 +635,22 @@ configuration change; upgrades and rollback need no migration.
 `PartitionBalancer` runs a round on every node (`balancer.interval.millis`; 0 disables). Whichever
 node holds the `cluster/balancer` lease is the **elected coordinator**: it enumerates every
 `(box, partition)` (via `CoordinationService.children` + descriptors) and the live members, computes
-a target assignment, and CAS-publishes it at `cluster/assignment`. The computation is **sticky**
-(a live owner keeps its partitions up to the fair-share capacity ⌈partitions/members⌉),
-**failover-eager** (unowned partitions — a new Box, a dead node — go to the least-loaded members
-without limit; a holder that left membership keeps its partitions until its lease lapses), and **rate-limited** (at most `balancer.max.moves.per.round` partitions are taken
-away from live owners per round, so a node join migrates load gradually). Every node — coordinator
+a target assignment, and CAS-publishes it at `cluster/assignment`. Fairness has two levels: each
+member holds at most ⌈partitions/members⌉ partitions in total **and** at most
+⌈boxPartitions/members⌉ of each Box. Both always hold at once: each member gets a **quota** per Box
+of ⌊boxPartitions/members⌋, and each Box's `boxPartitions mod members` remainder partitions go to
+distinct members, at most ⌈remainders/members⌉ per member. Remainders go first to members that
+already hold one, and a small augmenting-path matching completes the assignment. The computation is
+**sticky** (a live owner keeps its partitions of a Box up to its quota, so a cluster within both
+bounds is a fixed point and nothing moves), **failover-eager** (unowned partitions, such as a dead
+node's, go to the members furthest below their quota without limit; a holder that left membership
+keeps its partitions until its lease lapses), and **rate-limited** (at most
+`balancer.max.moves.per.round` partitions are taken away from live owners per round, so a node join
+migrates load gradually). The per-Box level is what spreads a **new Box**: `createBox` makes the
+creating node the owner of every partition (so the Box serves at once), and on a cluster already
+balanced by total count a per-node bound alone would leave the Box there. The per-Box quota instead
+moves all but ⌈boxPartitions/members⌉ of them off the creator over the next rounds, for example 3/3/2
+for 8 partitions on 3 nodes, within a few rounds at the default move limit (5 moves at 4 per round). Every node — coordinator
 or not — then converges on the table: partitions assigned elsewhere are released after a
 **pre-handover flush** (shrinking the next owner's WAL replay to ~nothing), and partitions assigned
 to it are acquired once their lease is observed free. The table is advisory: safety always rests on
@@ -891,7 +902,7 @@ Per-role BK quorum (E/Qw/Qa) defaults: **WAL 3/3/2, Manifest 3/3/2, SSTable 3/2/
 | HLC logical width / skew bound | 32-bit logical; 5-min skew rejection | Overflow needs ~2.1e9 events/ms; bound stops a wild clock dragging us forward. |
 | Ownership lease TTL / renew / fencing token | 10 s TTL; 3 s renew; monotonic per-resource counter stored in the lease record | Short TTL for quick failover; renew well inside it; strictly increasing tokens fence zombies. |
 | Partitions per Box | 8 (fixed at create; `createBox` may override) | Spreads one Box's writes over up to 8 nodes while bounding per-Box engine cost (each partition is a full WAL/memtable/manifest). Immutable: re-hashing would re-home every key. |
-| Balancer round interval / move rate | 5 s in shipped conf (0 = off, the unit-test default) / 4 moves per round | Frequent enough to converge quickly after joins/failures; the move cap keeps a node join from stampeding handovers (failover is never rate-limited). |
+| Balancer round interval / move rate | 5 s in shipped conf (0 = off, the unit-test default) / 4 moves per round | Frequent enough to converge quickly after joins/failures and to spread a new Box within a couple of rounds; the move cap keeps a node join from stampeding handovers (failover is never rate-limited). |
 | Compaction + GC worker interval | configurable; 0 disables | Background maintenance cadence on the owner. |
 | Tombstone-GC time bound | 24 h | Covers in-flight late writes before a delete is reclaimable. |
 | Ledger-GC grace | 5 min | Margin for in-flight readers / continuation tokens before a physical delete; also gates Box-global GC (§9(f)). |

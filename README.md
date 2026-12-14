@@ -36,8 +36,8 @@ keeps them durable and replicated across a cluster.
 
 Under the hood it is a **distributed LSM tree built on [Apache BookKeeper](https://bookkeeper.apache.org/)**.
 Object data and the index live in BookKeeper's replicated, append-only ledgers. A single fenced owner
-per bucket partition keeps reads and writes consistent during failover, and partitions are spread
-evenly across the cluster.
+per bucket partition keeps reads and writes consistent during failover, and each bucket's partitions
+are spread evenly across the cluster.
 
 > **Vocabulary**
 >

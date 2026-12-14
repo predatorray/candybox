@@ -107,9 +107,10 @@ of the GET 64 MiB requests failed part-way (see below); every other request succ
 ### Reading the numbers
 
 - **"Bucket on" matters.** Each test writes to a new bucket, and a new bucket starts with all its
-  partitions on the node that created it. The balancer keeps the number of partitions per node
-  even across all buckets and moves a partition only off a node that holds more than its fair share,
-  so most test buckets stayed on one node. Those tests measure what one node serves (still writing to all three
+  partitions on the node that created it. The 0.1.2 balancer kept the number of partitions per node
+  even across all buckets and moved a partition only off a node that held more than its fair share,
+  so most test buckets stayed on one node. Releases after 0.1.2 also balance each bucket on its own
+  and spread a new bucket over all live nodes within a few balancer rounds. Those tests measure what one node serves (still writing to all three
   bookies), not the whole cluster. It also makes runs differ: in an earlier run of the same release,
   GET 64 MiB landed on a different node and reached 221 MiB/s.
 - **The three failed GETs** were 64 MiB downloads from the one node that held that whole bucket:
