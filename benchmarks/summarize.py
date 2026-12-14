@@ -239,6 +239,8 @@ def markdown(summary, baseline):
                 fmt_change(pct_change(r.get("p99_ms"), b.get("p99_ms")), lower_is_better=True)))
         lines.append("")
 
+    lines += ops_markdown(summary.get("ops") or {})
+
     lines += ["## Hosts", "", "| Host | CPU | vCPUs | Memory GiB | fsync IOPS | fsync p99 ms | Network Gbps |",
               "|---|---|---:|---:|---:|---:|---|"]
     for host, env in sorted((summary.get("env") or {}).items()):
@@ -249,6 +251,68 @@ def markdown(summary, baseline):
             ", ".join("%s: %s" % kv for kv in sorted(net.items())) if net else "–"))
     lines.append("")
     return "\n".join(lines)
+
+
+def human_size(n):
+    for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
+        if n >= 1 << shift and n % (1 << shift) == 0:
+            return "%d %s" % (n >> shift, unit)
+    return "%d B" % n
+
+
+def fmt_ms(v):
+    if v is None:
+        return "–"
+    return "%.1f s" % (v / 1000.0) if v >= 1000 else "%.1f ms" % v
+
+
+def ops_markdown(ops):
+    """Tables for the operations whose cost should stay flat as the data grows."""
+    if not ops:
+        return []
+    lines = ["## Operations that should not grow with the data", "",
+             "Native-client timings (`ops/OpsBench.java`). Each table puts the operation next to "
+             "the one that does grow with the data, from the same run.", ""]
+    for name, data in sorted(ops.items()):
+        test = data.get("test")
+        rows = data.get("results") or []
+        if (data.get("settle_ms") or 0) < 0:
+            lines += ["> `%s`: the bucket's partitions did not settle on their nodes before timing, "
+                      "so these timings may include partition handovers." % name, ""]
+        if test == "copy":
+            lines += ["### Copy (`%s`)" % name, "",
+                      "| Object size | Upload (grows with size) | Copy p50 | Copy p90 | Copy max |",
+                      "|---:|---:|---:|---:|---:|"]
+            for r in rows:
+                c = r.get("copy") or {}
+                lines.append("| %s | %s | %s | %s | %s |" % (
+                    human_size(r["size_bytes"]), fmt_ms(r.get("upload_ms")), fmt_ms(c.get("p50_ms")),
+                    fmt_ms(c.get("p90_ms")), fmt_ms(c.get("max_ms"))))
+        elif test == "rename":
+            lines += ["### Rename (`%s`)" % name, "",
+                      "| Object size | Upload (grows with size) | Same partition p50 | p90 | Other partition p50 | p90 |",
+                      "|---:|---:|---:|---:|---:|---:|"]
+            for r in rows:
+                same, cross = r.get("same_partition") or {}, r.get("cross_partition") or {}
+                lines.append("| %s | %s | %s | %s | %s | %s |" % (
+                    human_size(r["size_bytes"]), fmt_ms(r.get("upload_ms")),
+                    fmt_ms(same.get("p50_ms")), fmt_ms(same.get("p90_ms")),
+                    fmt_ms(cross.get("p50_ms")), fmt_ms(cross.get("p90_ms"))))
+        elif test == "delete-prefix":
+            k = data.get("key_by_key") or {}
+            lines += ["### Delete by prefix (`%s`)" % name, "",
+                      "One-by-one deletion measured at %s keys/s (%s keys, %s threads); the last "
+                      "column extrapolates it." % (fmt(k.get("keys_per_second"), 0), k.get("keys"),
+                                                   k.get("threads")), "",
+                      "| Keys | Write them | Delete the prefix | List after | Delete one by one (est.) |",
+                      "|---:|---:|---:|---:|---:|"]
+            for r in rows:
+                lines.append("| %s | %s | %s | %s | %s |" % (
+                    "{:,}".format(r["keys"]), fmt_ms(r.get("load_ms")),
+                    fmt_ms(r.get("delete_prefix_ms")), fmt_ms(r.get("list_after_ms")),
+                    fmt_ms(r.get("key_by_key_estimate_ms"))))
+        lines.append("")
+    return lines
 
 
 def environment_differences(summary, baseline):
@@ -277,8 +341,15 @@ def main():
         raise SystemExit("warp not found; pass --warp or set WARP")
 
     tests = read_tests(args.results)
-    results, problems = [], []
+    results, problems, ops = [], [], {}
     for test in tests:
+        if test["args"].startswith("ops "):
+            data = read_json(os.path.join(args.results, "ops", test["name"] + ".json"))
+            if data is not None:
+                ops[test["name"]] = data
+            elif test["status"] == 0:
+                problems.append("%s: no ops data" % test["name"])
+            continue
         data = os.path.join(args.results, "warp", test["name"] + ".json.zst")
         if not os.path.exists(data):
             if test["status"] == 0:
@@ -301,6 +372,7 @@ def main():
         "env": env,
         "tests": tests,
         "results": results,
+        "ops": ops,
         "problems": problems,
     }
     baseline = load_baseline(args.baseline) if args.baseline else None

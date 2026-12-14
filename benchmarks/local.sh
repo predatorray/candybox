@@ -118,6 +118,7 @@ JSON
 
 status=0
 "${HERE}/run-profile.sh" --warp "${WARP}" --hosts "${hosts}" --profile "${profile}" --out "${out}" \
+  --zk "${ZK_CONNECT}" --candybox-image "${CANDYBOX_IMAGE}" \
   --warmup "${WARMUP:-30s}" || status=$?
 python3 "${HERE}/summarize.py" "${out}" || status=$?
 log "results in ${out}"

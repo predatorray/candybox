@@ -224,6 +224,16 @@ cmd_create() {
   jq -r '.[] | "\(.host): \(.size) public \(.public) private \(.private)"' "$(inventory)" >&2
 }
 
+# load_candybox_image HOST: make the image under test available on HOST as candybox:bench.
+load_candybox_image() {
+  if [[ -f "${PREPARE_IMAGE}" ]]; then
+    send "$1" 'gzip -dc | docker load -q > /dev/null' < "${PREPARE_IMAGE}"
+  else
+    on "$1" "docker pull -q --platform linux/amd64 ${PREPARE_IMAGE} > /dev/null &&
+      docker tag ${PREPARE_IMAGE} candybox:bench"
+  fi
+}
+
 prepare_host() {
   local host=$1 status
   wait_for "SSH on ${host}" 300 on "${host}" true || return 1
@@ -242,15 +252,13 @@ prepare_host() {
     meta)
       on "${host}" "docker pull -q ${ZOOKEEPER_IMAGE} > /dev/null && docker pull -q ${BOOKKEEPER_IMAGE} > /dev/null" ;;
     storage-*)
-      if [[ -f "${PREPARE_IMAGE}" ]]; then
-        send "${host}" 'gzip -dc | docker load -q > /dev/null' < "${PREPARE_IMAGE}"
-      else
-        on "${host}" "docker pull -q --platform linux/amd64 ${PREPARE_IMAGE} > /dev/null &&
-          docker tag ${PREPARE_IMAGE} candybox:bench"
-      fi
+      load_candybox_image "${host}"
       on "${host}" "docker pull -q ${BOOKKEEPER_IMAGE} > /dev/null" ;;
     client)
-      send "${host}" "cat > ${REMOTE}/warp && chmod +x ${REMOTE}/warp" < "${PREPARE_WARP}" ;;
+      send "${host}" "cat > ${REMOTE}/warp && chmod +x ${REMOTE}/warp" < "${PREPARE_WARP}"
+      # The ops tests (copy, rename, prefix delete) run the node image's client jars in a JDK.
+      on "${host}" "docker pull -q ${JDK_IMAGE} > /dev/null"
+      load_candybox_image "${host}" ;;
   esac
   log "${host} prepared"
 }
@@ -368,6 +376,7 @@ cmd_run() {
   for host in $(storage_hosts); do hosts+="${hosts:+,}$(private_ip "${host}"):9711"; done
   on client "cd ${REMOTE} && rm -rf results && set -a && . ./creds.env && set +a &&
     benchmarks/run-profile.sh --warp ./warp --hosts ${hosts} \
+      --zk $(private_ip meta):2181 --candybox-image candybox:bench \
       --profile benchmarks/profiles/${profile}.conf --out ${REMOTE}/results" || status=$?
   fetch client "${REMOTE}/results" "${out}" || log "could not fetch results from the client"
   return "${status}"

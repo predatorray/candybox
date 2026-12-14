@@ -144,17 +144,46 @@ read-only and the remaining tests fail with HTTP 500.
 
 ## Profiles
 
-`profiles/quick.conf` and `profiles/standard.conf` list one warp test per line:
+`profiles/quick.conf` and `profiles/standard.conf` list one test per line:
 
 ```
 defaults --concurrent 32 --duration 3m
-put-1m   put  --obj.size 1MiB
+put-1m             put  --obj.size 1MiB
+ops-copy           ops copy --sizes 1KiB,1MiB,64MiB,1GiB --repeat 20
 ```
 
-The `defaults` line comes before every test's own arguments, so a test can override it. Each test
+A line whose subcommand is a warp command runs warp. A line whose subcommand is `ops` runs
+`ops/OpsBench.java` instead (see [below](#copy-rename-and-prefix-delete)). The `defaults` line comes
+before every warp test's own arguments, so a test can override it. Each test
 writes to its own bucket. A discarded 30-second mixed warm-up runs before the first test. Changing a
 profile changes what the numbers mean: say so in the pull request, and expect the comparison with
 earlier releases to be off for the changed tests.
+
+## Copy, rename and prefix delete
+
+warp cannot measure Candybox's zero-copy copy and rename or its prefix delete: it has no CopyObject
+test, and S3 has no rename or delete-by-prefix call. `ops/OpsBench.java` calls them through the
+native client of the image under test and shows that their time does not grow with the data:
+
+| Test | Measures | Next to |
+|---|---|---|
+| `ops copy --sizes 1KiB,...,1GiB --repeat 20` | Copy latency per object size | The upload time of that object |
+| `ops rename --sizes ... --repeat 20` | Rename latency per size, same partition and other partition | The upload time |
+| `ops delete-prefix --counts 1000,...,100000` | Time to delete a prefix of N keys with one call | N keys deleted one by one, extrapolated from a measured rate |
+
+OpsBench creates its own bucket (8 partitions) and waits until the balancer has spread its
+partitions over the nodes before timing anything, because a partition does not answer while it moves.
+It runs as `java OpsBench.java` in a JDK container (`JDK_IMAGE` in `versions.env`) with the client
+jars copied out of the Candybox image, so it needs no build. To run one test by hand against a
+running cluster:
+
+```bash
+benchmarks/ops/run-ops.sh --image candybox:bench --zk 127.0.0.1:2181 --out /tmp/copy.json \
+  -- copy --sizes 1KiB,64MiB --repeat 10
+```
+
+The summary shows them under "Operations that should not grow with the data". They are not part of
+the baseline comparison.
 
 ## Results
 
@@ -169,6 +198,7 @@ runs and `<ref>-<commit>-run<id>` otherwise:
 | `tests.tsv` | Each test's exit status, start and end time, and arguments |
 | `warp/<test>.json.zst` | warp's own data; `warp analyze` and `warp cmp` read it |
 | `warp/<test>.txt` | warp's printed report |
+| `ops/<test>.json`, `ops/<test>.txt` | OpsBench's timings and log |
 | `env/<host>/` | `sysinfo.txt`, `fio.json` (storage hosts), `iperf3.json` (client) |
 | `logs/<host>/` | Docker logs of every service and the kernel log |
 
@@ -261,4 +291,5 @@ the DigitalOcean A/B runs above are what can show a difference.
 | `do/cluster.sh` | DigitalOcean driver: preflight, create, prepare, measure, start, run, collect, teardown, sweep |
 | `do/run.sh` | All of the DigitalOcean steps from a laptop, with teardown on exit |
 | `do/cloud-init.yaml` | First-boot setup of each droplet |
+| `ops/OpsBench.java`, `ops/run-ops.sh` | Copy, rename and prefix-delete timings through the native client |
 | `tunings/*.conf` | Tuning sets |
