@@ -171,8 +171,10 @@ native client of the image under test and shows that their time does not grow wi
 | `ops rename --sizes ... --repeat 20` | Rename latency per size, same partition and other partition | The upload time |
 | `ops delete-prefix --counts 1000,...,100000` | Time to delete a prefix of N keys with one call | N keys deleted one by one, extrapolated from a measured rate |
 
-OpsBench creates its own bucket (8 partitions) and waits until the balancer has spread its
-partitions over the nodes before timing anything, because a partition does not answer while it moves.
+OpsBench creates its own bucket (8 partitions) and waits until its partitions have stopped moving
+(every partition owned, no owner change for 10 s) before timing anything, because a partition does
+not answer while it moves. The summary shows how many of the bucket's partitions each node held, and
+warns only if one changed owner during the test.
 It runs as `java OpsBench.java` in a JDK container (`JDK_IMAGE` in `versions.env`) with the client
 jars copied out of the Candybox image, so it needs no build. To run one test by hand against a
 running cluster:
