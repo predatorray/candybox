@@ -277,7 +277,10 @@ def ops_markdown(ops):
         test = data.get("test")
         rows = data.get("results") or []
         if (data.get("settle_ms") or 0) < 0:
-            lines += ["> `%s`: the bucket's partitions did not settle on their nodes before timing, "
+            lines += ["> `%s`: the bucket's partitions were still moving when timing started, "
+                      "so these timings may include partition handovers." % name, ""]
+        if data.get("placement_changed"):
+            lines += ["> `%s`: some of the bucket's partitions changed owner during the test, "
                       "so these timings may include partition handovers." % name, ""]
         if test == "copy":
             lines += ["### Copy (`%s`)" % name, "",
@@ -311,6 +314,10 @@ def ops_markdown(ops):
                     "{:,}".format(r["keys"]), fmt_ms(r.get("load_ms")),
                     fmt_ms(r.get("delete_prefix_ms")), fmt_ms(r.get("list_after_ms")),
                     fmt_ms(r.get("key_by_key_estimate_ms"))))
+        placement = data.get("partitions_per_node")
+        if placement:
+            lines += ["", "Bucket partitions per node: %s." % ", ".join(
+                "node %s: %s" % kv for kv in sorted(placement.items()))]
         lines.append("")
     return lines
 

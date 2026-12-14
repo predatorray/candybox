@@ -19,13 +19,13 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Optional;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -106,7 +106,9 @@ public final class OpsBench {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("test", test);
             result.put("bucket_partitions", partitions);
-            result.put("settle_ms", round(waitForBalancedOwners(coordination, box, partitions)));
+            result.put("settle_ms", round(waitForStableOwners(coordination, box, partitions)));
+            Map<Integer, Integer> placement = owners(coordination, box, partitions);
+            result.put("partitions_per_node", perNode(placement));
             switch (test) {
                 case "copy" -> result.put("results", copyOrRename(client, box, partitions, false,
                         sizes(opts.getOrDefault("sizes", "1KiB,1MiB,64MiB")),
@@ -119,6 +121,12 @@ public final class OpsBench {
                         Integer.parseInt(opts.getOrDefault("threads", "32")),
                         Integer.parseInt(opts.getOrDefault("baseline-keys", "2000")));
                 default -> throw new IllegalArgumentException("unknown test " + test);
+            }
+            // A partition that changed owner while the test ran makes its timings suspect.
+            boolean moved = !owners(coordination, box, partitions).equals(placement);
+            result.put("placement_changed", moved);
+            if (moved) {
+                log("partitions of " + box + " changed owner during the test; timings may include handovers");
             }
             try {
                 client.deleteRangeByPrefix(box, "");
@@ -139,56 +147,63 @@ public final class OpsBench {
 
     // ---- partition placement ----------------------------------------------------------------
 
+    /** Current owner node of each partition that has one, by partition. */
+    private static Map<Integer, Integer> owners(CoordinationService coordination, String box,
+            int partitions) {
+        Map<Integer, Integer> owners = new TreeMap<>();
+        for (int p = 0; p < partitions; p++) {
+            Optional<LeaseInfo> holder = coordination.leaseHolder(CandyboxKeys.ownerResource(box, p));
+            if (holder.isPresent()) {
+                owners.put(p, holder.get().ownerNodeId());
+            }
+        }
+        return owners;
+    }
+
+    /** Number of the bucket's partitions each node owns, by node id. */
+    private static Map<String, Object> perNode(Map<Integer, Integer> owners) {
+        Map<Integer, Integer> counts = new TreeMap<>();
+        for (int node : owners.values()) {
+            counts.merge(node, 1, Integer::sum);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        counts.forEach((node, n) -> out.put(String.valueOf(node), n));
+        return out;
+    }
+
     /**
-     * A new bucket starts with every partition on the node that created it; the balancer then moves
-     * them to the other nodes over the next rounds, and a partition does not answer while it moves.
-     * Timing during that would measure handovers, not the operation, so wait until every partition
-     * has an owner, the owners are spread evenly over the live nodes (counts differ by at most one)
-     * and nothing has moved for {@link #SETTLED_MILLIS}. Gives up after {@link #SETTLE_LIMIT_MILLIS}.
+     * A new bucket starts with every partition on the node that created it, and the balancer may
+     * move some of them over the next rounds; a partition does not answer while it moves. Timing
+     * during that would measure handovers, so wait until every partition has an owner and no owner
+     * has changed for {@link #SETTLED_MILLIS} (two balancer rounds at the default interval). The
+     * balancer evens out partitions per node across all buckets, not within one bucket, so the
+     * settled placement need not be even: it is recorded, not required. Gives up after
+     * {@link #SETTLE_LIMIT_MILLIS} and returns -1.
      */
-    private static double waitForBalancedOwners(CoordinationService coordination, String box,
+    private static double waitForStableOwners(CoordinationService coordination, String box,
             int partitions) throws InterruptedException {
         long start = System.nanoTime();
         long deadline = start + SETTLE_LIMIT_MILLIS * 1_000_000L;
         Map<Integer, Integer> last = null;
         long stableSince = 0;
         while (System.nanoTime() < deadline) {
-            Map<Integer, Integer> owners = new HashMap<>();
-            for (int p = 0; p < partitions; p++) {
-                Optional<LeaseInfo> holder =
-                        coordination.leaseHolder(CandyboxKeys.ownerResource(box, p));
-                if (holder.isPresent()) {
-                    owners.put(p, holder.get().ownerNodeId());
-                }
-            }
+            Map<Integer, Integer> owners = owners(coordination, box, partitions);
             long now = System.nanoTime();
             if (!owners.equals(last)) {
                 last = owners;
                 stableSince = now;
-            } else if (owners.size() == partitions && evenlySpread(owners, coordination.members())
+            } else if (owners.size() == partitions
                     && now - stableSince >= SETTLED_MILLIS * 1_000_000L) {
                 double waited = ms(start);
-                log(String.format(Locale.ROOT, "partitions of %s settled after %.0f ms", box, waited));
+                log(String.format(Locale.ROOT, "partitions of %s stable after %.0f ms; per node: %s",
+                        box, waited, perNode(owners)));
                 return waited;
             }
             Thread.sleep(500);
         }
-        log("partitions of " + box + " did not settle within " + SETTLE_LIMIT_MILLIS
+        log("partitions of " + box + " did not stop moving within " + SETTLE_LIMIT_MILLIS
                 + " ms; timings may include handovers");
         return -1;
-    }
-
-    private static boolean evenlySpread(Map<Integer, Integer> owners, List<Integer> members) {
-        Map<Integer, Integer> perNode = new HashMap<>();
-        for (int node : members) {
-            perNode.put(node, 0);
-        }
-        for (int node : owners.values()) {
-            perNode.merge(node, 1, Integer::sum);
-        }
-        int min = Collections.min(perNode.values());
-        int max = Collections.max(perNode.values());
-        return max - min <= 1;
     }
 
     // ---- copy and rename --------------------------------------------------------------------

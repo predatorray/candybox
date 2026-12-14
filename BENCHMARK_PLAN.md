@@ -171,11 +171,16 @@ to it the operation that does grow with the data, on the same cluster in the sam
 
 Details that keep the numbers honest:
 
-- **Wait for partitions to settle.** A new bucket starts with every partition on one node, and the
-  balancer moves them over the following rounds. A moving partition does not answer, so a test run
-  during that measured handovers: one local run timed a 1,000-key prefix delete at 2.8 s against
-  35 ms otherwise. OpsBench waits until every partition has an owner, the owners are spread evenly
-  over the live nodes, and nothing has moved for 10 s (about 20 s in practice), and records the wait.
+- **Wait for partitions to stop moving.** A new bucket starts with every partition on one node, and
+  the balancer may move some of them over the following rounds. A moving partition does not answer,
+  so a test run during that measured handovers: one local run timed a 1,000-key prefix delete at
+  2.8 s against 35 ms otherwise. OpsBench waits until every partition has an owner and no owner has
+  changed for 10 s (two balancer rounds), records the wait and how many of the bucket's partitions
+  each node owns, and checks again after the test: only a partition that changed owner during the
+  test makes the summary warn. It does not wait for an even spread: the balancer evens out
+  partitions per node across all buckets, not within one, so a new bucket can stay mostly on one
+  node. (The first version did wait for an even spread, and in the second 0.1.2 release run it
+  waited 180 s for a placement that never came and flagged valid timings.)
 - **Large objects use multipart upload** (8 MiB parts), which every release supports; streamed
   uploads need 0.2+ nodes.
 - **Each test bucket has 8 partitions** (the shipped default), whatever the tuning set says.
