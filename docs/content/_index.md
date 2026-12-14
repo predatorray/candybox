@@ -68,12 +68,12 @@ home:
         link: /docs/client
       - icon: copy
         title: Zero-copy copy and rename
-        text: A copy or rename points a new key at the same stored bytes, even across partitions. Nothing is rewritten, however large the object.
-        link: /docs/client
+        text: A copy or rename points a new key at the same stored bytes, even across partitions. Nothing is rewritten, so copying a 1 GiB object took 16.5 ms in our benchmark, about the same as 1 KiB.
+        link: /docs/operations/benchmarks
       - icon: delete
         title: Constant-time prefix deletes
-        text: delete-range drops a whole prefix or key window with a single range tombstone instead of one delete per object.
-        link: /docs/client
+        text: delete-range drops a whole prefix or key window with one range tombstone per partition instead of one delete per object. In our benchmark, 100,000 keys were gone in 28 ms.
+        link: /docs/operations/benchmarks
       - icon: cloud
         title: S3-compatible gateway
         text: A stateless, path-style S3 gateway with SigV4 authentication, ACLs, range GET and multipart upload. Point your existing SDKs and tools at it.
@@ -200,7 +200,9 @@ across the cluster.
 
 Because keys are stored sorted and object bytes live behind small pointers, Candybox offers a few
 operations an S3-style store cannot do cheaply: bounded / reverse-order range scans, zero-copy
-`copy` / `rename`, and `delete-range` over a whole prefix or key window in constant work.
+`copy` / `rename`, and `delete-range` over a whole prefix or key window in constant work. The
+[performance benchmarks]({{< relref "/docs/operations/benchmarks" >}}) measure them: copying a 1 GiB
+object took 16.5 ms, and deleting a prefix of 100,000 keys took 28 ms.
 
 ## Where to start
 
