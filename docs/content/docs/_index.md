@@ -17,6 +17,7 @@ Use the navigation on the left to browse, or jump to a common starting point:
 - **[Getting started]({{< relref "/docs/getting-started" >}})** — run a cluster and store your first object.
 - **[Installation & downloads]({{< relref "/docs/installation" >}})** — Docker image, distribution tarball, and client library.
 - **[Concepts & architecture]({{< relref "/docs/architecture" >}})** — the LSM engine, ledgers, and fenced ownership.
+- **[Comparison]({{< relref "/docs/comparison" >}})** — Candybox next to MinIO, Garage, SeaweedFS, and Ceph.
 - **[Command-line client]({{< relref "/docs/client" >}})** — the `candybox` CLI and the Java client library.
 - **[S3 gateway]({{< relref "/docs/s3-gateway" >}})** — the S3-compatible HTTP endpoint.
 - **[Guides]({{< relref "/docs/guides" >}})** — a local S3 server for tests, and renames and prefix deletes that copy no data.

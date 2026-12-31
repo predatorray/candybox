@@ -31,6 +31,7 @@ docs/
 │       ├── getting-started/
 │       ├── installation/
 │       ├── architecture/
+│       ├── comparison/          # Candybox vs MinIO, Garage, SeaweedFS and Ceph
 │       ├── client/
 │       ├── s3-gateway/
 │       ├── guides/          # one task per page: S3 server for tests, rename and prefix delete
