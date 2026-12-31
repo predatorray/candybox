@@ -13,6 +13,12 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 {{- with resources.Get "js/code-copy.js" | resources.Minify | resources.Fingerprint }}
 <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
 {{- end }}
+{{- /* Share cards: hugo-book's head has only the Open Graph tags. The size and alt text describe
+  params.images in config.toml. */}}
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Candybox: object storage, sorted by design">
+{{ partial "twitter_cards.html" . }}
 {{- /* Structured data (JSON-LD), and the llms.txt hint for agents that read the HTML head. */ -}}
 {{ partial "site/jsonld.html" . }}
 {{- with site.Home.OutputFormats.Get "llms" }}

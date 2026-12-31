@@ -2,6 +2,10 @@
   /robots.txt. Everything is public and crawlable, search engines and AI crawlers alike: the
   documentation is meant to be found and quoted. The named user agents are listed only to make that
   explicit; the sitemap and llms.txt are the discovery entry points.
+
+  Crawlers read robots.txt only from the root of a host, so while the site lives under /candybox/
+  this file is informational: the one that counts is www.predatorray.me/robots.txt, published from
+  another repository. See "Search engines" in docs/README.md.
 */ -}}
 User-agent: *
 Allow: /

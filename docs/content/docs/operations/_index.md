@@ -1,10 +1,11 @@
 ---
-title: Operations
-description: 'Running Candybox: topology, garbage collection, observability, security and Kubernetes.'
+title: 'Operating Candybox: Kubernetes, metrics, GC and security'
+linkTitle: Operations
+description: 'Run a Candybox object storage cluster: topology, Helm chart and Kubernetes manifests, health checks and Prometheus metrics, garbage collection, and security.'
 weight: 60
 ---
 
-# Operations
+# Operating Candybox
 
 This page is a quick orientation for running Candybox. The authoritative operations guide is
 [`OPERATIONS.md`](https://github.com/predatorray/candybox/blob/main/OPERATIONS.md) in the repository,

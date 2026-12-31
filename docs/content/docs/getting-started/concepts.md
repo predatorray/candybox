@@ -1,10 +1,11 @@
 ---
-title: Concepts
-description: Vocabulary (Box, Candy, CandyKey, Syrup), the data model, and the durability and consistency guarantees in brief.
+title: 'Candybox concepts: Boxes, Candy, partitions and consistency'
+linkTitle: Concepts
+description: 'What Box, Candy, CandyKey and Syrup mean, how a bucket is split into partitions, and which durability and consistency guarantees Candybox gives.'
 weight: 2
 ---
 
-# Concepts
+# Candybox concepts
 
 Candybox borrows the bucket/object model from S3 but gives the pieces its own names.
 

@@ -1,10 +1,11 @@
 ---
-title: Configuration
-description: Configuration keys a node reads from candybox.properties, and how CANDYBOX_* environment variables override them.
+title: 'Candybox configuration reference: keys and environment variables'
+linkTitle: Configuration
+description: 'Candybox node settings in candybox.properties, with their defaults, and the CANDYBOX_* environment variables that override them.'
 weight: 1
 ---
 
-# Configuration
+# Configuration reference
 
 A node reads `conf/candybox.properties`. **Every key can be overridden by an environment variable**
 named `CANDYBOX_<KEY>` (dots become underscores, upper-cased) — for example

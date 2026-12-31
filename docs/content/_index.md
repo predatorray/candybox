@@ -1,8 +1,7 @@
 ---
-title: Candybox
-description: >-
-  Candybox is an open-source, self-hosted, S3-compatible object store with a sorted LSM-tree index
-  on Apache BookKeeper.
+title: 'Candybox: open-source, self-hosted S3-compatible object storage'
+linkTitle: Candybox
+description: 'Candybox is an open-source, self-hosted, S3-compatible object store with a sorted LSM-tree index on Apache BookKeeper, zero-copy rename and fast prefix deletes.'
 bookToc: false
 
 # The home page is a React + MUI app (layouts/home.html, assets/js/home/). Everything it shows comes
@@ -164,6 +163,7 @@ home:
           - { label: Installation, link: /docs/installation }
           - { label: Architecture, link: /docs/architecture }
           - { label: S3 gateway, link: /docs/s3-gateway }
+          - { label: S3 server for tests, link: /docs/guides/s3-server-for-tests }
           - { label: Operations, link: /docs/operations }
           - { label: Configuration reference, link: /docs/reference/configuration }
       - title: Get Candybox
@@ -184,7 +184,7 @@ home:
       endorsed by either.
 ---
 
-# Candybox
+# Candybox: self-hosted, S3-compatible object storage
 
 > [!TIP]
 > **A self-hosted, distributed object store with a sorted LSM-tree index on Apache BookKeeper.**
@@ -212,6 +212,8 @@ object took 16.5 ms, and deleting a prefix of 100,000 keys took 28 ms.
   BookKeeper ledgers, and fenced ownership fit together.
 - ☁️ **[S3 gateway]({{< relref "/docs/s3-gateway" >}})** — use Candybox from any S3 SDK or tool, with
   optional SigV4 auth and ACLs.
+- 🧪 **[S3 server for tests]({{< relref "/docs/guides/s3-server-for-tests" >}})** — run Candybox as a
+  single throwaway container for integration tests, with Testcontainers or in GitHub Actions.
 
 ## Vocabulary
 

@@ -1,6 +1,7 @@
 ---
-title: Command-line client
-description: 'The candybox command-line client: object operations, sorted range scans, zero-copy copy and rename, range deletes and range GET.'
+title: 'Candybox CLI: range scans, zero-copy rename, prefix delete'
+linkTitle: Command-line client
+description: 'Use the candybox command-line client to put, get and list objects, scan a sorted key range, rename without copying data, and delete a whole prefix at once.'
 weight: 40
 ---
 

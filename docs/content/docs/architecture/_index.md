@@ -1,11 +1,12 @@
 ---
-title: Concepts & architecture
-description: How the S3-like API, per-partition LSM engine, BookKeeper ledgers and ZooKeeper coordination fit together, including fenced partition ownership.
+title: 'Candybox architecture: an LSM-tree object store on BookKeeper'
+linkTitle: Concepts & architecture
+description: 'How Candybox stores S3-style objects: a per-partition LSM-tree index and object bytes in Apache BookKeeper ledgers, with fenced ownership through ZooKeeper.'
 weight: 30
 bookCollapseSection: false
 ---
 
-# Concepts & architecture
+# Candybox architecture
 
 Candybox is layered top to bottom: an S3-like object API sits on a per-Box LSM engine, which talks to
 two narrow SPIs, which in turn run on Apache BookKeeper (durable ledgers) and ZooKeeper

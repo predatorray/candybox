@@ -277,6 +277,11 @@ body {
     text-decoration: none;
   }
 
+  // The "#" is drawn here, not in the markup: see layouts/_markup/render-heading.html.
+  a.anchor::before {
+    content: '#';
+  }
+
   code {
     font-family: $cbx-mono;
     font-variant-ligatures: none; // keep "->" and "!=" as typed

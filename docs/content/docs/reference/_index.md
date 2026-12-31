@@ -1,6 +1,7 @@
 ---
-title: Reference
-description: Reference material for operators.
+title: 'Candybox reference'
+linkTitle: Reference
+description: 'Reference material for running Candybox nodes: configuration keys, their defaults, and the environment variables that override them.'
 weight: 70
 bookCollapseSection: true
 ---

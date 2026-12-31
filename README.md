@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://predatorray.github.io/candybox/"><img alt="Documentation" src="https://img.shields.io/badge/docs-website-blue"></a>
+  <a href="https://www.predatorray.me/candybox/"><img alt="Documentation" src="https://img.shields.io/badge/docs-website-blue"></a>
   <a href="https://javadoc.io/doc/me.predatorray.candybox/candybox-client"><img alt="Javadoc" src="https://javadoc.io/badge2/me.predatorray.candybox/candybox-client/javadoc.svg"></a>
   <a href="https://central.sonatype.com/artifact/me.predatorray.candybox/candybox-client"><img alt="Maven Central Version" src="https://img.shields.io/maven-central/v/me.predatorray.candybox/candybox-client"></a>
   <a href="https://hub.docker.com/r/zetaplusae/candybox"><img alt="Docker Hub" src="https://img.shields.io/badge/dockerhub-available-2496ED?logo=docker&logoColor=white"></a>
@@ -22,9 +22,9 @@
   <a href="compat/s3-tests/README.md"><img alt="S3 compatibility" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/predatorray/candybox/main/compat/s3-tests/badge.json"></a>
   <br>
   <a href="https://deepwiki.com/predatorray/candybox"><img alt="Ask DeepWiki" src="https://img.shields.io/badge/Ask-DeepWiki-1E6BB8"></a>
-  <a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fpredatorray.github.io%2Fcandybox%2Fllms.txt%20and%20the%20Candybox%20documentation%20pages%20it%20links%20to%20%28start%20with%20Concepts%20%26%20architecture%29.%20Then%20explain%20how%20Candybox%20works%3A%20where%20object%20bytes%20and%20the%20LSM%20index%20are%20stored%20in%20Apache%20BookKeeper%2C%20how%20partitions%20and%20fenced%20ownership%20keep%20writes%20consistent%2C%20what%20it%20does%20well%2C%20and%20its%20current%20limitations.%20Cite%20the%20pages%20you%20used."><img alt="Ask Claude" src="https://img.shields.io/badge/Ask-Claude-D97757?logo=claude&logoColor=white"></a>
-  <a href="https://chatgpt.com/?q=Read%20https%3A%2F%2Fpredatorray.github.io%2Fcandybox%2Fllms.txt%20and%20the%20Candybox%20documentation%20pages%20it%20links%20to%20%28start%20with%20Concepts%20%26%20architecture%29.%20Then%20explain%20how%20Candybox%20works%3A%20where%20object%20bytes%20and%20the%20LSM%20index%20are%20stored%20in%20Apache%20BookKeeper%2C%20how%20partitions%20and%20fenced%20ownership%20keep%20writes%20consistent%2C%20what%20it%20does%20well%2C%20and%20its%20current%20limitations.%20Cite%20the%20pages%20you%20used."><img alt="Ask ChatGPT" src="https://img.shields.io/badge/Ask-ChatGPT-10A37F"></a>
-  <a href="https://www.perplexity.ai/search?q=Read%20https%3A%2F%2Fpredatorray.github.io%2Fcandybox%2Fllms.txt%20and%20the%20Candybox%20documentation%20pages%20it%20links%20to%20%28start%20with%20Concepts%20%26%20architecture%29.%20Then%20explain%20how%20Candybox%20works%3A%20where%20object%20bytes%20and%20the%20LSM%20index%20are%20stored%20in%20Apache%20BookKeeper%2C%20how%20partitions%20and%20fenced%20ownership%20keep%20writes%20consistent%2C%20what%20it%20does%20well%2C%20and%20its%20current%20limitations.%20Cite%20the%20pages%20you%20used."><img alt="Ask Perplexity" src="https://img.shields.io/badge/Ask-Perplexity-1FB8CD?logo=perplexity&logoColor=white"></a>
+  <a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fwww.predatorray.me%2Fcandybox%2Fllms.txt%20and%20the%20Candybox%20documentation%20pages%20it%20links%20to%20%28start%20with%20Concepts%20%26%20architecture%29.%20Then%20explain%20how%20Candybox%20works%3A%20where%20object%20bytes%20and%20the%20LSM%20index%20are%20stored%20in%20Apache%20BookKeeper%2C%20how%20partitions%20and%20fenced%20ownership%20keep%20writes%20consistent%2C%20what%20it%20does%20well%2C%20and%20its%20current%20limitations.%20Cite%20the%20pages%20you%20used."><img alt="Ask Claude" src="https://img.shields.io/badge/Ask-Claude-D97757?logo=claude&logoColor=white"></a>
+  <a href="https://chatgpt.com/?q=Read%20https%3A%2F%2Fwww.predatorray.me%2Fcandybox%2Fllms.txt%20and%20the%20Candybox%20documentation%20pages%20it%20links%20to%20%28start%20with%20Concepts%20%26%20architecture%29.%20Then%20explain%20how%20Candybox%20works%3A%20where%20object%20bytes%20and%20the%20LSM%20index%20are%20stored%20in%20Apache%20BookKeeper%2C%20how%20partitions%20and%20fenced%20ownership%20keep%20writes%20consistent%2C%20what%20it%20does%20well%2C%20and%20its%20current%20limitations.%20Cite%20the%20pages%20you%20used."><img alt="Ask ChatGPT" src="https://img.shields.io/badge/Ask-ChatGPT-10A37F"></a>
+  <a href="https://www.perplexity.ai/search?q=Read%20https%3A%2F%2Fwww.predatorray.me%2Fcandybox%2Fllms.txt%20and%20the%20Candybox%20documentation%20pages%20it%20links%20to%20%28start%20with%20Concepts%20%26%20architecture%29.%20Then%20explain%20how%20Candybox%20works%3A%20where%20object%20bytes%20and%20the%20LSM%20index%20are%20stored%20in%20Apache%20BookKeeper%2C%20how%20partitions%20and%20fenced%20ownership%20keep%20writes%20consistent%2C%20what%20it%20does%20well%2C%20and%20its%20current%20limitations.%20Cite%20the%20pages%20you%20used."><img alt="Ask Perplexity" src="https://img.shields.io/badge/Ask-Perplexity-1FB8CD?logo=perplexity&logoColor=white"></a>
   <a href="https://discord.gg/3MgWGeQMc"><img alt="Discord" src="https://img.shields.io/discord/1581809764931731499"></a>
 </p>
 
@@ -113,8 +113,10 @@ For tests that need an S3 endpoint, the `-standalone` image runs the whole clust
 an in-process bookie, one node and the SigV4 S3 gateway) in a single container, like
 `minio server`. **It is for development and testing only:** data is throwaway and is deleted when
 the container stops. It is published as `zetaplusae/candybox:latest-standalone` (built from `main`)
-and as `<version>-standalone` starting with the next release, or build it yourself with
-`docker build --target standalone -t candybox:standalone .`.
+and as `<version>-standalone` for each release since 0.1.2, or build it yourself with
+`docker build --target standalone -t candybox:standalone .`. The
+[S3 server for tests guide](https://www.predatorray.me/candybox/docs/guides/s3-server-for-tests/) also
+covers Docker Compose, Testcontainers for Python, and replacing a MinIO container.
 
 ```bash
 docker run -d -p 9711:9711 -e CANDYBOX_S3_INITIAL_BUCKETS=test-bucket \
