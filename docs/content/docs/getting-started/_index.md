@@ -1,6 +1,7 @@
 ---
-title: Getting started
-description: From nothing to a running Candybox cluster that stores and serves objects.
+title: 'Getting started with Candybox'
+linkTitle: Getting started
+description: 'Start a self-hosted, S3-compatible Candybox cluster with Docker Compose, store your first object, and learn the terms the manual uses.'
 weight: 10
 bookCollapseSection: true
 ---

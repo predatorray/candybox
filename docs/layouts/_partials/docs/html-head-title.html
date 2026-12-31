@@ -1,0 +1,7 @@
+{{- /*
+  The <title> of every page (overrides hugo-book's, which uses the short sidebar name). `title` in
+  the front matter is what search results show, `linkTitle` is the short name for the sidebar,
+  breadcrumbs and llms.txt. The site name is added unless the title already has it.
+*/ -}}
+{{- $title := .Title | default site.Title -}}
+{{- $title }}{{ if not (in $title site.Title) }} • {{ site.Title }}{{ end -}}

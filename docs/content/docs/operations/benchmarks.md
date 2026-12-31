@@ -1,6 +1,7 @@
 ---
-title: Performance benchmarks
-description: Measured S3 throughput and latency, and the cost of copy, rename and prefix delete, for a Candybox release on a three-node DigitalOcean cluster, with how to reproduce them.
+title: 'Candybox benchmarks: S3 throughput, copy, rename and delete'
+linkTitle: Performance benchmarks
+description: 'S3 throughput and latency of Candybox on a three-node cluster, and how long copy, rename and prefix delete take, with the setup and steps to reproduce them.'
 weight: 10
 ---
 

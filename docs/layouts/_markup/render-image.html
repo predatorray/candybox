@@ -1,0 +1,17 @@
+{{- /*
+  hugo-book's image, plus the size of SVG diagrams stored next to the page, so the text below does
+  not jump when they load. Images after the first one on a page load lazily.
+*/ -}}
+{{- $size := "" -}}
+{{- with .Page.Resources.Get .Destination -}}
+  {{- if eq .MediaType.SubType "svg" -}}
+    {{- $root := index (findRE `<svg[^>]*>` .Content 1) 0 -}}
+    {{- $w := findRESubmatch `\swidth="([0-9.]+)"` $root 1 -}}
+    {{- $h := findRESubmatch `\sheight="([0-9.]+)"` $root 1 -}}
+    {{- if and $w $h -}}
+      {{- $size = printf ` width="%.0f" height="%.0f"` (float (index $w 0 1)) (float (index $h 0 1)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+<img src="{{ .Destination | safeURL }}" alt="{{ .Text }}" {{- with .Title }} title="{{ . }}"{{ end }} {{- $size | safeHTMLAttr }} {{- if gt .Ordinal 0 }} loading="lazy"{{ end }}/>
+{{- /**/ -}}

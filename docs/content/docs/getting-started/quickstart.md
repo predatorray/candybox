@@ -1,6 +1,7 @@
 ---
-title: Quick start
-description: Start ZooKeeper, three bookies, three nodes and the S3 gateway with Docker Compose, then store and read an object.
+title: 'Quick start: self-hosted S3 storage with Docker Compose'
+linkTitle: Quick start
+description: 'Start a three-node, S3-compatible object storage cluster on your machine with Docker Compose, then store and read an object from the command line.'
 weight: 1
 ---
 

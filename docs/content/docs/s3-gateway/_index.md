@@ -1,10 +1,11 @@
 ---
-title: S3 gateway
-description: 'The path-style, S3-compatible HTTP gateway: SDK usage, SigV4 auth and ACLs, range GET, multipart upload, tagging and compatibility scope.'
+title: 'S3-compatible gateway: SDK setup, SigV4 and multipart'
+linkTitle: S3 gateway
+description: 'Use Candybox from the AWS CLI or any S3 SDK: path-style endpoint, SigV4 authentication, ACLs, range GET, multipart upload, tagging, and what is not supported.'
 weight: 50
 ---
 
-# S3 gateway
+# S3-compatible gateway
 
 The `candybox-s3-gateway` module is a **path-style, S3-compatible HTTP gateway** built on Netty that
 translates the S3 REST/XML API onto the Candybox client. It is stateless and runs behind an HTTP(S)
@@ -32,6 +33,10 @@ aws s3 ls s3://photos/
 
 The dummy credentials are only there so the AWS CLI can sign requests on a fresh machine with no
 credentials configured; use real keys if the gateway has SigV4 authentication enabled.
+
+If you only need an S3 endpoint for a test suite, the
+[local S3 server for integration tests]({{< relref "/docs/guides/s3-server-for-tests" >}}) runs the
+gateway and everything behind it in one container.
 
 ## Range GET and multipart upload
 

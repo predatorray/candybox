@@ -1,6 +1,7 @@
 ---
-title: Installation & downloads
-description: Get Candybox as a Docker image, a distribution tarball, or the Java client library from Maven Central.
+title: 'Install Candybox: Docker image, tarball and Java client'
+linkTitle: Installation & downloads
+description: 'Get Candybox as a Docker image, a single-container S3 server for tests, a distribution tarball, or a Java client library from Maven Central.'
 weight: 20
 ---
 
@@ -35,10 +36,12 @@ docker run -d -p 9711:9711 -e CANDYBOX_S3_INITIAL_BUCKETS=test-bucket \
 
 S3 is served path-style on port 9711 with access key `candybox` and secret `candyboxsecret`; requests
 signed for any region are accepted (the gateway reports `us-east-1`). The image has a health check on the gateway's `:9712/readyz`, so Testcontainers can use
-`Wait.forHealthcheck()`. `latest-standalone` tracks `main`; releases are tagged `<version>-standalone`
-starting with the next release. Without Docker, `bin/candybox-standalone` in the distribution starts
+`Wait.forHealthcheck()`. `latest-standalone` tracks `main`; the latest release is
+`{{< param "candyboxRelease" >}}-standalone`. Without Docker, `bin/candybox-standalone` in the distribution starts
 the same single process, with S3 on `127.0.0.1:9711`; its embedded ZooKeeper and bookies listen on
-all interfaces without authentication, so keep it off shared networks. Every setting is listed under "Standalone dev/test mode" in
+all interfaces without authentication, so keep it off shared networks. See
+[Run a local S3 server for integration tests]({{< relref "/docs/guides/s3-server-for-tests" >}}) for
+Docker Compose, GitHub Actions and Testcontainers setups. Every setting is listed under "Standalone dev/test mode" in
 [`OPERATIONS.md`](https://github.com/predatorray/candybox/blob/main/OPERATIONS.md#standalone-devtest-mode).
 
 ## Distribution tarball

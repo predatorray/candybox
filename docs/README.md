@@ -2,7 +2,7 @@
 
 The Candybox user manual / project website. It is built with [Hugo](https://gohugo.io) and the
 [hugo-book](https://github.com/alex-shpak/hugo-book) theme, and published to GitHub Pages at
-**https://predatorray.github.io/candybox/** by the
+**https://www.predatorray.me/candybox/** by the
 [`docs.yml`](../.github/workflows/docs.yml) GitHub Actions workflow on every push to `main` that
 touches `docs/`.
 
@@ -21,7 +21,8 @@ docs/
 │   ├── home.llms.txt        # /llms.txt, the documentation index for agents
 │   ├── all.markdown.md      # index.md, the Markdown copy of each page
 │   ├── robots.txt           # /robots.txt: allows all crawlers, points at the sitemap
-│   ├── _markup/, _shortcodes/  # Markdown variants of code blocks, tabs and hints for index.md
+│   ├── _markup/, _shortcodes/  # headings and images; Markdown variants of code blocks, tabs
+│   │                        # and hints for index.md
 │   └── _partials/           # GTM + fonts (docs/inject/head), manual top bar, home helpers,
 │                            # the chat assistant's loader (site/chatbot.html)
 ├── content/
@@ -32,6 +33,7 @@ docs/
 │       ├── architecture/
 │       ├── client/
 │       ├── s3-gateway/
+│       ├── guides/          # one task per page: S3 server for tests, rename and prefix delete
 │       ├── operations/
 │       └── reference/
 ├── tests/chatbot/           # unit tests for the chat assistant (npm test)
@@ -39,9 +41,15 @@ docs/
     └── hugo-book/           # theme, vendored as a git submodule
 ```
 
-To add a page, drop a markdown file (with `title`, `description` and `weight` front matter) into the
-right folder under `content/docs/`. The sidebar order follows `weight`, and the `description` is the
-page's one-line summary in `llms.txt` and its `<meta name="description">`.
+To add a page, drop a markdown file into the right folder under `content/docs/` with this front matter:
+
+- `title`: the page's `<title>`, which is what search results show. Say what the page covers in the
+  words someone would search for, in at most about 60 characters. " • Candybox" is appended unless
+  the title already contains the name.
+- `linkTitle`: the short name for the sidebar, breadcrumbs and `llms.txt`.
+- `description`: one or two sentences, 110 to 160 characters. It is the `<meta name="description">`
+  and the page's summary in `llms.txt`.
+- `weight`: the position in the sidebar.
 
 ## Home page and brand theme
 
@@ -84,12 +92,25 @@ in `config.toml`):
 
 ## Search engines
 
-- `/robots.txt` (`layouts/robots.txt`) allows all crawlers, AI crawlers included, and lists the sitemap.
+- **One URL per page.** The site is served from `www.predatorray.me`; `predatorray.github.io` redirects
+  there. Canonical links, `og:url`, JSON-LD and the sitemap are built from the base URL, which must be
+  the `https://` one: `baseURL` in `config.toml` for local builds, and the Docs workflow rewrites the
+  scheme of the URL that GitHub Pages reports. Link to the `https://www.predatorray.me/candybox/` URLs
+  from READMEs and package pages too.
+- `/robots.txt` (`layouts/robots.txt`) allows all crawlers, AI crawlers included, and lists the
+  sitemap. Crawlers only read `robots.txt` at the root of a host, so they never see this one while the
+  site is under `/candybox/`. The sitemap has to be submitted in Google Search Console and Bing
+  Webmaster Tools, or listed in the `robots.txt` of the repository that publishes
+  `www.predatorray.me`.
 - `/sitemap.xml` is Hugo's. Taxonomy pages are disabled (`disableKinds` in `config.toml`), so it lists
   content pages only.
 - JSON-LD comes from `layouts/_partials/site/jsonld.html`: `SoftwareApplication` and `WebSite` on the
   home page, `TechArticle` and `BreadcrumbList` on every other page. It reads front matter and
   `params`, so new pages need nothing extra.
+- Share cards (Open Graph and `twitter:card`) use `static/social-preview.png` on every page. If its size
+  or text changes, update the `og:image` tags in `inject/head.html`.
+- SVG diagrams get `width` and `height` from the file (`_markup/render-image.html`), so the page does
+  not jump while they load. Keep those attributes on the `<svg>` element when exporting a diagram.
 
 The "Ask Claude / ChatGPT / Perplexity" badges in the root `README.md` send a prompt that points at
 `llms.txt`, so keep its URL stable.

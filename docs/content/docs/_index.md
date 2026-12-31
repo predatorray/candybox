@@ -1,6 +1,7 @@
 ---
-title: Documentation
-description: Overview of the Candybox manual and where to start.
+title: 'Candybox documentation'
+linkTitle: Documentation
+description: 'The Candybox manual: install and run a self-hosted, S3-compatible object store, use it from the AWS CLI, S3 SDKs or Java, and operate it on Kubernetes.'
 type: docs
 weight: 1
 bookFlatSection: false
@@ -18,6 +19,7 @@ Use the navigation on the left to browse, or jump to a common starting point:
 - **[Concepts & architecture]({{< relref "/docs/architecture" >}})** — the LSM engine, ledgers, and fenced ownership.
 - **[Command-line client]({{< relref "/docs/client" >}})** — the `candybox` CLI and the Java client library.
 - **[S3 gateway]({{< relref "/docs/s3-gateway" >}})** — the S3-compatible HTTP endpoint.
+- **[Guides]({{< relref "/docs/guides" >}})** — a local S3 server for tests, and renames and prefix deletes that copy no data.
 - **[Operations]({{< relref "/docs/operations" >}})** — running, monitoring, and Kubernetes.
 - **[Configuration reference]({{< relref "/docs/reference/configuration" >}})** — every tunable key.
 

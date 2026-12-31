@@ -32,9 +32,8 @@
   <meta name="description" content="{{ .Description | plainify }}">
   <meta name="theme-color" content="#07080c">
   <meta name="color-scheme" content="dark">
-  <title>{{ site.Title }} — {{ $home.hero.title }} {{ $home.hero.highlight | strings.TrimSuffix "." }}</title>
+  <title>{{ partial "docs/html-head-title" . }}</title>
   {{ partial "opengraph.html" . }}
-  {{ partial "twitter_cards.html" . }}
   {{ partial "schema.html" . }}
   {{ partial "docs/html-head-favicon" . }}
   <link rel="canonical" href="{{ .Permalink }}">

@@ -1,0 +1,11 @@
+{{- /*
+  hugo-book's heading, except that the anchor's "#" is drawn by CSS (assets/_custom.scss). As text
+  it would be part of the heading for search engines and screen readers ("S3 gateway#").
+*/ -}}
+<h{{ .Level }} id="{{ .Anchor }}" {{- with .Attributes.class }} class="{{ . }}"{{ end -}}>
+  {{- .Text -}}
+  {{- if default true .Attributes.anchor -}}
+  <a class="anchor" href="#{{ .Anchor }}" aria-label="Link to this section"></a>
+  {{- end -}}
+</h{{ .Level }}>
+{{- /**/ -}}

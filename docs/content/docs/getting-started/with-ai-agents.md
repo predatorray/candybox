@@ -1,5 +1,6 @@
 ---
-title: Build with AI agents
+title: 'Build on Candybox with AI coding agents'
+linkTitle: Build with AI agents
 description: Point a chat or coding agent at the agent-readable Candybox docs, with ready-made prompts for learning Candybox and building an application on it.
 weight: 3
 ---

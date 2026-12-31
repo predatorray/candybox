@@ -4,10 +4,11 @@
 # (https://github.com/alex-shpak/hugo-book), vendored as a git submodule under
 # themes/hugo-book. See README.md in this directory for how to build and preview.
 #
-# baseURL is the GitHub Pages project URL. The publish workflow overrides it with
-# --baseURL when needed, but keep it correct here so local `hugo` produces working
-# links too.
-baseURL = 'https://predatorray.github.io/candybox/'
+# baseURL is the public URL of the site: GitHub Pages serves it from the custom domain, and
+# predatorray.github.io redirects there. Every canonical link, sitemap entry and share-card URL is
+# built from it, so it must be the https URL. The publish workflow passes the same URL with
+# --baseURL; keep it correct here so local `hugo` output matches.
+baseURL = 'https://www.predatorray.me/candybox/'
 title = 'Candybox'
 languageCode = 'en-us'
 theme = 'hugo-book'
