@@ -163,6 +163,7 @@ home:
           - { label: Getting started, link: /docs/getting-started }
           - { label: Installation, link: /docs/installation }
           - { label: Architecture, link: /docs/architecture }
+          - { label: Compared with MinIO and others, link: /docs/comparison }
           - { label: S3 gateway, link: /docs/s3-gateway }
           - { label: Operations, link: /docs/operations }
           - { label: Configuration reference, link: /docs/reference/configuration }

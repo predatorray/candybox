@@ -322,7 +322,8 @@ body {
     border: 1px solid var(--cbx-border);
     border-collapse: separate;
     border-spacing: 0;
-    overflow: hidden;
+    // Not hidden: a table wider than the page (any wide one on a phone) must scroll.
+    overflow: auto;
 
     th {
       background: var(--gray-100);

@@ -30,6 +30,7 @@ docs/
 │       ├── getting-started/
 │       ├── installation/
 │       ├── architecture/
+│       ├── comparison/          # Candybox vs MinIO, Garage, SeaweedFS and Ceph
 │       ├── client/
 │       ├── s3-gateway/
 │       ├── operations/
